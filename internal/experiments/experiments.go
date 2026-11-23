@@ -26,6 +26,7 @@ const (
 	AgentAPI                       = "agent-api"
 	DockerExecutor                 = "docker-executor"
 	GitAcceleratorCloneKit         = "git-accelerator-clonekit"
+	GitAcceleratorCloneKitSeedOnly = "git-accelerator-clonekit-seed-only"
 	GitAcceleratorMirror           = "git-accelerator-mirror"
 	InterpolationPrefersRuntimeEnv = "interpolation-prefers-runtime-env"
 	OriginCloneKit                 = "origin-clonekit"
@@ -61,6 +62,7 @@ var (
 		AgentAPI:                       {},
 		DockerExecutor:                 {},
 		GitAcceleratorCloneKit:         {},
+		GitAcceleratorCloneKitSeedOnly: {},
 		GitAcceleratorMirror:           {},
 		InterpolationPrefersRuntimeEnv: {},
 		OriginCloneKit:                 {},
