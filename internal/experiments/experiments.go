@@ -25,6 +25,7 @@ const (
 	// Available experiments
 	AgentAPI                       = "agent-api"
 	DockerExecutor                 = "docker-executor"
+	GitAcceleratorMirror           = "git-accelerator-mirror"
 	InterpolationPrefersRuntimeEnv = "interpolation-prefers-runtime-env"
 	OriginCloneKit                 = "origin-clonekit"
 	PostBootstrapHook              = "post-bootstrap-hook"
@@ -58,6 +59,7 @@ var (
 	Available = map[string]struct{}{
 		AgentAPI:                       {},
 		DockerExecutor:                 {},
+		GitAcceleratorMirror:           {},
 		InterpolationPrefersRuntimeEnv: {},
 		OriginCloneKit:                 {},
 		LegacyPostHookOrder:            {},
