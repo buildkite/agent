@@ -355,32 +355,29 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		var retry, isMergeRefspec bool
 		fetch := gitFetch
 
-		switch {
-		case e.RefSpec != "":
+		switch kind := e.refspecKind(); kind {
+		case refspecCustom:
 			// If a custom refspec is provided, use it instead of the branch
 			e.shell.Commentf("Fetching and mirroring custom refspec %s", e.RefSpec)
 			refspecs = []string{e.RefSpec}
-		case e.PullRequest != "false" && strings.Contains(e.PipelineProvider, "github"):
-			var refspec string
-			if e.PullRequestUsingMergeRefspec {
+		case refspecGithubPRMerge, refspecGithubPRHead:
+			refspecs = []string{e.githubPRRefspec()}
+			if kind == refspecGithubPRMerge {
 				// As in fetchSource: a missing merge ref usually means a real
 				// merge conflict, so fail fast rather than retrying for ~2m.
 				e.shell.Commentf("Fetching and mirroring pull request merge commit from GitHub")
-				refspec = fmt.Sprintf("refs/pull/%s/merge", e.PullRequest)
 				isMergeRefspec = true
 			} else {
 				e.shell.Commentf("Fetching and mirroring pull request head from GitHub")
-				refspec = fmt.Sprintf("refs/pull/%s/head", e.PullRequest)
 				retry = true
 				if e.Commit != "" && e.Commit != "HEAD" {
 					fetch = e.gitFetchPRHead
 				}
 			}
-			refspecs = []string{refspec}
-		default:
-			// Fetch the build's branch, or tag, into the mirror the way a HEAD
-			// build's workspace fetch does, so a tag cannot shadow a branch
-			// with the same name.
+		case refspecBranch, refspecCommit:
+			// Refresh the build's branch or tag even for a pinned commit.
+			// Use the workspace's HEAD fetch rules so a tag cannot shadow
+			// a branch with the same name.
 			fetch = e.gitFetchHeadRef
 		}
 

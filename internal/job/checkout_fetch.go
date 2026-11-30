@@ -31,6 +31,33 @@ const (
 	refspecCommit refspecKind = "commit"
 )
 
+// refspecKind classifies how to fetch the build's source, not which revision
+// the workspace ultimately checks out.
+func (e *Executor) refspecKind() refspecKind {
+	switch {
+	case e.RefSpec != "":
+		return refspecCustom
+	case e.PullRequest != "false" && strings.Contains(e.PipelineProvider, "github"):
+		if e.PullRequestUsingMergeRefspec {
+			return refspecGithubPRMerge
+		}
+		return refspecGithubPRHead
+	case e.Commit == "HEAD":
+		return refspecBranch
+	default:
+		return refspecCommit
+	}
+}
+
+// githubPRRefspec returns the ref for a build classified as a GitHub PR.
+func (e *Executor) githubPRRefspec() string {
+	ref := "head"
+	if e.PullRequestUsingMergeRefspec {
+		ref = "merge"
+	}
+	return fmt.Sprintf("refs/pull/%s/%s", e.PullRequest, ref)
+}
+
 // fetchSource fetches the git source for the job. If GitSkipFetchExistingCommits is
 // enabled and the commit already exists locally, the fetch is skipped entirely.
 // When addBloblessFilter is true, --filter=blob:none is prepended to the fetch
@@ -42,21 +69,7 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 	span, ctx := e.traceOpSpan(ctx, "git.fetch")
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	// Classify the refspec kind once and dispatch on it in the switch below.
-	kind := refspecCommit
-	switch {
-	case e.RefSpec != "":
-		kind = refspecCustom
-	case e.PullRequest != "false" && strings.Contains(e.PipelineProvider, "github"):
-		if e.PullRequestUsingMergeRefspec {
-			kind = refspecGithubPRMerge
-		} else {
-			kind = refspecGithubPRHead
-		}
-	case e.Commit == "HEAD":
-		kind = refspecBranch
-	}
-
+	kind := e.refspecKind()
 	span.SetAttributes(
 		attribute.Bool("git.pull_request", e.PullRequest != "false"),
 		attribute.String("git.refspec_kind", string(kind)),
@@ -117,8 +130,6 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 		}
 
 	case refspecGithubPRMerge, refspecGithubPRHead:
-		var refspec string
-
 		if kind == refspecGithubPRMerge {
 			// Merge refspecs represents a speculative merge of the PR branch against the base branch.
 			// Checking out this refspec enables testing the result of the merge before it happens.
@@ -126,15 +137,13 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 			// case we want the job to fail earlier, rather than retrying the fetch (which adds ~2-3 mins job run time before failing)
 			// Note: An outer retry loop will still retry the failed checkout 3 times before failing.
 			e.shell.Commentf("Fetch and checkout pull request merge commit from GitHub")
-			refspec = fmt.Sprintf("refs/pull/%s/merge", e.PullRequest)
 		} else {
 			// GitHub has a special ref which lets us fetch a pull request head, whether
 			// or not it's a current head in this repository or a fork. See:
 			// https://help.github.com/articles/checking-out-pull-requests-locally/#modifying-an-inactive-pull-request-locally
 			e.shell.Commentf("Fetch and checkout pull request head from GitHub")
-			refspec = fmt.Sprintf("refs/pull/%s/head", e.PullRequest)
 		}
-		refspecs := []string{refspec}
+		refspecs := []string{e.githubPRRefspec()}
 
 		if e.Commit == "HEAD" {
 			// If we don't know the commit, we don't want to fetch with a fallback (otherwise FETCH_HEAD
