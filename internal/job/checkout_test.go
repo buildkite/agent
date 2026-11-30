@@ -948,6 +948,70 @@ func TestDefaultCheckoutPhase_MergeRefspecFailsFast(t *testing.T) {
 	}
 }
 
+func TestCheckoutRetryDecision(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("checkout error")
+	signal := &shell.ExitError{Code: -1, Err: errors.New("signal: terminated")}
+	for _, tt := range []struct {
+		name     string
+		err      error
+		ctxErr   error
+		stop     bool
+		clean    bool
+		warning  string
+		exitCode int // Zero means no error override.
+	}{
+		{name: "disproven commit beats timeout", err: errors.Join(ErrCommitVerificationFailed, errCheckoutAttemptTimedOut), stop: true},
+		{name: "missing base branch", err: errNoBaseBranchToFetch, stop: true},
+		{name: "fetch writes no ref", err: errBaseBranchFetchWritesNoRef, stop: true},
+		{name: "append fetch head", err: errAppendFetchHead, stop: true},
+		{name: "timeout beats unavailable verification and signal", err: errors.Join(errCheckoutAttemptTimedOut, ErrCommitVerificationUnavailable, signal), clean: true},
+		{name: "verification unavailable", err: ErrCommitVerificationUnavailable, stop: true},
+		{name: "signal", err: signal, stop: true, warning: "Checkout was interrupted by a signal"},
+		{
+			name: "lock timeout", err: fmt.Errorf("mirror setup: %w", ErrTimedOutAcquiringLock{Name: "mirror", Err: failure}),
+			stop: true, warning: "Checkout could not acquire the mirror lock before timing out", exitCode: 94,
+		},
+		{
+			name: "unsafe fetch state beats both cancellations", err: &gitError{error: context.Canceled, Type: gitErrorFetchRetryClean},
+			ctxErr: context.Canceled, clean: true,
+		},
+		{
+			name: "already retried unsafe fetch still cleans", err: &gitError{error: failure, Type: gitErrorFetchRetryClean, WasRetried: true},
+			stop: true, clean: true,
+		},
+		{
+			name: "attempt cancellation beats parent cancellation", err: fmt.Errorf("checkout: %w", context.Canceled),
+			ctxErr: context.Canceled, stop: true, warning: "Checkout was cancelled",
+		},
+		{
+			name: "parent cancellation beats ordinary Git cleanup", err: &gitError{error: failure, Type: gitErrorClone},
+			ctxErr: context.Canceled, stop: true, warning: "Checkout was cancelled due to context cancellation",
+		},
+		{name: "clone failure cleans", err: &gitError{error: failure, Type: gitErrorClone}, clean: true},
+		{name: "already retried clone still cleans", err: &gitError{error: failure, Type: gitErrorClone, WasRetried: true}, stop: true, clean: true},
+		{name: "ordinary fetch keeps checkout", err: &gitError{error: failure, Type: gitErrorFetch}},
+		{name: "already retried ordinary fetch stops", err: &gitError{error: failure, Type: gitErrorFetch, WasRetried: true}, stop: true},
+		{name: "unknown error cleans", err: failure, clean: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyCheckoutAttemptError(tt.ctxErr, tt.err)
+			if got.stopRetry != tt.stop || got.cleanWorkdir != tt.clean || got.warning != tt.warning {
+				t.Errorf("classification = (stop %t, clean %t, warning %q), want (%t, %t, %q)",
+					got.stopRetry, got.cleanWorkdir, got.warning, tt.stop, tt.clean, tt.warning)
+			}
+			if tt.exitCode == 0 {
+				if got.overrideErr != nil {
+					t.Errorf("error override = %v, want nil", got.overrideErr)
+				}
+			} else if shell.ExitCode(got.overrideErr) != tt.exitCode || !errors.Is(got.overrideErr, tt.err) {
+				t.Errorf("error override = %v, want exit code %d wrapping %v", got.overrideErr, tt.exitCode, tt.err)
+			}
+		})
+	}
+}
+
 func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
