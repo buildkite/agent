@@ -180,12 +180,8 @@ func TestCreateEnvironmentVaultTransitSigning(t *testing.T) {
 			t.Fatal(err)
 		}
 		bootstrap := envutil.FromSlice(got)
-		wantRef := jobSupplied
-		if ref != "" {
-			wantRef = ref
-		}
-		if got := bootstrap.GetString(name, ""); got != wantRef {
-			t.Errorf("bootstrap key reference = %q, want %q", got, wantRef)
+		if got, exists := bootstrap.Get(name); got != ref || exists != (ref != "") {
+			t.Errorf("bootstrap key reference = (%q, %t), want (%q, %t)", got, exists, ref, ref != "")
 		}
 		if bootstrap.Exists("BASH_ENV") || bootstrap.GetString("CUSTOM", "") != "keep" {
 			t.Error("existing job environment policy was not preserved")
@@ -200,7 +196,7 @@ func TestCreateEnvironmentVaultTransitSigning(t *testing.T) {
 				t.Errorf("key reference %q: bootstrap contains %s = %t", ref, setting, bootstrap.Exists(setting))
 			}
 		}
-		for _, setting := range append(connectionSettings, name) {
+		for _, setting := range connectionSettings {
 			if protected := envutil.MatchesProtectedEnv(setting, patterns); protected != (ref != "") {
 				t.Errorf("key reference %q: bootstrap secret policy protects %s = %t", ref, setting, protected)
 			}
@@ -210,10 +206,10 @@ func TestCreateEnvironmentVaultTransitSigning(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !strings.Contains(string(data), wantRef) || strings.Contains(string(data), ambientToken) {
-				t.Errorf("env file %s did not preserve the key reference or copied an ambient token", path)
+			if strings.Contains(string(data), configured) != (ref != "") || strings.Contains(string(data), ambientToken) {
+				t.Errorf("env file %s has an unexpected key reference or copied an ambient token", path)
 			}
-			if ref != "" && (strings.Contains(string(data), jobSupplied) || strings.Contains(string(data), jobSetting)) {
+			if strings.Contains(string(data), jobSupplied) || strings.Contains(string(data), jobSetting) != (ref == "") {
 				t.Errorf("env file %s contains untrusted Vault configuration", path)
 			}
 		}

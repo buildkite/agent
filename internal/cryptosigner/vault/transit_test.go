@@ -23,6 +23,31 @@ import (
 	"github.com/lestrrat-go/jwx/v3/jwk"
 )
 
+func TestValidateKeyReference(t *testing.T) {
+	for _, tc := range []struct {
+		ref   string
+		valid bool
+	}{
+		{"transit/keys/pipeline@1", true},
+		{"ci/keys/transit/keys/pipeline@2147483647", true},
+		{"transit/keys/pipeline@2147483648", false},
+		{"transit/keys/pipeline", false},
+		{"transit/keys/pipeline@@1", false},
+		{"transit/keys/pipeline@+1", false},
+		{"transit/keys/pipeline@01", false},
+		{"transit/keys/pipeline@0", false},
+		{"transit/keys/pipeline@latest", false},
+		{"ci/../transit/keys/pipeline@1", false},
+		{"transit/keys/team/pipeline@1", false},
+	} {
+		t.Run(tc.ref, func(t *testing.T) {
+			if err := vaultsigner.ValidateKeyReference(tc.ref); (err == nil) != tc.valid {
+				t.Errorf("ValidateKeyReference(%q) = %v, want valid = %t", tc.ref, err, tc.valid)
+			}
+		})
+	}
+}
+
 func TestTransitSignerVerifiesWithPublicJWKS(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {

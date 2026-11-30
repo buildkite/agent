@@ -38,20 +38,30 @@ func ValidateKeyReference(ref string) error {
 }
 
 func parseKeyReference(ref string) (string, string, int, error) {
-	keyPath, versionText, _ := strings.Cut(ref, "@")
-	separator := strings.LastIndex(keyPath, "/keys/")
-	version, err := strconv.ParseUint(versionText, 10, 31)
-	if separator <= 0 || separator+len("/keys/") == len(keyPath) || err != nil || version == 0 || strings.HasPrefix(versionText, "0") {
-		return "", "", 0, fmt.Errorf("expected a Vault Transit key reference in the form <mount>/keys/<name>@<version> with a positive version")
+	const keys = "/keys/"
+	keyPath, versionText, hasVersion := strings.Cut(ref, "@")
+	if !hasVersion || versionText == "" {
+		return "", "", 0, fmt.Errorf("the Vault Transit key reference is missing @<version>")
 	}
-	mount, name := keyPath[:separator], keyPath[separator+len("/keys/"):]
+
+	// A nested mount can itself contain a "keys" path segment.
+	separator := strings.LastIndex(keyPath, keys)
+	if separator <= 0 {
+		return "", "", 0, fmt.Errorf("expected a Vault Transit key reference in the form <mount>/keys/<name>@<version>")
+	}
+	mount, name := keyPath[:separator], keyPath[separator+len(keys):]
+	if name == "" || strings.Contains(name, "/") {
+		return "", "", 0, fmt.Errorf("the Vault Transit key name must be a single path segment")
+	}
 	for segment := range strings.SplitSeq(keyPath, "/") {
 		if !pathSegment.MatchString(segment) || segment == "." || segment == ".." {
 			return "", "", 0, fmt.Errorf("invalid path segment in Vault Transit key reference")
 		}
 	}
-	if strings.Contains(name, "/") {
-		return "", "", 0, fmt.Errorf("the Vault Transit key name must be a single path segment")
+
+	version, err := strconv.ParseUint(versionText, 10, 31)
+	if err != nil || version == 0 || strings.HasPrefix(versionText, "0") {
+		return "", "", 0, fmt.Errorf("the Vault Transit key version must be a positive decimal integer without leading zeros and no greater than 2147483647")
 	}
 	return keyPath, mount + "/sign/" + name, int(version), nil
 }

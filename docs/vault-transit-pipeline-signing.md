@@ -29,14 +29,22 @@ path "ci/transit/sign/pipeline" {
 Set the Vault connection settings (such as `VAULT_ADDR`, `VAULT_NAMESPACE`, and
 CA settings) in the trusted uploader environment. Use a short-lived token scoped
 to the policy above or an access-controlled Vault Proxy. Keep TLS verification
-enabled. When `agent start` configures Vault signing, its jobs cannot override
-the signing reference, `VAULT_*`, or the standard HTTP proxy and CA variables
-through job environment values or pipeline secret mappings. This does not
-restrict hooks, plugins, or job code. For standalone signing commands, use a
-trusted launcher or environment. Run only trusted code in the uploader and don't
-set a shared `VAULT_TOKEN` in the agent service environment, which local child
-processes can inherit. Uploaders in containers need their own trusted Vault
-connection and authentication setup.
+enabled.
+
+Job environment values and pipeline secret mappings cannot set
+`BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY`, even when the agent has no signing
+reference configured. Agents configured to sign with Vault also protect
+`VAULT_*` and the standard HTTP proxy and CA variables. On those agents,
+`secrets: [VAULT_TOKEN]` fails the job because it maps the secret to a protected
+variable. Configure uploader authentication outside the pipeline definition.
+Verification-only agents do not need Vault access and do not apply these extra
+connection restrictions.
+
+This does not restrict hooks, plugins, or job code. For standalone signing
+commands, use a trusted launcher or environment. Run only trusted code in the
+uploader and don't set a shared `VAULT_TOKEN` in the agent service environment,
+which local child processes can inherit. Uploaders in containers need their own
+trusted Vault connection and authentication setup.
 
 ## Publish the public verification key
 

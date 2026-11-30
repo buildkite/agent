@@ -108,14 +108,6 @@ type PipelineUploadConfig struct {
 	DebugSigning           bool   `cli:"debug-signing"`
 }
 
-func vaultTransitSigningFlag() *cli.StringFlag {
-	return &cli.StringFlag{
-		Name:    "signing-vault-transit-key",
-		Usage:   "The Vault Transit ECDSA P-256 key version used to sign pipelines, in the format <mount>/keys/<name>@<version>. The signing process uses standard Vault connection and authentication settings.",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"),
-	}
-}
-
 func checkVaultTransitSigningConflict(vault, jwks, aws, gcp string) error {
 	if vault != "" && (jwks != "" || aws != "" || gcp != "") {
 		return errors.New("--signing-vault-transit-key cannot be combined with another signing provider (JWKS, AWS KMS, or GCP KMS)")

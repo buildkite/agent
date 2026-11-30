@@ -415,12 +415,13 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// them.
 	checkoutMode := r.conf.AgentConfiguration.CheckoutOverrideMode
 
+	const vaultRefEnv = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
 	vaultRef := r.conf.AgentConfiguration.SigningVaultTransitKey
 	protectedEnv := r.conf.AgentConfiguration.ProtectedEnvironmentVariables
 	if vaultRef != "" {
 		// Keep job inputs from changing the connection used with trusted Vault credentials.
 		protectedEnv = append(slices.Clone(protectedEnv),
-			"BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY", "VAULT_*",
+			"VAULT_*",
 			"HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "http_proxy", "https_proxy", "no_proxy",
 			"SSL_CERT_FILE", "SSL_CERT_DIR",
 		)
@@ -448,7 +449,8 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// bootstrap nor a container consuming an env file can take it from the job.
 	var ignoredEnv []string
 	for name := range env {
-		if strings.EqualFold(name, "BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES") ||
+		if name == vaultRefEnv || // normalizeJobEnv already folds names on Windows.
+			strings.EqualFold(name, "BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES") ||
 			strings.EqualFold(name, "BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES") ||
 			envutil.MatchesProtectedEnv(name, protectedEnvPatterns) {
 			delete(env, name)
@@ -524,10 +526,10 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	setEnv("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", strings.Join(protectedEnv, ","))
 	setEnv("BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES", fmt.Sprint(r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables))
 
-	// Override the job value before writing the env files so container uploaders
+	// Set the trusted value before writing the env files so container uploaders
 	// also receive the operator's key reference. Vault credentials are not copied.
 	if vaultRef != "" {
-		setEnv("BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY", vaultRef)
+		setEnv(vaultRefEnv, vaultRef)
 	}
 
 	// For some checkout env vars, we allow the Job env (if present) to have

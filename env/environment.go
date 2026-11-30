@@ -40,7 +40,8 @@ func FromMap(m map[string]string) *Environment {
 }
 
 // ValidName reports whether a name can be written in a line of name=value
-// without changing the name or record boundaries.
+// without changing the name or record boundaries. Check it before applying
+// name-based policy to inputs that will later be serialized as name=value.
 func ValidName(name string) bool {
 	return name != "" && !strings.ContainsAny(name, "=\x00\r\n")
 }
