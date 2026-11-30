@@ -1,3 +1,5 @@
 steps:
   - label: "Check demo shell syntax"
+    agents:
+      queue: "${BUILDKITE_AGENT_META_DATA_QUEUE?The uploading agent must have a queue}"
     command: "bash -n run.sh"
