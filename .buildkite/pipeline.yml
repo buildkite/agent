@@ -1,0 +1,3 @@
+steps:
+  - label: "Check demo shell syntax"
+    command: "bash -n run.sh"
