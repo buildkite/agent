@@ -59,7 +59,7 @@ func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts in
 
 // tryOriginCloneKit owns only unpublished staging, under the mirror clone lock.
 // All errors crossing this boundary are intentionally URL/credential-free.
-func (e *Executor) tryOriginCloneKit(parent context.Context, source, repository, staging, destination string) (bool, error) {
+func (e *Executor) tryOriginCloneKit(parent context.Context, sh *shell.Shell, source, repository, staging, destination string) (bool, error) {
 	span, ctx := e.traceOpSpan(parent, "origin-clonekit")
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
@@ -78,7 +78,7 @@ func (e *Executor) tryOriginCloneKit(parent context.Context, source, repository,
 		u, _ := url.Parse(source) // eligibility checked before acquiring the clone lock
 		input := "protocol=https\nhost=" + u.Host + "\npath=" + strings.TrimPrefix(u.Path, "/") + "\n\n"
 		args := append(remoteMirrorGitFlags(ctx), "credential", "fill")
-		credentials, err := e.shell.CloneWithStdin(strings.NewReader(input)).Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
+		credentials, err := sh.CloneWithStdin(strings.NewReader(input)).Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
 		if err != nil {
 			return errors.New("credential lookup failed")
 		}
@@ -107,7 +107,7 @@ func (e *Executor) tryOriginCloneKit(parent context.Context, source, repository,
 			return errors.New("create staging failed")
 		}
 		runGit := func(args ...string) error {
-			_, err := e.shell.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
+			_, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
 			if err != nil {
 				return errors.New("seed git operation failed")
 			}

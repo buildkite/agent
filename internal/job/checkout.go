@@ -359,9 +359,9 @@ func (e *Executor) runDefaultCheckoutAttempt(ctx context.Context, previousAttemp
 	return err
 }
 
-// defaultCheckoutPhase is called by the CheckoutPhase if no global or plugin checkout
-// hook exists. It performs the default checkout on the Repository provided in the config.
-// previousAttempts is the count of prior checkout attempts.
+// defaultCheckoutPhase runs one attempt for the configured repository when
+// there is no checkout hook. It runs in the directory prepared by CheckoutPhase
+// (or recreated by the retry loop). previousAttempts counts prior attempts.
 func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", e.TracingBackend)
 	span.SetAttributes(
@@ -423,13 +423,8 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 		e.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
 	}
 
-	// Make sure the build directory exists and that we change directory into it
-	if err := e.createCheckoutDir(); err != nil {
-		return fmt.Errorf("creating checkout dir: %w", err)
-	}
-
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
-	sparse, err := e.resolveSparseCheckout(ctx)
+	sparse, err := e.resolveSparseCheckout(ctx, e.shell)
 	if err != nil {
 		return err
 	}
@@ -705,11 +700,6 @@ func (e *Executor) updateGitSubmodules(ctx context.Context) (retErr error) {
 					e.shell.Warningf("Failed to update git mirror for resolved relative submodule URL %q (%q): %v", repository, redact.URLCredentials(mirrorRepository), err)
 					mirrorDir = ""
 				}
-			}
-
-			// Switch back to the checkout dir, doing other operations from GitMirrorsPath will fail.
-			if err := e.createCheckoutDir(); err != nil {
-				return fmt.Errorf("creating checkout dir: %w", err)
 			}
 
 			submoduleArgs := slices.Clone(args)
