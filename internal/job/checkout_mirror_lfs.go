@@ -68,7 +68,7 @@ func (e *Executor) mirrorLFSRefs() []string {
 	}
 }
 
-func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs []string) error {
+func (e *Executor) prefetchMirrorLFS(ctx context.Context, sh *shell.Shell, mirrorDir string, refs []string) error {
 	// Resolve once while the mirror lock is held, then use the same commit
 	// for both configuration and objects. Unresolvable refs defer to
 	// the workspace, which may also see a newer tip if the ref moves later.
@@ -77,7 +77,7 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs
 		if ref == "" {
 			continue
 		}
-		out, err := e.shell.Command("git", "--git-dir", mirrorDir, "rev-parse", "--verify", ref+"^{commit}").RunAndCaptureStdout(ctx,
+		out, err := sh.Command("git", "--git-dir", mirrorDir, "rev-parse", "--verify", ref+"^{commit}").RunAndCaptureStdout(ctx,
 			shell.ShowStderr(false),
 			shell.WithExtraEnv(env.FromSlice([]string{"GIT_NO_LAZY_FETCH=1"})),
 		)
@@ -93,7 +93,7 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs
 		return nil
 	}
 
-	storage, err := e.shell.Command("git", "--git-dir", mirrorDir, "config", "--get", "--default", "", "lfs.storage").RunAndCaptureStdout(ctx)
+	storage, err := sh.Command("git", "--git-dir", mirrorDir, "config", "--get", "--default", "", "lfs.storage").RunAndCaptureStdout(ctx)
 	if err != nil {
 		return fmt.Errorf("reading mirror LFS storage configuration: %w", err)
 	}
@@ -102,7 +102,7 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs
 		return nil
 	}
 
-	sparse, err := e.resolveSparseCheckout(ctx)
+	sparse, err := e.resolveSparseCheckout(ctx, sh)
 	if err != nil {
 		return err
 	}
@@ -118,13 +118,13 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs
 	}
 	defer os.RemoveAll(configDir) //nolint:errcheck // Best-effort temporary config cleanup.
 
-	configPath, err := e.shell.Command("git", "--git-dir", mirrorDir, "ls-tree", "--name-only", commit, "--", ".lfsconfig").RunAndCaptureStdout(ctx)
+	configPath, err := sh.Command("git", "--git-dir", mirrorDir, "ls-tree", "--name-only", commit, "--", ".lfsconfig").RunAndCaptureStdout(ctx)
 	if err != nil {
 		return fmt.Errorf("finding job LFS configuration: %w", err)
 	}
 	var config string
 	if strings.TrimSpace(configPath) != "" {
-		config, err = e.shell.Command("git", "--git-dir", mirrorDir, "show", commit+":.lfsconfig").RunAndCaptureStdout(ctx)
+		config, err = sh.Command("git", "--git-dir", mirrorDir, "show", commit+":.lfsconfig").RunAndCaptureStdout(ctx)
 		if err != nil {
 			return fmt.Errorf("reading job LFS configuration: %w", err)
 		}
@@ -140,6 +140,6 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, mirrorDir string, refs
 	args = append(args, "origin", commit)
 	e.shell.Commentf("Prefetching Git LFS objects into mirror %q", mirrorDir)
 	return e.traceOp(ctx, "git.mirror.lfs.fetch", func(ctx context.Context) error {
-		return e.shell.Command("git", args...).Run(ctx)
+		return sh.Command("git", args...).Run(ctx)
 	})
 }

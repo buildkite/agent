@@ -75,6 +75,9 @@ func setupCheckoutTestRepo(t *testing.T, e *Executor, projectName string) (*gith
 	e.BuildPath = buildDir
 	e.Repository = s.RepoURL(projectName)
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutDir)
+	if err := e.shell.Chdir(checkoutDir); err != nil {
+		t.Fatal(err)
+	}
 
 	return s, commit
 }
@@ -885,6 +888,9 @@ func TestDefaultCheckoutPhase_CleansUpGitSSHKeyOnError(t *testing.T) {
 		}
 	})
 
+	if err := executor.createCheckoutDir(); err != nil {
+		t.Fatal(err)
+	}
 	if err := executor.defaultCheckoutPhase(t.Context(), 1); err == nil {
 		t.Fatal("executor.defaultCheckoutPhase(t.Context(), 1) error = nil, want non-nil")
 	}
@@ -1360,6 +1366,9 @@ func TestDefaultCheckoutPhase_GitLFS(t *testing.T) {
 				},
 			}
 
+			if err := sh.Chdir(checkoutDir); err != nil {
+				t.Fatal(err)
+			}
 			err = executor.defaultCheckoutPhase(ctx, 1)
 			if tt.wantErr == "" {
 				if err != nil {

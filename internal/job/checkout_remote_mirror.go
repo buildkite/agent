@@ -273,8 +273,10 @@ func remoteMirrorBulkGitFlags(ctx context.Context) []string {
 // the commit must be present locally. Expected mirror failures are represented
 // in attempt.outcome so callers can fail open to canonical. A cancelled parent
 // context is returned and must not trigger canonical fallback.
-func (e *Executor) fetchCommitFromRemoteMirror(
+func fetchCommitFromRemoteMirror(
 	ctx context.Context,
+	sh *shell.Shell,
+	commit string,
 	attempt *remoteMirrorAttempt,
 	gitDir string,
 	gitFetchFlags string,
@@ -304,7 +306,7 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 	// A miss or error falls back to the canonical repository, whose fetch is
 	// reported if it fails too, so the probe's failure is not reported.
 	err := gitFetch(withoutGitErrorCapture(mirrorCtx), gitFetchArgs{
-		Shell:         e.shell,
+		Shell:         sh,
 		GitFlags:      gitFlags,
 		GitFetchFlags: gitFetchFlags,
 		Repository:    attempt.url,
@@ -317,7 +319,7 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
 		attempt.outcome = remoteMirrorOutcomeTimeout
 		// The probe expired, not the checkout: retain the observation before fallback.
-		captureError(ctx, e.shell, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
+		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
 	}
 	if err != nil {
@@ -329,13 +331,13 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 		}
 		return false, nil
 	}
-	hasCommit := hasGitCommit(mirrorCtx, e.shell, gitDir, e.Commit)
+	hasCommit := hasGitCommit(mirrorCtx, sh, gitDir, commit)
 	if parentErr := ctx.Err(); parentErr != nil {
 		return false, parentErr
 	}
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
 		attempt.outcome = remoteMirrorOutcomeTimeout
-		captureError(ctx, e.shell, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
+		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
 	}
 	if !hasCommit {
@@ -409,8 +411,10 @@ func (e *Executor) fetchExistingCheckoutFromRemoteMirror(
 	// or --prune-tags may therefore import or remove tags from the mirror's
 	// lagging view, while the build commit remains the backend-provided
 	// immutable object ID.
-	hit, fetchErr := e.fetchCommitFromRemoteMirror(
+	hit, fetchErr := fetchCommitFromRemoteMirror(
 		ctx,
+		e.shell,
+		e.Commit,
 		attempt,
 		".git",
 		gitFetchFlags,
