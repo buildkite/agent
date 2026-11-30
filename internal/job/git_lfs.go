@@ -7,7 +7,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
-	"time"
 
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -45,22 +44,13 @@ type gitLFSFetchCheckoutArgs struct {
 // indiscriminately on any failure and rely on the retry budget to bound the
 // damage from a genuinely permanent error.
 //
-// On exhaustion, the error is wrapped as a *gitError with WasRetried=true so
-// that the outer checkout retrier in defaultCheckoutPhase's caller does not
-// loop on top of this one — without that signal, a permanent LFS failure
-// could be attempted 6 × 5 = 30 times instead of 5.
+// When local retries are enabled, the returned *gitError tells checkout not to
+// retry the same failure. Otherwise a permanent LFS failure could be attempted
+// 6 × 5 = 30 times instead of 5.
 func gitLFSFetchCheckout(ctx context.Context, args gitLFSFetchCheckoutArgs) error {
-	retrier := roko.NewRetrier(
-		roko.WithStrategy(roko.Constant(0)),
-		roko.WithMaxAttempts(1),
-	)
-
+	attempts := 1
 	if args.Retry {
-		retrier = roko.NewRetrier(
-			roko.WithStrategy(roko.ExponentialSubsecond(1*time.Second)),
-			roko.WithMaxAttempts(5), // 5 attempts will take ~16s
-			roko.WithJitter(),
-		)
+		attempts = 5 // 5 attempts will take ~16s
 	}
 
 	var runOpts []shell.RunCommandOpt
@@ -81,7 +71,7 @@ func gitLFSFetchCheckout(ctx context.Context, args gitLFSFetchCheckoutArgs) erro
 
 	var output gitErrorOutput
 	runOpts = append(runOpts, output.tee(args.Shell))
-	err := retrier.DoWithContext(ctx, func(retrier *roko.Retrier) error {
+	err := newGitOperationRetrier(attempts).DoWithContext(ctx, func(retrier *roko.Retrier) error {
 		output.reset()
 		if err := args.Shell.Command("git", fetchCmd...).Run(ctx, runOpts...); err != nil {
 			if args.Retry {
@@ -119,7 +109,7 @@ func gitLFSFetchCheckout(ctx context.Context, args gitLFSFetchCheckoutArgs) erro
 		return nil
 	}
 	// Capture the terminal LFS failure, not every attempt in its internal retry loop.
-	gitErr := &gitError{error: err, Type: gitErrorLFS, WasRetried: args.Retry}
+	gitErr := &gitError{error: err, Type: gitErrorLFS, stopCheckoutRetry: args.Retry}
 	captureGitError(ctx, args.Shell, gitErr, output.String())
 	return gitErr
 }

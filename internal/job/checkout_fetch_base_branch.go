@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/buildkite/roko"
 	"github.com/buildkite/shellwords"
@@ -169,11 +168,7 @@ func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags stri
 	}
 
 	refspec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", base, base)
-	err := roko.NewRetrier(
-		roko.WithMaxAttempts(attempts),
-		roko.WithStrategy(roko.ExponentialSubsecond(time.Second)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
+	err := newGitOperationRetrier(attempts).DoWithContext(ctx, func(r *roko.Retrier) error {
 		err := gitFetch(ctx, gitFetchArgs{
 			Shell:         e.shell,
 			GitFetchFlags: gitFetchFlags,
