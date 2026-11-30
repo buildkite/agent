@@ -190,3 +190,10 @@ tool (
 	gotest.tools/gotestsum
 	mvdan.cc/gofumpt
 )
+
+// Keep creack/pty pinned to v1.1.19. Versions v1.1.20 and later occasionally
+// fail to start processes under a PTY with "fork/exec ...: operation not
+// permitted". See https://github.com/buildkite/agent/pull/2791. A require line
+// can't hold the pin because other modules, such as github.com/moby/moby/client,
+// require a later version.
+replace github.com/creack/pty => github.com/creack/pty v1.1.19
