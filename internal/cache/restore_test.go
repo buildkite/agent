@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"archive/zip"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -19,9 +20,11 @@ import (
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/buildkite/agent/v4/api"
+	"github.com/buildkite/agent/v4/internal/cache/archive"
 	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/internal/cache/store"
 	"github.com/buildkite/agent/v4/logger"
@@ -994,42 +997,99 @@ func TestRunRestoreDownloadTimeoutSharedAcrossCaches(t *testing.T) {
 }
 
 func TestRestoreDownloadTimeoutDoesNotLimitExtraction(t *testing.T) {
+	// Use uncompressed entries: quickzip's pooled zstd decoders can retain
+	// channels from outside the synctest bubble.
+	var blob bytes.Buffer
+	zw := zip.NewWriter(&blob)
+	manifest, err := json.Marshal(archive.Manifest{
+		Version:  archive.ManifestVersion,
+		Mappings: map[string]string{"_0": archive.AnchorCWD},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range []struct{ name, content string }{
+		{archive.ManifestPath, string(manifest)},
+		{"_0/out/file", "cached"},
+	} {
+		w, err := zw.CreateHeader(&zip.FileHeader{Name: entry.name, Method: zip.Store})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := fmt.Fprint(w, entry.content); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	storage := t.TempDir()
+	sum := sha256.Sum256(blob.Bytes())
+	digest := hex.EncodeToString(sum[:])
+	if err := os.WriteFile(filepath.Join(storage, digest), blob.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	storagePath := "/" + strings.TrimPrefix(filepath.ToSlash(storage), "/")
+	bucketURL := (&url.URL{Scheme: "file", Path: storagePath}).String()
+
 	for _, jobCancel := range []bool{false, true} {
 		t.Run(fmt.Sprint("job cancellation=", jobCancel), func(t *testing.T) {
-			_, apiClient, cfg := setupExecTest(t)
-			writeFile(t, "out/file", "cached")
-			if err := RunSave(t.Context(), logger.Discard, apiClient, cfg); err != nil {
-				t.Fatal(err)
-			}
+			t.Chdir(t.TempDir())
 			writeFile(t, "out/file", "original")
-			c, ids, err := newClient(logger.Discard, apiClient, cfg)
-			if err != nil {
-				t.Fatal(err)
-			}
-			ctx, cancel := context.WithCancel(t.Context())
-			defer cancel()
-			c.downloadBudget = &downloadBudget{remaining: 200 * time.Millisecond}
-			c.onProgress = func(_, stage, _ string, _, _ int) {
-				if stage == "extracting" {
-					time.Sleep(400 * time.Millisecond)
+			synctest.Test(t, func(t *testing.T) {
+				const name = "build"
+				targets := []string{"out"}
+				key := []api.CacheKeyPart{{Value: name}}
+				registry := newMockAPIClient(store.LocalFileStore)
+				registry.registries["~"].cache[cacheAddr(targets, key)] = &mockCacheEntry{
+					targetPaths: targets,
+					cacheKey:    key,
+					committed:   true,
+					blobs: []api.CacheBlob{{
+						Digest: api.CacheDigest{Algorithm: "sha256", Value: digest},
+					}},
+				}
+				ctx, cancel := context.WithCancel(t.Context())
+				defer cancel()
+				const allowance = time.Second
+				c := &client{
+					api:            registry,
+					registry:       "~",
+					bucketURL:      bucketURL,
+					downloadBudget: &downloadBudget{remaining: allowance},
+					caches: []configuration.Cache{{
+						Name: name, TargetPaths: targets,
+						CacheKey: []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: name}},
+					}},
+				}
+				c.onProgress = func(_, stage, _ string, _, _ int) {
+					if stage != "extracting" {
+						return
+					}
 					if jobCancel {
 						cancel()
+						return
 					}
+					// Move the fake clock past the download deadline before extracting.
+					time.Sleep(2 * allowance)
 				}
-			}
-			err = restoreWithClient(ctx, logger.Discard, c, ids, 1, true)
-			if jobCancel {
-				if !errors.Is(err, context.Canceled) {
-					t.Fatalf("extraction job cancellation = %v", err)
+				err := restoreWithClient(ctx, logger.Discard, c, []string{name}, 1, true)
+				if jobCancel {
+					if !errors.Is(err, context.Canceled) {
+						t.Fatalf("extraction job cancellation = %v", err)
+					}
+					if _, err := os.Stat("out/file"); !errors.Is(err, os.ErrNotExist) {
+						t.Fatalf("target should not be extracted after job cancellation: stat error = %v", err)
+					}
+					return
 				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("completed download inherited a deadline during extraction: %v", err)
-			}
-			if got := readFile(t, "out/file"); got != "cached" {
-				t.Fatalf("target = %q, want cached", got)
-			}
+				if err != nil {
+					t.Fatalf("completed download inherited a deadline during extraction: %v", err)
+				}
+				if got := readFile(t, "out/file"); got != "cached" {
+					t.Fatalf("target = %q, want cached", got)
+				}
+			})
 		})
 	}
 }
