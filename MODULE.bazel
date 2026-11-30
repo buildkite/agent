@@ -1,0 +1,1 @@
+module(name = "hosted_bazel_rbe_demo", version = "0.1.0")

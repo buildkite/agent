@@ -1,0 +1,6 @@
+genrule(
+    name = "demo",
+    srcs = [".rbe-nonce"],
+    outs = ["demo.txt"],
+    cmd = "cat $(location .rbe-nonce) > $@",
+)
