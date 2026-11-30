@@ -186,7 +186,7 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 			// We aim to eliminate network round-trip as much as possible so we use a single git fetch here.
 			var fetchErr error
 			if kind == refspecGithubPRHead && e.Commit != "" {
-				fetchErr = e.gitFetchPRHead(ctx, gitFetchArgs{
+				fetchErr = gitFetchPRHead(ctx, e.Commit, gitFetchArgs{
 					Shell:         e.shell,
 					GitFetchFlags: gitFetchFlags,
 					Repository:    "origin",
@@ -207,7 +207,7 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 		// If the commit is "HEAD" then we can't do a commit-specific fetch and will
 		// need to fetch the remote head and checkout the fetched head explicitly.
 		e.shell.Commentf("Fetch and checkout remote branch HEAD commit")
-		if err := e.gitFetchHeadRef(ctx, gitFetchArgs{
+		if err := gitFetchHeadRef(ctx, e.headBuildRefs(), gitFetchArgs{
 			Shell:         e.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
@@ -236,19 +236,19 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 
 // gitFetchPRHead recovers a missing GitHub PR head ref by fetching the build's
 // known commit. A missing ref aborts even a combined ref+commit fetch. Callers
-// must have a non-empty e.Commit other than HEAD; unknown-commit builds, merge
+// must have a non-empty commit other than HEAD; unknown-commit builds, merge
 // refs and custom refspecs must use their ordinary fetch paths instead.
-func (e *Executor) gitFetchPRHead(ctx context.Context, args gitFetchArgs) error {
+func gitFetchPRHead(ctx context.Context, commit string, args gitFetchArgs) error {
 	retry := args.Retry
 	// Try direct commit recovery before waiting for the asynchronous PR ref.
 	args.Retry = false
 	args.CLocale = true
 	err := gitFetch(ctx, args)
 	if gerr := new(gitError); ctx.Err() == nil && errors.As(err, &gerr) && gerr.Type == gitErrorFetchBadReference {
-		e.shell.Commentf("Pull request head fetch failed because a remote ref is missing, fetching commit %q directly", e.Commit)
+		args.Shell.Commentf("Pull request head fetch failed because a remote ref is missing, fetching commit %q directly", commit)
 		commitArgs := args
 		commitArgs.RefSpecs = nil
-		commitArgs.LiteralRefSpecs = []string{e.Commit}
+		commitArgs.LiteralRefSpecs = []string{commit}
 		err = gitFetch(ctx, commitArgs)
 		if ctx.Err() != nil || !errors.As(err, &gerr) {
 			return err
@@ -264,7 +264,7 @@ func (e *Executor) gitFetchPRHead(ctx context.Context, args gitFetchArgs) error 
 			// directly. Keep the caller's wait for GitHub to publish the PR
 			// ref, but do not mask transport, authentication or corrupt-object
 			// errors by retrying a different fetch.
-			e.shell.Commentf("Commit could not be fetched directly, retrying the pull request head fetch")
+			args.Shell.Commentf("Commit could not be fetched directly, retrying the pull request head fetch")
 			args.Retry = true
 			return gitFetch(ctx, args)
 		}
@@ -289,17 +289,16 @@ func (e *Executor) headBuildRefs() []string {
 	}
 }
 
-// gitFetchHeadRef fetches the first of headBuildRefs the remote has into
+// gitFetchHeadRef fetches the first of the build refs the remote has into
 // FETCH_HEAD. Refs are passed unsplit, as quotes are legal in ref names.
-func (e *Executor) gitFetchHeadRef(ctx context.Context, args gitFetchArgs) error {
-	refs := e.headBuildRefs()
+func gitFetchHeadRef(ctx context.Context, refs []string, args gitFetchArgs) error {
 	first := args
 	first.LiteralRefSpecs = refs[:1]
 	// The fallback relies on matching git's "couldn't find remote ref".
 	first.CLocale = len(refs) > 1
 	err := gitFetch(ctx, first)
 	if gerr := new(gitError); len(refs) > 1 && errors.As(err, &gerr) && gerr.Type == gitErrorFetchBadReference {
-		e.shell.Commentf("The remote has no %s, fetching %q instead", refs[0], refs[1])
+		args.Shell.Commentf("The remote has no %s, fetching %q instead", refs[0], refs[1])
 		args.LiteralRefSpecs = refs[1:]
 		err = gitFetch(ctx, args)
 	}

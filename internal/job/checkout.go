@@ -431,7 +431,7 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	}
 
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
-	sparse, err := e.resolveSparseCheckout(ctx, e.shell)
+	sparse, err := resolveSparseCheckout(ctx, e.shell, e.GitSparseCheckoutPaths, e.GitSparseCheckoutMode)
 	if err != nil {
 		return err
 	}
@@ -627,6 +627,45 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	e.resolveCommit(ctx)
 
 	return nil
+}
+
+func (e *Executor) getOrUpdateMirrorDir(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (string, error) {
+	store := mirrorStore{
+		shell:          e.shell,
+		path:           e.GitMirrorsPath,
+		cloneFlags:     e.GitCloneMirrorFlags,
+		lockTimeout:    time.Second * time.Duration(e.GitMirrorsLockTimeout),
+		tracingBackend: e.TracingBackend,
+		skipUpdate:     e.GitMirrorsSkipUpdate,
+		debug:          e.Debug,
+	}
+	req := mirrorRequest{
+		repository:  repository,
+		mainRepo:    repository == e.Repository,
+		commit:      e.Commit,
+		accelerator: attempt,
+		snapshot:    e.CleanCheckout && e.includePhase("command"),
+	}
+	if req.mainRepo {
+		req.branch = e.Branch
+		req.refKind = e.refspecKind()
+		switch req.refKind {
+		case refspecCustom:
+			req.refspec = e.RefSpec
+		case refspecGithubPRHead, refspecGithubPRMerge:
+			req.refspec = e.githubPRRefspec()
+		default:
+			req.headRefs = e.headBuildRefs()
+		}
+		req.cacheLFS = e.mirrorLFSCacheEnabled()
+		req.sparsePaths = e.GitSparseCheckoutPaths
+		req.sparseMode = e.GitSparseCheckoutMode
+	}
+	ref, err := store.getOrUpdate(ctx, req)
+	if ref.snapshotDir != "" {
+		e.cleanupDirs = append(e.cleanupDirs, ref.snapshotDir)
+	}
+	return ref.dir, err
 }
 
 // updateGitSubmodules syncs, updates, and resets the repository's git
