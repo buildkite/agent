@@ -36,6 +36,13 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	{
+		Name:     "bazel",
+		Category: categoryJobCommands,
+		Usage:    "Configure Bazel remote execution on Buildkite Hosted Agents (preview)",
+		Hidden:   true,
+		Commands: []*cli.Command{BazelSetupCommand},
+	},
+	{
 		Name:     "build",
 		Category: categoryJobCommands,
 		Usage:    "Interact with a Buildkite build",
