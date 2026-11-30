@@ -305,7 +305,7 @@ func classifyCheckoutAttemptError(ctxErr, err error) checkoutRetryDecision {
 		}
 	case errors.As(err, &gitErr) && gitErr.Type == gitErrorFetchRetryClean:
 		// Cleanup failures can wrap cancellation; remove unsafe state first.
-		return checkoutRetryDecision{stopRetry: gitErr.WasRetried, cleanWorkdir: true}
+		return checkoutRetryDecision{stopRetry: gitErr.stopCheckoutRetry, cleanWorkdir: true}
 	case errors.Is(err, context.Canceled):
 		return checkoutRetryDecision{stopRetry: true, warning: "Checkout was cancelled"}
 	case errors.Is(ctxErr, context.Canceled):
@@ -317,7 +317,7 @@ func classifyCheckoutAttemptError(ctxErr, err error) checkoutRetryDecision {
 		return checkoutRetryDecision{cleanWorkdir: true}
 	}
 
-	decision := checkoutRetryDecision{stopRetry: gitErr.WasRetried}
+	decision := checkoutRetryDecision{stopRetry: gitErr.stopCheckoutRetry}
 	switch gitErr.Type {
 	case gitErrorClean, gitErrorCleanSubmodules, gitErrorClone, gitErrorCloneTimeout,
 		gitErrorCheckoutRetryClean, gitErrorFetchBadObject, gitErrorFetchRefNotOnRemote:

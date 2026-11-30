@@ -978,7 +978,7 @@ func TestCheckoutRetryDecision(t *testing.T) {
 			ctxErr: context.Canceled, clean: true,
 		},
 		{
-			name: "already retried unsafe fetch still cleans", err: &gitError{error: failure, Type: gitErrorFetchRetryClean, WasRetried: true},
+			name: "terminal unsafe fetch still cleans", err: &gitError{error: failure, Type: gitErrorFetchRetryClean, stopCheckoutRetry: true},
 			stop: true, clean: true,
 		},
 		{
@@ -990,9 +990,9 @@ func TestCheckoutRetryDecision(t *testing.T) {
 			ctxErr: context.Canceled, stop: true, warning: "Checkout was cancelled due to context cancellation",
 		},
 		{name: "clone failure cleans", err: &gitError{error: failure, Type: gitErrorClone}, clean: true},
-		{name: "already retried clone still cleans", err: &gitError{error: failure, Type: gitErrorClone, WasRetried: true}, stop: true, clean: true},
+		{name: "terminal clone failure still cleans", err: &gitError{error: failure, Type: gitErrorClone, stopCheckoutRetry: true}, stop: true, clean: true},
 		{name: "ordinary fetch keeps checkout", err: &gitError{error: failure, Type: gitErrorFetch}},
-		{name: "already retried ordinary fetch stops", err: &gitError{error: failure, Type: gitErrorFetch, WasRetried: true}, stop: true},
+		{name: "terminal ordinary fetch stops", err: &gitError{error: failure, Type: gitErrorFetch, stopCheckoutRetry: true}, stop: true},
 		{name: "unknown error cleans", err: failure, clean: true},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

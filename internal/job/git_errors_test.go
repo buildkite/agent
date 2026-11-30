@@ -196,7 +196,7 @@ func TestGitErrorCapture(t *testing.T) {
 				}
 				if tc.errorType >= 0 {
 					var gitErr *gitError
-					if !errors.As(err, &gitErr) || gitErr.Type != tc.errorType || gitErr.WasRetried {
+					if !errors.As(err, &gitErr) || gitErr.Type != tc.errorType || gitErr.stopCheckoutRetry {
 						t.Fatalf("error classification changed: %v", err)
 					}
 					captureCheckoutError(ctx, sh, fmt.Errorf("secret-wrapper: %w", err))
@@ -273,7 +273,7 @@ fi
 			} else {
 				err = gitLFSFetchCheckout(attemptCtx, gitLFSFetchCheckoutArgs{Shell: e.shell, Retry: true})
 				var gitErr *gitError
-				if !errors.As(err, &gitErr) || gitErr.Type != gitErrorLFS || !gitErr.WasRetried || shell.ExitCode(err) != 128 {
+				if !errors.As(err, &gitErr) || gitErr.Type != gitErrorLFS || !gitErr.stopCheckoutRetry || shell.ExitCode(err) != 128 {
 					t.Fatalf("LFS terminal error changed: %v", err)
 				}
 			}
@@ -342,7 +342,7 @@ esac
 	e.shell.Env.Set("PATH", dir)
 	err := gitFetch(attemptCtx, gitFetchArgs{Shell: e.shell, Repository: "secret-url", Retry: true})
 	var gitErr *gitError
-	if !errors.As(err, &gitErr) || gitErr.Type != gitErrorFetchRetryClean || gitErr.WasRetried || shell.ExitCode(err) != 128 {
+	if !errors.As(err, &gitErr) || gitErr.Type != gitErrorFetchRetryClean || gitErr.stopCheckoutRetry || shell.ExitCode(err) != 128 {
 		t.Fatalf("fetch recovery classification changed: %v", err)
 	}
 	pending.deliver(ctx, e.shell)
@@ -550,7 +550,7 @@ func TestCheckoutErrorCapture(t *testing.T) {
 			}
 			captureCheckoutError(ctx, e.shell, tc.err)
 			if gitErr, ok := tc.err.(*gitError); ok {
-				if gitErr.Type != before.Type || gitErr.WasRetried != before.WasRetried || gitErr.error != before.error {
+				if gitErr.Type != before.Type || gitErr.stopCheckoutRetry != before.stopCheckoutRetry || gitErr.error != before.error {
 					t.Fatal("capture changed the original error or retry behavior")
 				}
 				// Outer handling must not resubmit the same observation.
