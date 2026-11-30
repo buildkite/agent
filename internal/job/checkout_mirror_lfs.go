@@ -54,16 +54,13 @@ func (e *Executor) mirrorLFSRefs() []string {
 	if e.Commit != "HEAD" {
 		return []string{e.Commit}
 	}
-	switch {
-	case e.RefSpec != "":
+	switch e.refspecKind() {
+	case refspecCustom:
 		// Only the source side names an object in a fresh mirror.
 		ref, _, _ := strings.Cut(strings.TrimPrefix(e.RefSpec, "+"), ":")
 		return []string{ref}
-	case e.PullRequest != "false" && strings.Contains(e.PipelineProvider, "github"):
-		if e.PullRequestUsingMergeRefspec {
-			return []string{fmt.Sprintf("refs/pull/%s/merge", e.PullRequest)}
-		}
-		return []string{fmt.Sprintf("refs/pull/%s/head", e.PullRequest)}
+	case refspecGithubPRMerge, refspecGithubPRHead:
+		return []string{e.githubPRRefspec()}
 	default:
 		// A fresh mirror has every remote ref, so resolving these in order
 		// picks the ref the workspace fetch will.
