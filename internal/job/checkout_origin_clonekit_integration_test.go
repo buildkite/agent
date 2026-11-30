@@ -109,7 +109,11 @@ func TestOriginCloneKitMirrorLifecycle(t *testing.T) {
 				return server.Client().Transport.RoundTrip(c)
 			})
 			defer func() { http.DefaultTransport = old }()
-			attempt := remoteMirrorAttempt{site: remoteMirrorSiteOnHostMirror, url: "https://must-not-be-used.example/repo.git", cloneKitURL: "https://origin.cursor.com/acme/repo.git"}
+			attempt := remoteMirrorAttempt{
+				site:     remoteMirrorSiteOnHostMirror,
+				url:      "https://must-not-be-used.example/repo.git",
+				cloneKit: cloneKitSource{url: "https://origin.cursor.com/acme/repo.git", kind: "remote-mirror"},
+			}
 			dir, err := e.updateGitMirror(ctx, e.Repository, &attempt)
 			if mode == "cancel" {
 				if !errors.Is(err, context.Canceled) {

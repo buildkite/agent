@@ -34,25 +34,30 @@ var (
 	errCloneKitMiss  = errors.New("clonekit manifest unavailable")
 )
 
-func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts int) string {
+type cloneKitSource struct {
+	url  string
+	kind string // telemetry: canonical or remote-mirror
+}
+
+func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string) cloneKitSource {
 	if !experiments.IsEnabled(ctx, experiments.OriginCloneKit) || previousAttempts != 0 ||
 		e.GitMirrorsPath == "" || e.GitMirrorsSkipUpdate ||
 		e.Repository != e.canonicalRepository || e.checkoutAlreadyExists() {
-		return ""
+		return cloneKitSource{}
 	}
 	// The CLI defaults to -v; it changes output, not the mirror's contents.
 	// Other custom flags may change repository semantics and remain ineligible.
 	if e.GitCloneMirrorFlags != "" && e.GitCloneMirrorFlags != "-v" {
-		return ""
+		return cloneKitSource{}
 	}
-	source := e.GitRemoteMirrorURL
-	if source == "" {
-		source = e.Repository
+	source := cloneKitSource{url: remoteMirrorURL, kind: "remote-mirror"}
+	if remoteMirrorURL == "" {
+		source = cloneKitSource{url: e.Repository, kind: "canonical"}
 	}
-	u, err := url.Parse(source)
+	u, err := url.Parse(source.url)
 	if err != nil || u.Scheme != "https" || u.Host != "origin.cursor.com" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || !cloneKitRepoPath.MatchString(u.Path) {
-		return ""
+		return cloneKitSource{}
 	}
 	return source
 }
