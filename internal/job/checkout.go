@@ -47,10 +47,11 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	if err := e.validateRepositoryAllowedForCheckout(e.Repository); err != nil {
 		return err
 	}
-	if e.GitRemoteMirrorURL != "" {
-		if err := e.validateRepositoryAllowedForCheckout(e.GitRemoteMirrorURL); err != nil {
-			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(e.GitRemoteMirrorURL))
-			e.GitRemoteMirrorURL = ""
+	remoteMirrorURL := e.GitRemoteMirrorURL
+	if remoteMirrorURL != "" {
+		if err := e.validateRepositoryAllowedForCheckout(remoteMirrorURL); err != nil {
+			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(remoteMirrorURL))
+			remoteMirrorURL = ""
 		}
 	}
 
@@ -90,7 +91,7 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
-	if err := e.checkout(ctx, e.defaultCheckoutPhase); err != nil {
+	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirrorURL)); err != nil {
 		return err
 	}
 
@@ -359,10 +360,16 @@ func (e *Executor) runDefaultCheckoutAttempt(ctx context.Context, previousAttemp
 	return err
 }
 
+func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(context.Context, int) error {
+	return func(ctx context.Context, previousAttempts int) error {
+		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirrorURL)
+	}
+}
+
 // defaultCheckoutPhase runs one attempt for the configured repository when
 // there is no checkout hook. It runs in the directory prepared by CheckoutPhase
 // (or recreated by the retry loop). previousAttempts counts prior attempts.
-func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int) (retErr error) {
+func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", e.TracingBackend)
 	span.SetAttributes(
 		attribute.String("checkout.repo_name", redact.URLCredentials(e.Repository)),
@@ -372,8 +379,8 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	attempt := e.resolveRemoteMirrorAttempt(previousAttempts)
-	attempt.cloneKitURL = e.originCloneKitSource(ctx, previousAttempts)
+	attempt := e.resolveRemoteMirrorAttempt(previousAttempts, remoteMirrorURL)
+	attempt.cloneKit = e.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL)
 	defer func() { e.emitRemoteMirrorTelemetry(span, attempt) }()
 
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.

@@ -349,12 +349,12 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 		return nil
 	}
 
-	if attempt != nil && attempt.cloneKitURL != "" && stagingCleanupErr == nil {
+	if attempt != nil && attempt.cloneKit.url != "" && stagingCleanupErr == nil {
 		// Only one speculative accelerator: a failed CloneKit attempt goes
 		// straight to canonical Git, not a second remote-mirror clone.
 		attempt.outcome = remoteMirrorOutcomeSkipped
 		attempt.skipReason = remoteMirrorSkipCloneKit
-		hit, err := e.tryCloneKitMirror(ctx, sh, attempt.cloneKitURL, repository, stagingDir, mirrorDir)
+		hit, err := e.tryCloneKitMirror(ctx, sh, attempt.cloneKit, repository, stagingDir, mirrorDir)
 		if err != nil || hit {
 			return err
 		}
@@ -440,23 +440,19 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 // tryCloneKitMirror seeds and publishes a cold mirror under the clone lock.
 // A failed seed or publication falls back to canonical Git unless the checkout
 // itself was cancelled.
-func (e *Executor) tryCloneKitMirror(parent context.Context, sh *shell.Shell, source, repository, stagingDir, mirrorDir string) (bool, error) {
+func (e *Executor) tryCloneKitMirror(parent context.Context, sh *shell.Shell, source cloneKitSource, repository, stagingDir, mirrorDir string) (bool, error) {
 	span, ctx := e.traceOpSpan(parent, "origin-clonekit")
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	started := time.Now()
-	sourceKind := "canonical"
-	if source == e.GitRemoteMirrorURL {
-		sourceKind = "remote-mirror"
-	}
 	stage, outcome := "credentials", "error"
 	defer func() {
-		span.SetAttributes(attribute.String("outcome", outcome), attribute.String("stage", stage), attribute.String("source", sourceKind), attribute.Bool("fallback", outcome != "hit" && parent.Err() == nil), attribute.Float64("duration_seconds", time.Since(started).Seconds()))
+		span.SetAttributes(attribute.String("outcome", outcome), attribute.String("stage", stage), attribute.String("source", source.kind), attribute.Bool("fallback", outcome != "hit" && parent.Err() == nil), attribute.Float64("duration_seconds", time.Since(started).Seconds()))
 		tracetools.FinishWithError(span, nil)
 		e.shell.Commentf("Origin CloneKit: %s (%s)", outcome, stage)
 	}()
 
-	stage, err := seedOriginCloneKit(ctx, sh, source, repository, stagingDir)
+	stage, err := seedOriginCloneKit(ctx, sh, source.url, repository, stagingDir)
 	if err == nil {
 		// Keep the seed deadline in force until publication. Count a hit only
 		// after the complete mirror becomes visible at its shared path.

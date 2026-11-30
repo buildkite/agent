@@ -112,9 +112,9 @@ type remoteMirrorAttempt struct {
 	site       remoteMirrorSite
 	url        string
 	skipReason remoteMirrorSkipReason
-	// cloneKitURL is independently eligible for cold on-host mirror creation.
+	// cloneKit is independently eligible for cold on-host mirror creation.
 	// It never grants a remote-mirror hit or bypasses canonical commit fetching.
-	cloneKitURL string
+	cloneKit cloneKitSource
 
 	outcome  remoteMirrorOutcome
 	duration time.Duration
@@ -124,7 +124,7 @@ func (a remoteMirrorAttempt) hit() bool {
 	return a.outcome == remoteMirrorOutcomeHit
 }
 
-func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirrorAttempt {
+func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int, remoteMirrorURL string) remoteMirrorAttempt {
 	skip := func(reason remoteMirrorSkipReason) remoteMirrorAttempt {
 		return remoteMirrorAttempt{
 			outcome:    remoteMirrorOutcomeSkipped,
@@ -132,10 +132,10 @@ func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirror
 		}
 	}
 
-	if e.GitRemoteMirrorURL == "" {
+	if remoteMirrorURL == "" {
 		return skip(remoteMirrorSkipNoURL)
 	}
-	mirrorURL, err := url.Parse(e.GitRemoteMirrorURL)
+	mirrorURL, err := url.Parse(remoteMirrorURL)
 	if err != nil || mirrorURL.Scheme != "https" || mirrorURL.Host == "" {
 		return skip(remoteMirrorSkipNotHTTPS)
 	}
@@ -178,7 +178,7 @@ func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirror
 		return skip(remoteMirrorSkipNotFirstAttempt)
 	}
 
-	attempt := remoteMirrorAttempt{url: e.GitRemoteMirrorURL}
+	attempt := remoteMirrorAttempt{url: remoteMirrorURL}
 	switch {
 	case e.GitMirrorsPath != "" && e.Repository != "" && !e.GitMirrorsSkipUpdate:
 		attempt.site = remoteMirrorSiteOnHostMirror
