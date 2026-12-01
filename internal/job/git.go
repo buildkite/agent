@@ -74,6 +74,20 @@ func hasGitSubmodules(sh *shell.Shell) bool {
 	return osutil.FileExists(filepath.Join(sh.Getwd(), ".gitmodules"))
 }
 
+// gitResolveCommit resolves rev to the ID of the commit it names, peeling tags,
+// and returns it trimmed. --end-of-options stops a rev starting with "-" from
+// being read as an option. gitDir selects the repository; empty means the
+// shell's working directory. Git's stderr is hidden unless opts show it.
+func gitResolveCommit(ctx context.Context, sh *shell.Shell, gitDir, rev string, opts ...shell.RunCommandOpt) (string, error) {
+	var args []string
+	if gitDir != "" {
+		args = append(args, "--git-dir", gitDir)
+	}
+	args = append(args, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	out, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, append([]shell.RunCommandOpt{shell.ShowStderr(false)}, opts...)...)
+	return strings.TrimSpace(out), err
+}
+
 func hasGitCommit(ctx context.Context, sh *shell.Shell, gitDir, commit string) bool {
 	// --missing=print disables lazy fetching without the expensive promisor
 	// object scan that GIT_NO_LAZY_FETCH can trigger on older Git versions.

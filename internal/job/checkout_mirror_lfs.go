@@ -77,12 +77,11 @@ func (e *Executor) prefetchMirrorLFS(ctx context.Context, sh *shell.Shell, mirro
 		if ref == "" {
 			continue
 		}
-		out, err := sh.Command("git", "--git-dir", mirrorDir, "rev-parse", "--verify", ref+"^{commit}").RunAndCaptureStdout(ctx,
-			shell.ShowStderr(false),
+		resolved, err := gitResolveCommit(ctx, sh, mirrorDir, ref,
 			shell.WithExtraEnv(env.FromSlice([]string{"GIT_NO_LAZY_FETCH=1"})),
 		)
 		if err == nil {
-			commit = strings.TrimSpace(out)
+			commit = resolved
 			break
 		}
 		if ctx.Err() != nil {

@@ -47,16 +47,12 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 	// use that ID from here on. Otherwise a name that git also resolves to the
 	// temporary ref would be verified against the branch tip, then resolve to
 	// something else at checkout once the ref is deleted.
-	revParseCommit := func(rev string) (string, error) {
-		out, err := e.shell.Command("git", "rev-parse", "--verify", "--end-of-options", rev+"^{commit}").RunAndCaptureStdout(ctx, shell.ShowStderr(false))
-		return strings.TrimSpace(out), err
-	}
-	resolved, resolveErr := revParseCommit(e.Commit)
+	resolved, resolveErr := gitResolveCommit(ctx, e.shell, "", e.Commit)
 	if resolveErr != nil {
 		// git checkout falls back to origin's remote-tracking branch for a
 		// branch name with no local branch, so resolve the name the same way.
 		// The source fetch has usually just written that ref.
-		if fromOrigin, err := revParseCommit("refs/remotes/origin/" + e.Commit); err == nil {
+		if fromOrigin, err := gitResolveCommit(ctx, e.shell, "", "refs/remotes/origin/"+e.Commit); err == nil {
 			resolved, resolveErr = fromOrigin, nil
 		}
 	}
@@ -169,7 +165,7 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 		mergeBaseErr := e.shell.Command("git", "merge-base", "--is-ancestor", e.Commit, branchTip).Run(ctx)
 		if mergeBaseErr == nil {
 			if resolveErr != nil {
-				resolved, err := revParseCommit(e.Commit)
+				resolved, err := gitResolveCommit(ctx, e.shell, "", e.Commit)
 				if err != nil {
 					return fmt.Errorf("%w: unable to resolve verified commit %q: %w", ErrCommitVerificationUnavailable, e.Commit, err)
 				}
