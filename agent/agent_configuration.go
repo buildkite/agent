@@ -6,6 +6,7 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/env"
+	"github.com/buildkite/agent/v4/internal/dockerexec"
 	"github.com/buildkite/agent/v4/internal/job"
 )
 
@@ -56,7 +57,8 @@ type AgentConfiguration struct {
 	LocalHooksEnabled                       bool
 	StrictSingleHooks                       bool
 	RunInPty                                bool
-	KubernetesExec                          bool
+	Executor                                string
+	DockerExecutor                          *dockerexec.Executor
 	KubernetesContainerStartTimeout         time.Duration
 	JobContextDir                           string
 
@@ -97,7 +99,10 @@ type AgentConfiguration struct {
 	// export spans to the same collector. Its headers may hold credentials,
 	// which is why it is injected after the job env files are written (kept
 	// off disk) and skipped when the job env chose its own OTLP destination.
-	ControlPlaneTracingExporter  *api.TracingExporter
+	ControlPlaneTracingExporter *api.OTLPExporter
+	// ControlPlaneJobLogsExporter is delivered via OTEL_EXPORTER_OTLP_LOGS_*
+	// under the same credential and destination-override rules as tracing.
+	ControlPlaneJobLogsExporter  *api.OTLPExporter
 	DisableWarningsFor           []string
 	AllowMultipartArtifactUpload bool
 	ArtifactUploadConcurrency    int

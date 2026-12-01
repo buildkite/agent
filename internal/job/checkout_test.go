@@ -75,6 +75,9 @@ func setupCheckoutTestRepo(t *testing.T, e *Executor, projectName string) (*gith
 	e.BuildPath = buildDir
 	e.Repository = s.RepoURL(projectName)
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutDir)
+	if err := e.shell.Chdir(checkoutDir); err != nil {
+		t.Fatal(err)
+	}
 
 	return s, commit
 }
@@ -117,7 +120,7 @@ func TestDefaultCheckoutPhaseMissingPRHead(t *testing.T) {
 				e.Commit = commit
 				ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 				defer cancel()
-				err := e.defaultCheckoutPhase(ctx, 1)
+				err := e.defaultCheckoutPhase(ctx, 1, "")
 				if test.mode == GitCommitVerificationFailClosed {
 					if !errors.Is(err, ErrCommitVerificationUnavailable) {
 						t.Fatalf("defaultCheckoutPhase() = %v, want verification unavailable for PR", err)
@@ -187,7 +190,7 @@ func TestDefaultCheckoutPhaseMissingPRHeadCommitFallback(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			if err := e.checkout(ctx, e.defaultCheckoutPhase); err != nil {
+			if err := e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL)); err != nil {
 				t.Fatalf("checkout() = %v, want successful pinned checkout in one attempt", err)
 			}
 			got, err := sh.Command("git", "rev-parse", "HEAD").RunAndCaptureStdout(t.Context())
@@ -243,7 +246,7 @@ func TestDefaultCheckoutPhaseDelayedPRHeadAfterCommitFetchFails(t *testing.T) {
 			}
 			ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 			defer cancel()
-			if err := e.checkout(ctx, e.defaultCheckoutPhase); err != nil {
+			if err := e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL)); err != nil {
 				t.Fatalf("checkout() = %v, want delayed PR ref recovery in one checkout attempt", err)
 			}
 			select {
@@ -480,7 +483,7 @@ func TestDefaultCheckoutPhase(t *testing.T) {
 				tt.executor.Commit = commit
 			}
 
-			if err := tt.executor.defaultCheckoutPhase(ctx, 1); err != nil {
+			if err := tt.executor.defaultCheckoutPhase(ctx, 1, ""); err != nil {
 				t.Fatalf("tt.executor.defaultCheckoutPhase(ctx, 1) error = %v, want nil", err)
 			}
 		})
@@ -530,7 +533,7 @@ func TestDefaultCheckoutPhaseWithQuoteInBranchName(t *testing.T) {
 					}
 				}
 
-				if err := e.defaultCheckoutPhase(t.Context(), 1); err != nil {
+				if err := e.defaultCheckoutPhase(t.Context(), 1, ""); err != nil {
 					t.Fatalf("e.defaultCheckoutPhase(ctx, 1) error = %v, want nil", err)
 				}
 
@@ -623,7 +626,7 @@ func TestDefaultCheckoutPhaseWithSameNamedBranchAndTag(t *testing.T) {
 					}
 				}
 
-				if err := e.defaultCheckoutPhase(t.Context(), 1); err != nil {
+				if err := e.defaultCheckoutPhase(t.Context(), 1, ""); err != nil {
 					t.Fatalf("e.defaultCheckoutPhase(ctx, 1) error = %v, want nil", err)
 				}
 
@@ -885,7 +888,10 @@ func TestDefaultCheckoutPhase_CleansUpGitSSHKeyOnError(t *testing.T) {
 		}
 	})
 
-	if err := executor.defaultCheckoutPhase(t.Context(), 1); err == nil {
+	if err := executor.createCheckoutDir(); err != nil {
+		t.Fatal(err)
+	}
+	if err := executor.defaultCheckoutPhase(t.Context(), 1, ""); err == nil {
 		t.Fatal("executor.defaultCheckoutPhase(t.Context(), 1) error = nil, want non-nil")
 	}
 
@@ -932,7 +938,7 @@ func TestDefaultCheckoutPhase_MergeRefspecFailsFast(t *testing.T) {
 	// from "retried" without being flaky.
 	const maxDuration = 60 * time.Second
 	start := time.Now()
-	err = executor.defaultCheckoutPhase(ctx, 1)
+	err = executor.defaultCheckoutPhase(ctx, 1, "")
 	elapsed := time.Since(start)
 
 	if err == nil {
@@ -945,6 +951,70 @@ func TestDefaultCheckoutPhase_MergeRefspecFailsFast(t *testing.T) {
 	const wantHint = "This is possibly due to a merge conflict, or GitHub being unable to create the merge ref automatically"
 	if !strings.Contains(err.Error(), wantHint) {
 		t.Fatalf("executor.defaultCheckoutPhase(ctx, 1) error = %q, want it to contain %q", err.Error(), wantHint)
+	}
+}
+
+func TestCheckoutRetryDecision(t *testing.T) {
+	t.Parallel()
+
+	failure := errors.New("checkout error")
+	signal := &shell.ExitError{Code: -1, Err: errors.New("signal: terminated")}
+	for _, tt := range []struct {
+		name     string
+		err      error
+		ctxErr   error
+		stop     bool
+		clean    bool
+		warning  string
+		exitCode int // Zero means no error override.
+	}{
+		{name: "disproven commit beats timeout", err: errors.Join(ErrCommitVerificationFailed, errCheckoutAttemptTimedOut), stop: true},
+		{name: "missing base branch", err: errNoBaseBranchToFetch, stop: true},
+		{name: "fetch writes no ref", err: errBaseBranchFetchWritesNoRef, stop: true},
+		{name: "append fetch head", err: errAppendFetchHead, stop: true},
+		{name: "timeout beats unavailable verification and signal", err: errors.Join(errCheckoutAttemptTimedOut, ErrCommitVerificationUnavailable, signal), clean: true},
+		{name: "verification unavailable", err: ErrCommitVerificationUnavailable, stop: true},
+		{name: "signal", err: signal, stop: true, warning: "Checkout was interrupted by a signal"},
+		{
+			name: "lock timeout", err: fmt.Errorf("mirror setup: %w", ErrTimedOutAcquiringLock{Name: "mirror", Err: failure}),
+			stop: true, warning: "Checkout could not acquire the mirror lock before timing out", exitCode: 94,
+		},
+		{
+			name: "unsafe fetch state beats both cancellations", err: &gitError{error: context.Canceled, Type: gitErrorFetchRetryClean},
+			ctxErr: context.Canceled, clean: true,
+		},
+		{
+			name: "terminal unsafe fetch still cleans", err: &gitError{error: failure, Type: gitErrorFetchRetryClean, stopCheckoutRetry: true},
+			stop: true, clean: true,
+		},
+		{
+			name: "attempt cancellation beats parent cancellation", err: fmt.Errorf("checkout: %w", context.Canceled),
+			ctxErr: context.Canceled, stop: true, warning: "Checkout was cancelled",
+		},
+		{
+			name: "parent cancellation beats ordinary Git cleanup", err: &gitError{error: failure, Type: gitErrorClone},
+			ctxErr: context.Canceled, stop: true, warning: "Checkout was cancelled due to context cancellation",
+		},
+		{name: "clone failure cleans", err: &gitError{error: failure, Type: gitErrorClone}, clean: true},
+		{name: "terminal clone failure still cleans", err: &gitError{error: failure, Type: gitErrorClone, stopCheckoutRetry: true}, stop: true, clean: true},
+		{name: "ordinary fetch keeps checkout", err: &gitError{error: failure, Type: gitErrorFetch}},
+		{name: "terminal ordinary fetch stops", err: &gitError{error: failure, Type: gitErrorFetch, stopCheckoutRetry: true}, stop: true},
+		{name: "unknown error cleans", err: failure, clean: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got := classifyCheckoutAttemptError(tt.ctxErr, tt.err)
+			if got.stopRetry != tt.stop || got.cleanWorkdir != tt.clean || got.warning != tt.warning {
+				t.Errorf("classification = (stop %t, clean %t, warning %q), want (%t, %t, %q)",
+					got.stopRetry, got.cleanWorkdir, got.warning, tt.stop, tt.clean, tt.warning)
+			}
+			if tt.exitCode == 0 {
+				if got.overrideErr != nil {
+					t.Errorf("error override = %v, want nil", got.overrideErr)
+				}
+			} else if shell.ExitCode(got.overrideErr) != tt.exitCode || !errors.Is(got.overrideErr, tt.err) {
+				t.Errorf("error override = %v, want exit code %d wrapping %v", got.overrideErr, tt.exitCode, tt.err)
+			}
+		})
 	}
 }
 
@@ -1029,7 +1099,7 @@ func TestSkipCheckout(t *testing.T) {
 		},
 	}
 
-	err = executor.checkout(ctx, executor.defaultCheckoutPhase)
+	err = executor.checkout(ctx, executor.defaultCheckoutWithMirror(executor.GitRemoteMirrorURL))
 	if err != nil {
 		t.Fatalf("executor.checkout(ctx) error = %v, want nil", err)
 	}
@@ -1083,7 +1153,7 @@ func TestDefaultCheckoutPhase_DelayedRefCreation(t *testing.T) {
 		}
 	}()
 
-	if err := tt.executor.defaultCheckoutPhase(ctx, 1); err != nil {
+	if err := tt.executor.defaultCheckoutPhase(ctx, 1, ""); err != nil {
 		t.Fatalf("tt.executor.defaultCheckoutPhase(ctx, 1) error = %v, want nil", err)
 	}
 }
@@ -1123,7 +1193,7 @@ func TestGitLFSBinaryMissing(t *testing.T) {
 		},
 	}
 
-	err = executor.checkout(ctx, executor.defaultCheckoutPhase)
+	err = executor.checkout(ctx, executor.defaultCheckoutWithMirror(executor.GitRemoteMirrorURL))
 	if err == nil {
 		t.Fatalf("executor.checkout(ctx) error = nil, want error containing %q", "git lfs version")
 	}
@@ -1296,7 +1366,10 @@ func TestDefaultCheckoutPhase_GitLFS(t *testing.T) {
 				},
 			}
 
-			err = executor.defaultCheckoutPhase(ctx, 1)
+			if err := sh.Chdir(checkoutDir); err != nil {
+				t.Fatal(err)
+			}
+			err = executor.defaultCheckoutPhase(ctx, 1, "")
 			if tt.wantErr == "" {
 				if err != nil {
 					t.Errorf("defaultCheckoutPhase() error = %v, want nil", err)

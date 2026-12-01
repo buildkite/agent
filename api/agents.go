@@ -35,6 +35,7 @@ type AgentRegisterResponse struct {
 	HeartbeatInterval int               `json:"heartbeat_interval"`
 	Tags              []string          `json:"meta_data"`
 	Tracing           *AgentTracing     `json:"tracing,omitempty"`
+	OTel              *AgentOTel        `json:"otel,omitempty"`
 	Warnings          []Warning         `json:"warnings,omitempty"`
 	StartPausedAt     time.Time         `json:"start_paused_at,omitempty"`
 	StartPausedUntil  time.Time         `json:"start_paused_until,omitempty"`

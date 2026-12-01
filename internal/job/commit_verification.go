@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/roko"
@@ -108,11 +107,7 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 	// check adds, and a transient failure would otherwise degrade the whole check
 	// to "unavailable" (warn, never blocking) with no second chance, since
 	// verifyCommit returns nil and the outer checkout retry loop won't re-run it.
-	fetchErr := roko.NewRetrier(
-		roko.WithMaxAttempts(3),
-		roko.WithStrategy(roko.ExponentialSubsecond(time.Second)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(*roko.Retrier) error {
+	fetchErr := newGitOperationRetrier(3).DoWithContext(ctx, func(*roko.Retrier) error {
 		return fetchBranch()
 	})
 	if fetchErr != nil {

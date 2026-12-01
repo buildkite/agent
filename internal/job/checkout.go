@@ -47,10 +47,11 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	if err := e.validateRepositoryAllowedForCheckout(e.Repository); err != nil {
 		return err
 	}
-	if e.GitRemoteMirrorURL != "" {
-		if err := e.validateRepositoryAllowedForCheckout(e.GitRemoteMirrorURL); err != nil {
-			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(e.GitRemoteMirrorURL))
-			e.GitRemoteMirrorURL = ""
+	remoteMirrorURL := e.GitRemoteMirrorURL
+	if remoteMirrorURL != "" {
+		if err := e.validateRepositoryAllowedForCheckout(remoteMirrorURL); err != nil {
+			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(remoteMirrorURL))
+			remoteMirrorURL = ""
 		}
 	}
 
@@ -90,7 +91,7 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
-	if err := e.checkout(ctx, e.defaultCheckoutPhase); err != nil {
+	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirrorURL)); err != nil {
 		return err
 	}
 
@@ -228,119 +229,31 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 			}
 			captureCheckoutError(ctx, e.shell, err)
 
-			var errLockTimeout ErrTimedOutAcquiringLock
-			var errGit *gitError
-
+			decision := classifyCheckoutAttemptError(ctx.Err(), err)
 			switch {
-			case errors.Is(err, ErrCommitVerificationFailed),
-				errors.Is(err, errNoBaseBranchToFetch),
-				errors.Is(err, errBaseBranchFetchWritesNoRef),
-				errors.Is(err, errAppendFetchHead):
-				// A commit that is provably not on its branch, a job that names no base
-				// branch to fetch, and incompatible fetch flags are all settled
-				// answers, so fail fast instead of re-cloning through the whole backoff.
+			case decision.warning != "":
+				e.shell.Warningf("%s", decision.warning)
+			case decision.stopRetry:
 				e.shell.Warningf("Checkout failed! %s", err)
-				r.Break()
-
-			case errors.Is(err, errCheckoutAttemptTimedOut):
-				// The per-attempt timeout fired and git was signal-killed.
-				// Treat this like a generic transient failure: warn, clean
-				// the checkout dir, and let the retrier try again.
-				e.shell.Warningf("Checkout failed! %s (%s)", err, r)
-
-				if err := e.removeCheckoutDir(); err != nil {
-					e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
-				}
-
-				if err := e.createCheckoutDir(); err != nil {
-					return err
-				}
-
-			case errors.Is(err, ErrCommitVerificationUnavailable):
-				// Verification already retries branch-tip fetches. A per-attempt
-				// timeout needs a fresh budget, so the timeout case takes precedence.
-				e.shell.Warningf("Checkout failed! %s", err)
-				r.Break()
-
-			case shell.IsExitError(err) && shell.ExitCode(err) == -1:
-				e.shell.Warningf("Checkout was interrupted by a signal")
-				r.Break()
-
-			case errors.As(err, &errLockTimeout):
-				e.shell.Warningf("Checkout could not acquire the %s lock before timing out", errLockTimeout.Name)
-				r.Break()
-				// 94 chosen by fair die roll
-				return &shell.ExitError{Code: 94, Err: err}
-
-			case errors.As(err, &errGit) && errGit.Type == gitErrorFetchRetryClean:
-				// Cleanup failures can wrap cancellation; remove unsafe state first.
-				if errGit.WasRetried {
-					e.shell.Warningf("Checkout failed! %s", err)
-					r.Break()
-				} else {
-					e.shell.Warningf("Checkout failed! %s (%s)", err, r)
-				}
-				if err := e.removeCheckoutDir(); err != nil {
-					e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
-				}
-				if err := e.createCheckoutDir(); err != nil {
-					return err
-				}
-
-			case errors.Is(err, context.Canceled):
-				e.shell.Warningf("Checkout was cancelled")
-				r.Break()
-
-			case errors.Is(ctx.Err(), context.Canceled):
-				e.shell.Warningf("Checkout was cancelled due to context cancellation")
-				r.Break()
-
-			case errors.As(err, &errGit):
-				if errGit.WasRetried {
-					// This error has already been retried, so don't retry it again
-					// Also don't print the retrier information, as it will be confusing -- it'll say "Attempt 1/3" but
-					// we won't actually be retrying it
-					e.shell.Warningf("Checkout failed! %s", err)
-					r.Break()
-				} else {
-					e.shell.Warningf("Checkout failed! %s (%s)", err, r)
-				}
-
-				switch errGit.Type {
-				case gitErrorClean, gitErrorCleanSubmodules, gitErrorClone, gitErrorCloneTimeout,
-					gitErrorCheckoutRetryClean,
-					gitErrorFetchBadObject, gitErrorFetchRefNotOnRemote:
-					// Checkout can fail because of corrupted files in the checkout which can leave the agent in a state where it
-					// keeps failing. This removes the checkout dir, which means the next checkout will be a lot slower (clone vs
-					// fetch), but hopefully will allow the agent to self-heal
-					if err := e.removeCheckoutDir(); err != nil {
-						e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
-					}
-
-					// Now make sure the build directory exists again before we try to checkout again, or proceed and run hooks
-					// which presume the checkout dir exists
-					if err := e.createCheckoutDir(); err != nil {
-						return err
-					}
-
-				default:
-					// Otherwise, don't clean the checkout dir
-					return err
-				}
-
 			default:
 				e.shell.Warningf("Checkout failed! %s (%s)", err, r)
+			}
+			if decision.stopRetry {
+				r.Break()
+			}
 
-				// If it's some kind of error that we don't know about, clean the checkout dir just to be safe
+			if decision.cleanWorkdir {
 				if err := e.removeCheckoutDir(); err != nil {
 					e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
 				}
 
-				// Now make sure the build directory exists again before we try to checkout again, or proceed and run hooks
-				// which presume the checkout dir exists
+				// Both the next attempt and teardown hooks expect the directory to exist.
 				if err := e.createCheckoutDir(); err != nil {
 					return err
 				}
+			}
+			if decision.overrideErr != nil {
+				return decision.overrideErr
 			}
 
 			return err
@@ -356,6 +269,63 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 	}
 
 	return nil
+}
+
+type checkoutRetryDecision struct {
+	stopRetry    bool
+	cleanWorkdir bool
+	overrideErr  error
+	warning      string // Empty means use the standard checkout failure warning.
+}
+
+// classifyCheckoutAttemptError decides how to handle a failed checkout attempt.
+func classifyCheckoutAttemptError(ctxErr, err error) checkoutRetryDecision {
+	var lockTimeout ErrTimedOutAcquiringLock
+	var gitErr *gitError
+
+	switch {
+	case errors.Is(err, ErrCommitVerificationFailed),
+		errors.Is(err, errNoBaseBranchToFetch),
+		errors.Is(err, errBaseBranchFetchWritesNoRef),
+		errors.Is(err, errAppendFetchHead):
+		// A definitive verification failure or invalid fetch configuration won't improve on retry.
+		return checkoutRetryDecision{stopRetry: true}
+	case errors.Is(err, errCheckoutAttemptTimedOut):
+		// A timeout needs a fresh attempt even if Git was signal-killed or verification failed to finish.
+		return checkoutRetryDecision{cleanWorkdir: true}
+	case errors.Is(err, ErrCommitVerificationUnavailable):
+		// Verification already retries branch-tip fetches.
+		return checkoutRetryDecision{stopRetry: true}
+	case shell.IsExitError(err) && shell.ExitCode(err) == -1:
+		return checkoutRetryDecision{stopRetry: true, warning: "Checkout was interrupted by a signal"}
+	case errors.As(err, &lockTimeout):
+		return checkoutRetryDecision{
+			stopRetry:   true,
+			overrideErr: &shell.ExitError{Code: 94, Err: err},
+			warning:     fmt.Sprintf("Checkout could not acquire the %s lock before timing out", lockTimeout.Name),
+		}
+	case errors.As(err, &gitErr) && gitErr.Type == gitErrorFetchRetryClean:
+		// Cleanup failures can wrap cancellation; remove unsafe state first.
+		return checkoutRetryDecision{stopRetry: gitErr.stopCheckoutRetry, cleanWorkdir: true}
+	case errors.Is(err, context.Canceled):
+		return checkoutRetryDecision{stopRetry: true, warning: "Checkout was cancelled"}
+	case errors.Is(ctxErr, context.Canceled):
+		return checkoutRetryDecision{stopRetry: true, warning: "Checkout was cancelled due to context cancellation"}
+	}
+
+	if gitErr == nil {
+		// For unknown errors, start with a clean checkout just in case.
+		return checkoutRetryDecision{cleanWorkdir: true}
+	}
+
+	decision := checkoutRetryDecision{stopRetry: gitErr.stopCheckoutRetry}
+	switch gitErr.Type {
+	case gitErrorClean, gitErrorCleanSubmodules, gitErrorClone, gitErrorCloneTimeout,
+		gitErrorCheckoutRetryClean, gitErrorFetchBadObject, gitErrorFetchRefNotOnRemote:
+		// A fresh clone can recover from broken local state.
+		decision.cleanWorkdir = true
+	}
+	return decision
 }
 
 // errCheckoutAttemptTimedOut is a sentinel marker, joined into the error
@@ -390,10 +360,16 @@ func (e *Executor) runDefaultCheckoutAttempt(ctx context.Context, previousAttemp
 	return err
 }
 
-// defaultCheckoutPhase is called by the CheckoutPhase if no global or plugin checkout
-// hook exists. It performs the default checkout on the Repository provided in the config.
-// previousAttempts is the count of prior checkout attempts.
-func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int) (retErr error) {
+func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(context.Context, int) error {
+	return func(ctx context.Context, previousAttempts int) error {
+		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirrorURL)
+	}
+}
+
+// defaultCheckoutPhase runs one attempt for the configured repository when
+// there is no checkout hook. It runs in the directory prepared by CheckoutPhase
+// (or recreated by the retry loop). previousAttempts counts prior attempts.
+func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", e.TracingBackend)
 	span.SetAttributes(
 		attribute.String("checkout.repo_name", redact.URLCredentials(e.Repository)),
@@ -403,8 +379,8 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	attempt := e.resolveRemoteMirrorAttempt(previousAttempts)
-	attempt.cloneKitURL = e.originCloneKitSource(ctx, previousAttempts)
+	attempt := e.resolveRemoteMirrorAttempt(previousAttempts, remoteMirrorURL)
+	attempt.cloneKit = e.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL)
 	defer func() { e.emitRemoteMirrorTelemetry(span, attempt) }()
 
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.
@@ -454,13 +430,8 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 		e.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
 	}
 
-	// Make sure the build directory exists and that we change directory into it
-	if err := e.createCheckoutDir(); err != nil {
-		return fmt.Errorf("creating checkout dir: %w", err)
-	}
-
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
-	sparse, err := e.resolveSparseCheckout(ctx)
+	sparse, err := e.resolveSparseCheckout(ctx, e.shell)
 	if err != nil {
 		return err
 	}
@@ -736,11 +707,6 @@ func (e *Executor) updateGitSubmodules(ctx context.Context) (retErr error) {
 					e.shell.Warningf("Failed to update git mirror for resolved relative submodule URL %q (%q): %v", repository, redact.URLCredentials(mirrorRepository), err)
 					mirrorDir = ""
 				}
-			}
-
-			// Switch back to the checkout dir, doing other operations from GitMirrorsPath will fail.
-			if err := e.createCheckoutDir(); err != nil {
-				return fmt.Errorf("creating checkout dir: %w", err)
 			}
 
 			submoduleArgs := slices.Clone(args)

@@ -2,9 +2,12 @@ package job
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/redact"
+	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/shellwords"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -21,6 +25,7 @@ import (
 
 const (
 	remoteMirrorBranchComponentMax = 240
+	remoteMirrorPromisorMarkerKey  = "buildkite.remote-mirror-promisor"
 )
 
 var (
@@ -107,9 +112,9 @@ type remoteMirrorAttempt struct {
 	site       remoteMirrorSite
 	url        string
 	skipReason remoteMirrorSkipReason
-	// cloneKitURL is independently eligible for cold on-host mirror creation.
+	// cloneKit is independently eligible for cold on-host mirror creation.
 	// It never grants a remote-mirror hit or bypasses canonical commit fetching.
-	cloneKitURL string
+	cloneKit cloneKitSource
 
 	outcome  remoteMirrorOutcome
 	duration time.Duration
@@ -119,7 +124,7 @@ func (a remoteMirrorAttempt) hit() bool {
 	return a.outcome == remoteMirrorOutcomeHit
 }
 
-func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirrorAttempt {
+func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int, remoteMirrorURL string) remoteMirrorAttempt {
 	skip := func(reason remoteMirrorSkipReason) remoteMirrorAttempt {
 		return remoteMirrorAttempt{
 			outcome:    remoteMirrorOutcomeSkipped,
@@ -127,10 +132,10 @@ func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirror
 		}
 	}
 
-	if e.GitRemoteMirrorURL == "" {
+	if remoteMirrorURL == "" {
 		return skip(remoteMirrorSkipNoURL)
 	}
-	mirrorURL, err := url.Parse(e.GitRemoteMirrorURL)
+	mirrorURL, err := url.Parse(remoteMirrorURL)
 	if err != nil || mirrorURL.Scheme != "https" || mirrorURL.Host == "" {
 		return skip(remoteMirrorSkipNotHTTPS)
 	}
@@ -173,7 +178,7 @@ func (e *Executor) resolveRemoteMirrorAttempt(previousAttempts int) remoteMirror
 		return skip(remoteMirrorSkipNotFirstAttempt)
 	}
 
-	attempt := remoteMirrorAttempt{url: e.GitRemoteMirrorURL}
+	attempt := remoteMirrorAttempt{url: remoteMirrorURL}
 	switch {
 	case e.GitMirrorsPath != "" && e.Repository != "" && !e.GitMirrorsSkipUpdate:
 		attempt.site = remoteMirrorSiteOnHostMirror
@@ -268,8 +273,10 @@ func remoteMirrorBulkGitFlags(ctx context.Context) []string {
 // the commit must be present locally. Expected mirror failures are represented
 // in attempt.outcome so callers can fail open to canonical. A cancelled parent
 // context is returned and must not trigger canonical fallback.
-func (e *Executor) fetchCommitFromRemoteMirror(
+func fetchCommitFromRemoteMirror(
 	ctx context.Context,
+	sh *shell.Shell,
+	commit string,
 	attempt *remoteMirrorAttempt,
 	gitDir string,
 	gitFetchFlags string,
@@ -299,7 +306,7 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 	// A miss or error falls back to the canonical repository, whose fetch is
 	// reported if it fails too, so the probe's failure is not reported.
 	err := gitFetch(withoutGitErrorCapture(mirrorCtx), gitFetchArgs{
-		Shell:         e.shell,
+		Shell:         sh,
 		GitFlags:      gitFlags,
 		GitFetchFlags: gitFetchFlags,
 		Repository:    attempt.url,
@@ -312,7 +319,7 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
 		attempt.outcome = remoteMirrorOutcomeTimeout
 		// The probe expired, not the checkout: retain the observation before fallback.
-		captureError(ctx, e.shell, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
+		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
 	}
 	if err != nil {
@@ -324,13 +331,13 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 		}
 		return false, nil
 	}
-	hasCommit := hasGitCommit(mirrorCtx, e.shell, gitDir, e.Commit)
+	hasCommit := hasGitCommit(mirrorCtx, sh, gitDir, commit)
 	if parentErr := ctx.Err(); parentErr != nil {
 		return false, parentErr
 	}
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
 		attempt.outcome = remoteMirrorOutcomeTimeout
-		captureError(ctx, e.shell, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
+		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
 	}
 	if !hasCommit {
@@ -340,6 +347,306 @@ func (e *Executor) fetchCommitFromRemoteMirror(
 
 	attempt.outcome = remoteMirrorOutcomeHit
 	return true, nil
+}
+
+func isExistingCheckoutRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
+	return attempt != nil &&
+		attempt.site == remoteMirrorSiteExistingCheckout &&
+		attempt.outcome == remoteMirrorOutcomeNotReached
+}
+
+// tryExistingCheckoutRemoteMirror probes the remote mirror for the build
+// commit when the attempt targets this existing checkout; otherwise it is a
+// no-op. On a hit the caller can skip its canonical fetch. FETCH_HEAD then
+// records the non-secret mirror URL, which is fine because no mirror-eligible
+// flow reads it.
+func (e *Executor) tryExistingCheckoutRemoteMirror(
+	ctx context.Context,
+	attempt *remoteMirrorAttempt,
+	gitFetchFlags string,
+) (bool, error) {
+	if !isExistingCheckoutRemoteMirrorAttempt(attempt) {
+		return false, nil
+	}
+	mirrorFetchFlags, err := e.prepareRemoteMirrorFetch(ctx, gitFetchFlags)
+	if err != nil {
+		return false, fmt.Errorf("preparing remote mirror fetch: %w", err)
+	}
+	return e.fetchExistingCheckoutFromRemoteMirror(ctx, attempt, mirrorFetchFlags)
+}
+
+func (e *Executor) fetchExistingCheckoutFromRemoteMirror(
+	ctx context.Context,
+	attempt *remoteMirrorAttempt,
+	gitFetchFlags string,
+) (bool, error) {
+	hasURLConfig, err := e.hasRemoteMirrorURLConfig(ctx, attempt.url)
+	if err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		attempt.outcome = remoteMirrorOutcomeError
+		e.shell.Warningf("Could not inspect remote Git mirror state; falling back to canonical")
+		return false, nil
+	}
+	if hasURLConfig {
+		attempt.outcome = remoteMirrorOutcomeSkipped
+		attempt.skipReason = remoteMirrorSkipURLConfigConflict
+		e.shell.Commentf("Remote Git mirror URL already has user-owned config; falling back to canonical")
+		return false, nil
+	}
+
+	if err := e.markRemoteMirrorPromisor(ctx, attempt.url); err != nil {
+		if ctx.Err() != nil {
+			return false, ctx.Err()
+		}
+		attempt.outcome = remoteMirrorOutcomeError
+		e.shell.Warningf("Could not mark remote Git mirror state; falling back to canonical")
+		return false, nil
+	}
+
+	e.shell.Commentf("Fetch commit from remote Git mirror")
+	// Preserve the caller's effective fetch flags rather than silently changing
+	// their meaning for one source. Explicit ref-mutating flags such as --tags
+	// or --prune-tags may therefore import or remove tags from the mirror's
+	// lagging view, while the build commit remains the backend-provided
+	// immutable object ID.
+	hit, fetchErr := fetchCommitFromRemoteMirror(
+		ctx,
+		e.shell,
+		e.Commit,
+		attempt,
+		".git",
+		gitFetchFlags,
+		e.Commit,
+	)
+	// Cleanup is bounded but deliberately detached: cancellation can race with
+	// any individual config command, and leaving the one-shot mirror as a
+	// promisor is not a safe cancellation state.
+	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	cleanupErr := e.finishRemoteMirrorPromisor(cleanupCtx, attempt.url)
+	cancelCleanup()
+	if cleanupErr != nil {
+		return false, &gitError{
+			error: fmt.Errorf(
+				"cleaning up unsafe remote mirror promisor state: %w",
+				errors.Join(fetchErr, cleanupErr),
+			),
+			Type: gitErrorFetchRetryClean,
+		}
+	}
+	return hit, fetchErr
+}
+
+func remoteMirrorPromisorKey(mirrorURL, name string) string {
+	return "remote." + mirrorURL + "." + name
+}
+
+func remoteMirrorPromisorMarker(mirrorURL string) string {
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(mirrorURL)))
+}
+
+func (e *Executor) hasRemoteMirrorURLConfig(ctx context.Context, mirrorURL string) (bool, error) {
+	output, err := e.runSilentLocalGitConfigOutput(ctx, "--get-regexp", `^remote\..*\..*$`)
+	if err != nil {
+		if shell.IsExitError(err) && shell.ExitCode(err) == 1 {
+			return false, nil
+		}
+		return false, err
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		key := strings.TrimPrefix(fields[0], "remote.")
+		if variable := strings.LastIndexByte(key, '.'); variable > 0 && key[:variable] == mirrorURL {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+func (e *Executor) markRemoteMirrorPromisor(ctx context.Context, mirrorURL string) error {
+	return e.runSilentLocalGitConfig(
+		ctx,
+		remoteMirrorPromisorMarkerKey,
+		remoteMirrorPromisorMarker(mirrorURL),
+	)
+}
+
+func (e *Executor) clearRemoteMirrorPromisorMarker(ctx context.Context) error {
+	_, marked, err := e.localGitConfigValue(ctx, remoteMirrorPromisorMarkerKey)
+	if err != nil || !marked {
+		return err
+	}
+	return e.runSilentLocalGitConfig(ctx, "--unset-all", remoteMirrorPromisorMarkerKey)
+}
+
+func (e *Executor) prepareRemoteMirrorFetch(
+	ctx context.Context,
+	gitFetchFlags string,
+) (string, error) {
+	parts, err := shellwords.Split(gitFetchFlags)
+	if err != nil {
+		return "", err
+	}
+	if hasPartialFilterFlags(parts) || hasNoPartialFilterFlag(parts) {
+		return gitFetchFlags, nil
+	}
+	filter, hasFilter, err := e.localGitConfigValue(ctx, "remote.origin.partialclonefilter")
+	if err != nil {
+		return "", err
+	}
+	if !hasFilter || filter == "" {
+		return gitFetchFlags, nil
+	}
+	return strings.TrimSpace(gitFetchFlags + " " + shellwords.Quote("--filter="+filter)), nil
+}
+
+func hasNoPartialFilterFlag(flags []string) bool {
+	return slices.ContainsFunc(flags, func(flag string) bool {
+		return strings.HasPrefix(flag, "--no-fi")
+	})
+}
+
+func (e *Executor) finishRemoteMirrorPromisor(
+	ctx context.Context,
+	mirrorURL string,
+) error {
+	marker, marked, err := e.localGitConfigValue(ctx, remoteMirrorPromisorMarkerKey)
+	if err != nil {
+		return fmt.Errorf("reading remote mirror promisor marker: %w", err)
+	}
+	if !marked || marker != remoteMirrorPromisorMarker(mirrorURL) {
+		return nil
+	}
+
+	promisorKey := remoteMirrorPromisorKey(mirrorURL, "promisor")
+	promisor, hasPromisor, err := e.localGitConfigValue(ctx, promisorKey)
+	if err != nil {
+		return fmt.Errorf("reading remote mirror promisor config: %w", err)
+	}
+	if !hasPromisor || promisor == "" {
+		return e.clearRemoteMirrorPromisorMarker(ctx)
+	}
+
+	filterKey := remoteMirrorPromisorKey(mirrorURL, "partialclonefilter")
+	filter, hasFilter, err := e.localGitConfigValue(ctx, filterKey)
+	if err != nil {
+		return fmt.Errorf("reading remote mirror partial-clone config: %w", err)
+	}
+
+	// A filtered fetch can write missing objects before it reports failure or
+	// cancellation. Configure canonical ownership before removing mirror
+	// ownership on every outcome so an interruption cannot strand those objects.
+	if err := e.shell.Command(
+		"git", "config", "--local", "remote.origin.promisor", "true",
+	).Run(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false)); err != nil {
+		return fmt.Errorf("configuring origin promisor: %w", err)
+	}
+	if hasFilter {
+		if err := e.shell.Command(
+			"git", "config", "--local", "remote.origin.partialclonefilter", filter,
+		).Run(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false)); err != nil {
+			return fmt.Errorf("configuring origin partial clone filter: %w", err)
+		}
+	}
+
+	if err := e.runSilentLocalGitConfig(ctx, "--remove-section", "remote."+mirrorURL); err != nil {
+		return fmt.Errorf("removing remote mirror promisor config: %w", err)
+	}
+
+	return e.clearRemoteMirrorPromisorMarker(ctx)
+}
+
+func (e *Executor) repairInterruptedRemoteMirrorPromisors(ctx context.Context) error {
+	gitPath := filepath.Join(e.shell.Getwd(), ".git")
+	gitInfo, err := os.Stat(gitPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	if gitInfo.IsDir() {
+		config, err := os.ReadFile(filepath.Join(gitPath, "config"))
+		if err != nil {
+			return err
+		}
+		// Avoid adding a Git invocation to checkouts the agent did not mark.
+		if !strings.Contains(string(config), "remote-mirror-promisor") {
+			return nil
+		}
+	}
+
+	marker, marked, err := e.localGitConfigValue(ctx, remoteMirrorPromisorMarkerKey)
+	if err != nil {
+		return err
+	}
+	if !marked {
+		return nil
+	}
+
+	output, err := e.runSilentLocalGitConfigOutput(ctx, "--get-regexp", `^remote\..*\.promisor$`)
+	if err != nil {
+		if shell.IsExitError(err) && shell.ExitCode(err) == 1 {
+			return e.clearRemoteMirrorPromisorMarker(ctx)
+		}
+		return err
+	}
+	for line := range strings.SplitSeq(output, "\n") {
+		key, _, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if !ok {
+			continue
+		}
+		remoteName := strings.TrimSuffix(strings.TrimPrefix(key, "remote."), ".promisor")
+		remoteURL, err := url.Parse(remoteName)
+		if err != nil || (remoteURL.Scheme != "https" && remoteURL.Scheme != "http") || remoteURL.Host == "" {
+			continue
+		}
+		if remoteMirrorPromisorMarker(remoteName) != marker {
+			continue
+		}
+		if err := e.finishRemoteMirrorPromisor(ctx, remoteName); err != nil {
+			return err
+		}
+		return nil
+	}
+	return e.clearRemoteMirrorPromisorMarker(ctx)
+}
+
+func (e *Executor) localGitConfigValue(ctx context.Context, key string) (string, bool, error) {
+	value, err := e.runSilentLocalGitConfigOutput(ctx, "--get", key)
+	if err != nil {
+		if shell.IsExitError(err) && shell.ExitCode(err) == 1 {
+			return "", false, nil
+		}
+		return "", false, err
+	}
+	return strings.TrimSpace(value), true, nil
+}
+
+func (e *Executor) runSilentLocalGitConfig(ctx context.Context, args ...string) error {
+	_, err := e.runSilentLocalGitConfigOutput(ctx, args...)
+	return err
+}
+
+func (e *Executor) runSilentLocalGitConfigOutput(ctx context.Context, args ...string) (string, error) {
+	commandArgs := append([]string{"config", "--local"}, args...)
+	gitPath, err := e.shell.AbsolutePath("git")
+	if err != nil {
+		return "", errors.New("resolving git for silent config command")
+	}
+	cmd := exec.CommandContext(ctx, gitPath, commandArgs...)
+	cmd.Dir = e.shell.Getwd()
+	cmd.Env = e.shell.Env.ToSlice()
+	output, err := cmd.Output()
+	if err != nil {
+		// Do not return argv or stderr: mirror-keyed config includes the URL.
+		return "", fmt.Errorf("silent git config failed: %w", err)
+	}
+	return string(output), nil
 }
 
 func (e *Executor) emitRemoteMirrorTelemetry(span trace.Span, attempt remoteMirrorAttempt) {

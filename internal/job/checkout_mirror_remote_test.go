@@ -132,15 +132,39 @@ func TestUpdateGitMirrorCreationFallsBackToCanonical(t *testing.T) {
 		url:  "http://127.0.0.1:1/mirror.git",
 	}
 
+	wd := e.shell.Getwd()
 	mirrorDir, err := e.updateGitMirror(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
+	}
+	if got := e.shell.Getwd(); got != wd {
+		t.Errorf("checkout shell directory after fallback = %q, want %q", got, wd)
 	}
 	if got, want := gitOutputForMirrorTest(t, mirrorDir, "config", "--get", "remote.origin.url"), e.Repository; got != want {
 		t.Errorf("remote.origin.url = %q, want canonical %q", got, want)
 	}
 	if attempt.outcome != remoteMirrorOutcomeError {
 		t.Errorf("outcome = %q, want error", attempt.outcome)
+	}
+}
+
+func TestUpdateGitMirrorResolvesRelativeSourceFromMirrorsDirectory(t *testing.T) {
+	e := newOnHostMirrorExecutor(t, "./source.git", "HEAD")
+	wd := t.TempDir()
+	if err := e.shell.Chdir(wd); err != nil {
+		t.Fatal(err)
+	}
+	runGitForMirrorTest(t, e.GitMirrorsPath, "init", "--bare", "source.git")
+
+	mirrorDir, err := e.updateGitMirror(t.Context(), e.Repository, nil)
+	if err != nil {
+		t.Fatalf("cloning a source relative to the mirrors directory: %v", err)
+	}
+	if got := gitOutputForMirrorTest(t, mirrorDir, "rev-parse", "--is-bare-repository"); got != "true" {
+		t.Errorf("mirror is bare = %q, want true", got)
+	}
+	if got := e.shell.Getwd(); got != wd {
+		t.Errorf("checkout shell directory after clone = %q, want %q", got, wd)
 	}
 }
 
@@ -333,7 +357,7 @@ func TestUpdateGitMirrorWarmHitUsesUnpinnedCommitWithoutScan(t *testing.T) {
 		{
 			name: "no remote mirror URL",
 			attempt: func(e *Executor) remoteMirrorAttempt {
-				attempt := e.resolveRemoteMirrorAttempt(0)
+				attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
 				if attempt.outcome != remoteMirrorOutcomeSkipped ||
 					attempt.skipReason != remoteMirrorSkipNoURL {
 					t.Fatalf("attempt = %+v, want no-url skip", attempt)
@@ -430,7 +454,7 @@ func TestUpdateGitMirrorNoRemoteURLPostFetchSkipsReachabilityScan(t *testing.T) 
 	e.Commit = commit
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
-	attempt := e.resolveRemoteMirrorAttempt(0)
+	attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
 	if attempt.outcome != remoteMirrorOutcomeSkipped ||
 		attempt.skipReason != remoteMirrorSkipNoURL {
 		t.Fatalf("attempt = %+v, want no-url skip", attempt)
@@ -754,9 +778,13 @@ func TestUpdateGitMirrorCancellationDoesNotFallbackToCanonical(t *testing.T) {
 		}
 	}()
 
+	wd := e.shell.Getwd()
 	_, err = e.updateGitMirror(ctx, e.Repository, &attempt)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("updateGitMirror() error = %v, want context.Canceled", err)
+	}
+	if got := e.shell.Getwd(); got != wd {
+		t.Errorf("checkout shell directory after cancellation = %q, want %q", got, wd)
 	}
 	if attempt.outcome != remoteMirrorOutcomeNotReached {
 		t.Errorf("outcome = %q, want not reached", attempt.outcome)
