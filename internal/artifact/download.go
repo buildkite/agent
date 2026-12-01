@@ -6,9 +6,11 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -16,6 +18,7 @@ import (
 
 	"github.com/buildkite/agent/v4/internal/agenthttp"
 	"github.com/buildkite/agent/v4/internal/osutil"
+	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/agent/v4/version"
 	"github.com/buildkite/roko"
@@ -79,7 +82,7 @@ func (d Download) Start(ctx context.Context) error {
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 	).DoWithContext(ctx, func(r *roko.Retrier) error {
 		if err := d.try(ctx); err != nil {
-			d.logger.Warnf("Error trying to download %s (%s) %s", d.conf.URL, err, r)
+			d.logger.Warnf("Error trying to download %s (%s) %s", redact.URL(d.conf.URL), err, r)
 			return err
 		}
 		return nil
@@ -187,7 +190,7 @@ func (d Download) try(ctx context.Context) error {
 	targetPath := targetPath(ctx, d.conf.Path, d.conf.Destination)
 
 	// Show a nice message that we're starting to download the file
-	d.logger.Debugf("Downloading %s to %s", d.conf.URL, targetPath)
+	d.logger.Debugf("Downloading %s to %s", redact.URL(d.conf.URL), targetPath)
 
 	method := cmp.Or(d.conf.Method, http.MethodGet)
 
@@ -213,7 +216,12 @@ func (d Download) try(ctx context.Context) error {
 		agenthttp.WithTraceHTTP(d.conf.TraceHTTP),
 	)
 	if err != nil {
-		return fmt.Errorf("Error while downloading %s (%T: %w)", d.conf.URL, err, err)
+		// The error's message includes the URL, which the retry warning logs.
+		var urlErr *url.Error
+		if errors.As(err, &urlErr) {
+			urlErr.URL = redact.URL(urlErr.URL)
+		}
+		return fmt.Errorf("Error while downloading %s (%T: %w)", redact.URL(d.conf.URL), err, err)
 	}
 	defer response.Body.Close() //nolint:errcheck // Idiomatic response body handling.
 
