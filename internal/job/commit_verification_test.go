@@ -225,9 +225,8 @@ func TestVerifyCommit(t *testing.T) {
 				shell:          sh,
 				ExecutorConfig: tt.config,
 			}
-			err = e.verifyCommit(t.Context())
-			if !errors.Is(err, tt.wantErr) {
-				t.Errorf("verifyCommit() error = %v, want %v", err, tt.wantErr)
+			if verified, err := e.verifyCommit(t.Context()); verified || !errors.Is(err, tt.wantErr) {
+				t.Errorf("verifyCommit() = %t, %v; want false, %v", verified, err, tt.wantErr)
 			}
 		})
 	}
@@ -294,12 +293,8 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		// checkCommitOnBranch returns nil only when the commit is genuinely
-		// verified on the branch; an unavailable check returns an error instead.
-		// Asserting nil here proves verification ran, rather than silently
-		// degrading to a warning (which verifyCommit would also report as nil).
-		if err := e.checkCommitOnBranch(ctx); err != nil {
-			t.Errorf("checkCommitOnBranch() error = %v, want nil (verified)", err)
+		if verified, err := e.verifyCommit(ctx); !verified || err != nil {
+			t.Errorf("verifyCommit() = %t, %v; want true, nil", verified, err)
 		}
 	})
 
@@ -404,8 +399,8 @@ func TestVerifyCommit(t *testing.T) {
 					},
 				}
 
-				if err := e.verifyCommit(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
-					t.Errorf("verifyCommit() with mode %q error = %v, want ErrCommitVerificationFailed", mode.value, err)
+				if verified, err := e.verifyCommit(ctx); verified || !errors.Is(err, ErrCommitVerificationFailed) {
+					t.Errorf("verifyCommit() with mode %q = %t, %v; want false, ErrCommitVerificationFailed", mode.value, verified, err)
 				}
 			})
 		}
@@ -938,8 +933,8 @@ func TestVerifyCommit(t *testing.T) {
 		}
 
 		// A skip would return nil; verifyCommit must surface the failure instead.
-		if err := e.verifyCommit(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
-			t.Errorf("verifyCommit() error = %v, want ErrCommitVerificationFailed (a non-PR build must not be skipped)", err)
+		if verified, err := e.verifyCommit(ctx); verified || !errors.Is(err, ErrCommitVerificationFailed) {
+			t.Errorf("verifyCommit() = %t, %v; want false, ErrCommitVerificationFailed (a non-PR build must not be skipped)", verified, err)
 		}
 	})
 
@@ -997,8 +992,8 @@ func TestVerifyCommit(t *testing.T) {
 		}
 
 		// Even in strict mode, an unavailable check must not fail the build.
-		if err := e.verifyCommit(ctx); err != nil {
-			t.Errorf("verifyCommit() in strict mode with unavailable check error = %v, want nil", err)
+		if verified, err := e.verifyCommit(ctx); verified || err != nil {
+			t.Errorf("verifyCommit() in strict mode with unavailable check = %t, %v; want false, nil", verified, err)
 		}
 	})
 }

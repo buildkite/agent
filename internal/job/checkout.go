@@ -489,11 +489,13 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 		return err
 	}
 
-	if err := e.traceOp(ctx, "git.verify_commit", func(ctx context.Context) error {
-		return e.verifyCommit(ctx)
-	}); err != nil {
+	verifySpan, verifyCtx := e.traceOpSpan(ctx, "git.verify_commit")
+	verified, err := e.verifyCommit(verifyCtx)
+	tracetools.FinishWithError(verifySpan, err)
+	if err != nil {
 		return err
 	}
+	e.commitVerified = e.commitVerified || verified
 
 	sparseSpan, sparseCtx := e.traceOpSpan(ctx, "git.sparse_checkout")
 	sparseMode := "none"
