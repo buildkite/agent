@@ -84,3 +84,44 @@ func TestMatchesAllowedPatterns(t *testing.T) {
 		})
 	}
 }
+
+func TestPluginAllowed(t *testing.T) {
+	t.Parallel()
+	acme := []string{`^gitlab\.com/acme/`}
+	for _, tc := range []struct {
+		name     string
+		patterns []string
+		source   string
+		want     bool
+	}{
+		{name: "no allowlist allows dot segment", source: "gitlab.com/acme/../mallory/x", want: true},
+		{name: "matches", patterns: acme, source: "gitlab.com/acme/x", want: true},
+		{name: "no match", patterns: acme, source: "gitlab.com/mallory/x"},
+		{name: "dot segment escapes allowed path", patterns: acme, source: "gitlab.com/acme/../mallory/x"},
+		{name: "trailing dot segment", patterns: acme, source: "gitlab.com/acme/x/.."},
+		{name: "encoded dot segment", patterns: acme, source: "gitlab.com/acme/%2e%2E/mallory/x"},
+		{name: "double-encoded dot segment in SSH URL", patterns: []string{`^ssh://git@plugins\.example/acme/`}, source: "ssh://git@plugins.example/acme/%252e%252e/mallory/x.git#v1"},
+		{name: "trailing dot segment before version", patterns: acme, source: "gitlab.com/acme/x/..#v1"},
+		{name: "trailing dot segment before query", patterns: []string{`^https://gitlab\.com/acme/`}, source: "https://gitlab.com/acme/x/..?a=b#v1"},
+		{name: "dot segment hidden by .git suffix", patterns: acme, source: "gitlab.com/acme/x/...git#v1"},
+		{name: "name ending in .git", patterns: acme, source: "gitlab.com/acme/x/foo..git#v1", want: true},
+		{name: "encoded slash around dot segment", patterns: acme, source: "gitlab.com/acme/x%2f..%2fmallory"},
+		{name: "backslash dot segment", patterns: acme, source: `gitlab.com/acme\..\mallory\x`},
+		{name: "dot segment in URL", patterns: []string{`^https://gitlab\.com/acme/`}, source: "https://gitlab.com/acme/../mallory/x.git#v1"},
+		{name: "invalid percent-encoding", patterns: acme, source: "gitlab.com/acme/%zz"},
+		{name: "dots inside a name", patterns: acme, source: "gitlab.com/acme/foo..bar#v1..2", want: true},
+		{name: "single dot segment", patterns: acme, source: "gitlab.com/acme/./x", want: true},
+		{name: "vendored plugin", patterns: []string{`^\./`}, source: "./.buildkite/plugins/...", want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var patterns []*regexp.Regexp
+			for _, pattern := range tc.patterns {
+				patterns = append(patterns, regexp.MustCompile(pattern))
+			}
+			if got := PluginAllowed(patterns, tc.source); got != tc.want {
+				t.Errorf("PluginAllowed(%q, %q) = %t, want %t", tc.patterns, tc.source, got, tc.want)
+			}
+		})
+	}
+}

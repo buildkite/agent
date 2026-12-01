@@ -1,6 +1,7 @@
 package integration
 
 import (
+	"cmp"
 	"fmt"
 	"maps"
 	"os"
@@ -108,6 +109,7 @@ func TestConfigAllowlisting(t *testing.T) {
 		wantSignalReason         string
 		wantLogsContain          []string
 		wantCapturedReason       string
+		wantCapturedDetail       string // default " has no match in "
 	}
 
 	tests := []testCase{
@@ -269,6 +271,20 @@ func TestConfigAllowlisting(t *testing.T) {
 			wantCapturedReason:       "allowed-plugins",
 		},
 		{
+			name:     "when allowlisting plugins, if the plugin source escapes the allowed path with a dot segment, the job is refused",
+			extraEnv: map[string]string{"BUILDKITE_PLUGINS": `[{"gitlab.com/acme/../mallory/x#v1.0.0":{}}]`},
+			agentConfig: agent.AgentConfiguration{
+				PluginsEnabled: true,
+				AllowedPlugins: []*regexp.Regexp{regexp.MustCompile(`^gitlab\.com/acme/`)},
+			},
+			mockBootstrapExpectation: func(bm *bintest.Mock) { bm.Expect().NotCalled() },
+			wantExitStatus:           "-1",
+			wantLogsContain:          []string{`failed to validate plugins: gitlab.com/acme/../mallory/x#v1.0.0 has a ".." path segment`},
+			wantSignalReason:         agent.SignalReasonAgentRefused,
+			wantCapturedReason:       "allowed-plugins",
+			wantCapturedDetail:       `gitlab.com/acme/../mallory/x#v1.0.0 has a ".." path segment`,
+		},
+		{
 			name:     "when allowlisting plugins, if the plugin source matches the configured allowlist, the job is accepted",
 			extraEnv: map[string]string{"BUILDKITE_PLUGINS": `[{"github.com/buildkite-plugins/docker#v5.9.2":{"some":"config"}}]`},
 			agentConfig: agent.AgentConfiguration{
@@ -344,7 +360,7 @@ func TestConfigAllowlisting(t *testing.T) {
 				}
 			} else if len(captured) != 1 || captured[0].Code != "buildkite.job_rejected" {
 				t.Errorf("captured errors = %+v, want one buildkite.job_rejected", captured)
-			} else if want := "--" + tc.wantCapturedReason + " option does not allow it: "; !strings.Contains(captured[0].Message, want) || !strings.Contains(captured[0].Message, " has no match in ") {
+			} else if want := "--" + tc.wantCapturedReason + " option does not allow it: "; !strings.Contains(captured[0].Message, want) || !strings.Contains(captured[0].Message, cmp.Or(tc.wantCapturedDetail, " has no match in ")) {
 				t.Errorf("message = %q, want it to name the option and the refused value", captured[0].Message)
 			}
 		})
@@ -446,6 +462,14 @@ func TestRefusedJobErrorsDescribeTheStep(t *testing.T) {
 			agentConfig: agent.AgentConfiguration{AllowedRepositories: []*regexp.Regexp{regexp.MustCompile(`^https://github\.com/`)}},
 			code:        "buildkite.job_rejected",
 			contains:    "its --allowed-repositories option does not allow it. Run the step",
+			excludes:    "private password",
+		},
+		{
+			name:        "a plugin refused for a dot segment, whose password masking can't find, is left out",
+			env:         map[string]string{"BUILDKITE_PLUGINS": `[{"https://user:private password@plugins.example/acme/../mallory/x#v1":{}}]`},
+			agentConfig: agent.AgentConfiguration{AllowedPlugins: []*regexp.Regexp{regexp.MustCompile(`^https://[^/]+@plugins\.example/acme/`)}},
+			code:        "buildkite.job_rejected",
+			contains:    "its --allowed-plugins option does not allow it. Run the step",
 			excludes:    "private password",
 		},
 	} {
