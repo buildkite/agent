@@ -306,7 +306,7 @@ func TestPRHeadFetchRecoveryErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				if mirrors {
-					_, err = e.updateGitMirror(ctx, e.Repository, nil)
+					_, err = e.getOrUpdateMirrorDir(ctx, e.Repository, nil)
 				} else {
 					err = e.fetchSource(ctx, false, nil)
 				}

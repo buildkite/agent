@@ -17,6 +17,37 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
+// mirrorStore manages shared bare mirrors, not the worktrees that use them.
+type mirrorStore struct {
+	shell          *shell.Shell
+	path           string
+	cloneFlags     string
+	lockTimeout    time.Duration
+	tracingBackend string
+	skipUpdate     bool
+	debug          bool
+}
+
+type mirrorRequest struct {
+	repository  string
+	mainRepo    bool
+	commit      string
+	branch      string
+	refKind     refspecKind
+	refspec     string // custom or GitHub pull request refspec
+	headRefs    []string
+	accelerator *remoteMirrorAttempt
+	snapshot    bool
+	cacheLFS    bool
+	sparsePaths []string
+	sparseMode  string
+}
+
+type mirrorReference struct {
+	dir         string
+	snapshotDir string // register for job teardown even if the update returns an error
+}
+
 func remoteMirrorOnHostRefspec(commit, branch string) string {
 	branchComponent := badCharsRE.ReplaceAllString(branch, "-")
 	return "+" + commit + ":refs/buildkite-agent/remote-mirror/" + branchComponent
@@ -42,91 +73,83 @@ func mirrorGitFlags(mirrorDir string) []string {
 	}
 }
 
-func (e *Executor) getOrUpdateMirrorDir(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (string, error) {
-	var mirrorDir string
+func (m mirrorStore) getOrUpdate(ctx context.Context, req mirrorRequest) (mirrorReference, error) {
 	// Skip updating the Git mirror before using it?
-	if e.GitMirrorsSkipUpdate {
-		mirrorDir = filepath.Join(e.GitMirrorsPath, dirForRepository(repository))
-		e.shell.Commentf("Skipping update and using existing mirror for repository %s at %s.", repository, mirrorDir)
+	if m.skipUpdate {
+		mirrorDir := filepath.Join(m.path, dirForRepository(req.repository))
+		m.shell.Commentf("Skipping update and using existing mirror for repository %s at %s.", req.repository, mirrorDir)
 
 		// Check if specified mirrorDir exists, otherwise the clone will fail.
 		if !osutil.FileExists(mirrorDir) {
 			// Fall back to a clean clone, rather than failing the clone and therefore the build
-			e.shell.Commentf("No existing mirror found for repository %s at %s.", repository, mirrorDir)
+			m.shell.Commentf("No existing mirror found for repository %s at %s.", req.repository, mirrorDir)
 			mirrorDir = ""
 		}
 
 		// If git mirror updates are skipped, we assume there's no change
 		// to the mirror objects, so no need for snapshotting.
-		return mirrorDir, nil
+		return mirrorReference{dir: mirrorDir}, nil
 	}
 
-	mirrorDir, err := e.updateGitMirror(ctx, repository, attempt)
+	ref, err := m.update(ctx, req)
 	var lockErr ErrTimedOutAcquiringLock
-	if isOnHostRemoteMirrorAttempt(attempt) && errors.As(err, &lockErr) {
+	if isOnHostRemoteMirrorAttempt(req.accelerator) && errors.As(err, &lockErr) {
 		// The remote mirror is optional. A speculative clone/update holding the
 		// shared lock must not make another job fail when canonical checkout can
 		// proceed without an on-host reference.
-		attempt.outcome = remoteMirrorOutcomeTimeout
-		e.shell.Commentf("Timed out waiting for on-host Git mirror; using canonical repository without it")
-		return "", nil
+		req.accelerator.outcome = remoteMirrorOutcomeTimeout
+		m.shell.Commentf("Timed out waiting for on-host Git mirror; using canonical repository without it")
+		return mirrorReference{}, nil
 	}
-	return mirrorDir, err
+	return ref, err
 }
 
-// updateGitMirror clones a new git mirror (git clone --mirror ...), or updates
-// an existing git mirror to ensure relevant refs are available. It returns a
-// directory path that a checkout can use for the --reference flag. If clean
-// checkouts are enabled, dir will be a path to a snapshot of the mirror,
-// otherwise it will be the mirror. It leaves the checkout shell's working
-// directory unchanged.
+// update clones a new bare mirror or updates an existing one, then optionally
+// takes a snapshot. It leaves the checkout shell's working directory unchanged.
 //
 // For efficiency reasons, updating an existing mirror is done by fetching
 // specific refspecs rather than using `git remote update` to fetch everything
 // (see https://github.com/buildkite/agent/pull/1112).
-func (e *Executor) updateGitMirror(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (dir string, finalErr error) {
+func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorReference, finalErr error) {
 	// Create a unique directory for the repository mirror
-	mirrorDir := filepath.Join(e.GitMirrorsPath, dirForRepository(repository))
-	isMainRepository := repository == e.Repository
+	mirrorDir := filepath.Join(m.path, dirForRepository(req.repository))
 
 	// Create the mirrors path if it doesn't exist
 	if baseDir := filepath.Dir(mirrorDir); !osutil.FileExists(baseDir) {
-		e.shell.Commentf("Creating \"%s\"", baseDir)
+		m.shell.Commentf("Creating \"%s\"", baseDir)
 		// Actual file permissions will be reduced by umask, and won't be 0o777 unless the user has manually changed the umask to 000
 		if err := os.MkdirAll(baseDir, 0o777); err != nil {
-			return "", err
+			return mirrorReference{}, err
 		}
 	}
 
 	// Keep Git's working directory (including resolution of relative clone
 	// sources) independent of the checkout and its hooks.
-	sh, err := e.shell.InDir(e.GitMirrorsPath)
+	sh, err := m.shell.InDir(m.path)
 	if err != nil {
-		return "", fmt.Errorf("opening Git mirrors directory %q: %w", e.GitMirrorsPath, err)
+		return mirrorReference{}, fmt.Errorf("opening Git mirrors directory %q: %w", m.path, err)
 	}
 
-	lockTimeout := time.Second * time.Duration(e.GitMirrorsLockTimeout)
-
-	if e.Debug {
-		e.shell.Commentf("Acquiring mirror repository clone lock")
+	if m.debug {
+		m.shell.Commentf("Acquiring mirror repository clone lock")
 	}
 
 	// Lock the mirror dir to prevent concurrent clones
-	cloneCtx, canc := context.WithTimeout(ctx, lockTimeout)
+	cloneCtx, canc := context.WithTimeout(ctx, m.lockTimeout)
 	defer canc()
 
-	cloneLockSpan, _ := e.traceOpSpan(ctx, "git.mirror.lock_wait.clone")
+	cloneLockSpan, _ := tracetools.StartSpanFromContext(ctx, "git.mirror.lock_wait.clone", m.tracingBackend)
 
-	mirrorCloneLock, err := e.shell.LockFile(cloneCtx, mirrorDir+".clonelock")
+	mirrorCloneLock, err := m.shell.LockFile(cloneCtx, mirrorDir+".clonelock")
 
 	cloneLockSpan.SetAttributes(attribute.Bool("git.timed_out", errors.Is(err, context.DeadlineExceeded)))
 	tracetools.FinishWithError(cloneLockSpan, err)
 
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", ErrTimedOutAcquiringLock{Name: "clone", Err: err}
+			return mirrorReference{}, ErrTimedOutAcquiringLock{Name: "clone", Err: err}
 		}
-		return "", fmt.Errorf("unable to acquire clone lock: %w", err)
+		return mirrorReference{}, fmt.Errorf("unable to acquire clone lock: %w", err)
 	}
 	defer mirrorCloneLock.Unlock() //nolint:errcheck // Best-effort cleanup - primary unlock checked below.
 
@@ -134,45 +157,45 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 	stagingDir := remoteMirrorStagingDir(mirrorDir)
 	var stagingCleanupErr error
 	if osutil.FileExists(stagingDir) {
-		e.shell.Commentf("Removing interrupted remote mirror staging dir %q", stagingDir)
+		m.shell.Commentf("Removing interrupted remote mirror staging dir %q", stagingDir)
 		if err := os.RemoveAll(stagingDir); err != nil {
 			stagingCleanupErr = fmt.Errorf("removing interrupted remote mirror staging dir %q: %w", stagingDir, err)
-			e.shell.Warningf("%v", stagingCleanupErr)
+			m.shell.Warningf("%v", stagingCleanupErr)
 		}
 	}
 
 	if !osutil.FileExists(mirrorDir) {
-		if err := e.createGitMirror(ctx, sh, repository, mirrorDir, stagingDir, stagingCleanupErr, attempt); err != nil {
-			return "", err
+		if err := m.create(ctx, sh, req, mirrorDir, stagingDir, stagingCleanupErr); err != nil {
+			return mirrorReference{}, err
 		}
-		return e.finishMirrorUpdate(ctx, sh, repository, mirrorDir, e.mirrorLFSRefs())
+		return m.finishUpdate(ctx, sh, req, mirrorDir, req.lfsRefs())
 	}
 
 	// If it exists, immediately release the clone lock.
 	if err := mirrorCloneLock.Unlock(); err != nil {
-		return "", fmt.Errorf("unable to release clone lock: %w", err)
+		return mirrorReference{}, fmt.Errorf("unable to release clone lock: %w", err)
 	}
 
-	if e.Debug {
-		e.shell.Commentf("Acquiring mirror repository update lock")
+	if m.debug {
+		m.shell.Commentf("Acquiring mirror repository update lock")
 	}
 
 	// Lock the mirror dir to prevent concurrent updates
-	updateCtx, canc := context.WithTimeout(ctx, lockTimeout)
+	updateCtx, canc := context.WithTimeout(ctx, m.lockTimeout)
 	defer canc()
 
-	updateLockSpan, _ := e.traceOpSpan(ctx, "git.mirror.lock_wait.update")
+	updateLockSpan, _ := tracetools.StartSpanFromContext(ctx, "git.mirror.lock_wait.update", m.tracingBackend)
 
-	mirrorUpdateLock, err := e.shell.LockFile(updateCtx, mirrorDir+".updatelock")
+	mirrorUpdateLock, err := m.shell.LockFile(updateCtx, mirrorDir+".updatelock")
 
 	updateLockSpan.SetAttributes(attribute.Bool("git.timed_out", errors.Is(err, context.DeadlineExceeded)))
 	tracetools.FinishWithError(updateLockSpan, err)
 
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
-			return "", ErrTimedOutAcquiringLock{Name: "update", Err: err}
+			return mirrorReference{}, ErrTimedOutAcquiringLock{Name: "update", Err: err}
 		}
-		return "", fmt.Errorf("unable to acquire update lock: %w", err)
+		return mirrorReference{}, fmt.Errorf("unable to acquire update lock: %w", err)
 	}
 	defer func() {
 		if err := mirrorUpdateLock.Unlock(); err != nil {
@@ -180,9 +203,9 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		}
 	}()
 
-	lfsRefs := e.mirrorLFSRefs()
+	lfsRefs := req.lfsRefs()
 	commitAlreadyPresent := false
-	if isMainRepository {
+	if req.mainRepo {
 		// Another process may have fetched the commit while we waited for the lock.
 		//
 		// Presence-only by design: proving the object is also reachable from a
@@ -191,39 +214,39 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		// job with a retryable git error that the retry-clean path heals. Do not add
 		// a global reachability scan here; if stronger pinning is ever needed, check
 		// only the expected refs.
-		if hasGitCommit(ctx, sh, mirrorDir, e.Commit) {
-			e.shell.Commentf("Commit %q exists in mirror", e.Commit)
+		if hasGitCommit(ctx, sh, mirrorDir, req.commit) {
+			m.shell.Commentf("Commit %q exists in mirror", req.commit)
 			commitAlreadyPresent = true
 		}
 	}
 
 	if !commitAlreadyPresent {
-		e.shell.Commentf("Updating existing repository mirror to find commit %s", e.Commit)
+		m.shell.Commentf("Updating existing repository mirror to find commit %s", req.commit)
 	}
 
 	// Update the origin of the repository so we can gracefully handle
 	// repository renames. This must happen before a remote-mirror hit can skip
 	// the canonical fetch: dirForRepository is lossy, so distinct canonical
 	// URLs can share one durable mirror directory.
-	urlChanged, err := updateRemoteURL(ctx, sh, mirrorDir, repository)
+	urlChanged, err := updateRemoteURL(ctx, sh, mirrorDir, req.repository)
 	if err != nil {
-		return "", fmt.Errorf("setting remote URL: %w", err)
+		return mirrorReference{}, fmt.Errorf("setting remote URL: %w", err)
 	}
 
 	remoteMirrorHit := false
-	if isMainRepository && !commitAlreadyPresent {
-		if isOnHostRemoteMirrorAttempt(attempt) {
+	if req.mainRepo && !commitAlreadyPresent {
+		if isOnHostRemoteMirrorAttempt(req.accelerator) {
 			hit, err := fetchCommitFromRemoteMirror(
 				ctx,
 				sh,
-				e.Commit,
-				attempt,
+				req.commit,
+				req.accelerator,
 				mirrorDir,
 				"--no-tags",
-				remoteMirrorOnHostRefspec(e.Commit, e.Branch),
+				remoteMirrorOnHostRefspec(req.commit, req.branch),
 			)
 			if err != nil {
-				return "", err
+				return mirrorReference{}, err
 			}
 			if hit {
 				// The helper requires both a successful ref write and local
@@ -236,39 +259,43 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		}
 	}
 
-	if isMainRepository && !commitAlreadyPresent && !remoteMirrorHit {
+	if req.mainRepo && !commitAlreadyPresent && !remoteMirrorHit {
 		var refspecs []string
 		var retry, isMergeRefspec bool
 		fetch := gitFetch
 
-		switch kind := e.refspecKind(); kind {
+		switch req.refKind {
 		case refspecCustom:
 			// If a custom refspec is provided, use it instead of the branch
-			e.shell.Commentf("Fetching and mirroring custom refspec %s", e.RefSpec)
-			refspecs = []string{e.RefSpec}
+			m.shell.Commentf("Fetching and mirroring custom refspec %s", req.refspec)
+			refspecs = []string{req.refspec}
 		case refspecGithubPRMerge, refspecGithubPRHead:
-			refspecs = []string{e.githubPRRefspec()}
-			if kind == refspecGithubPRMerge {
+			refspecs = []string{req.refspec}
+			if req.refKind == refspecGithubPRMerge {
 				// As in fetchSource: a missing merge ref usually means a real
 				// merge conflict, so fail fast rather than retrying for ~2m.
-				e.shell.Commentf("Fetching and mirroring pull request merge commit from GitHub")
+				m.shell.Commentf("Fetching and mirroring pull request merge commit from GitHub")
 				isMergeRefspec = true
 			} else {
-				e.shell.Commentf("Fetching and mirroring pull request head from GitHub")
+				m.shell.Commentf("Fetching and mirroring pull request head from GitHub")
 				retry = true
-				if e.Commit != "" && e.Commit != "HEAD" {
-					fetch = e.gitFetchPRHead
+				if req.commit != "" && req.commit != "HEAD" {
+					fetch = func(ctx context.Context, args gitFetchArgs) error {
+						return gitFetchPRHead(ctx, req.commit, args)
+					}
 				}
 			}
 		case refspecBranch, refspecCommit:
 			// Refresh the build's branch or tag even for a pinned commit.
 			// Use the workspace's HEAD fetch rules so a tag cannot shadow
 			// a branch with the same name.
-			fetch = e.gitFetchHeadRef
+			fetch = func(ctx context.Context, args gitFetchArgs) error {
+				return gitFetchHeadRef(ctx, req.headRefs, args)
+			}
 		}
 
 		// Fetch the refspecs from the upstream repository into the mirror.
-		if err := e.traceOp(ctx, "git.mirror.fetch", func(ctx context.Context) error {
+		if err := traceOp(ctx, m.tracingBackend, "git.mirror.fetch", func(ctx context.Context) error {
 			return fetch(ctx, gitFetchArgs{
 				Shell:      sh,
 				GitFlags:   mirrorGitFlags(mirrorDir),
@@ -277,15 +304,15 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 				Retry:      retry,
 			})
 		}); err != nil {
-			return "", fmt.Errorf("%w%s", err, prMergeRefspecHint(isMergeRefspec))
+			return mirrorReference{}, fmt.Errorf("%w%s", err, prMergeRefspecHint(isMergeRefspec))
 		}
-		if e.Commit == "HEAD" {
+		if req.commit == "HEAD" {
 			// Match the workspace checkout: use this fetch's resolved ref,
 			// even when a custom refspec did not update a local branch.
 			lfsRefs = []string{"FETCH_HEAD"}
 		}
 	}
-	if !isMainRepository {
+	if !req.mainRepo {
 		// This is a mirror of a submodule.
 		// Update without specifying particular ref, since we don't know which
 		// ref is needed for the main build.
@@ -294,10 +321,10 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		// TODO: Investigate getting the ref from the main repo and passing
 		// that in here.
 		cmd := sh.Command("git", append(mirrorGitFlags(mirrorDir), "fetch", "origin")...)
-		if err := e.traceOp(ctx, "git.mirror.fetch", func(ctx context.Context) error {
+		if err := traceOp(ctx, m.tracingBackend, "git.mirror.fetch", func(ctx context.Context) error {
 			return cmd.Run(ctx)
 		}); err != nil {
-			return "", err
+			return mirrorReference{}, err
 		}
 	}
 
@@ -306,24 +333,24 @@ func (e *Executor) updateGitMirror(ctx context.Context, repository string, attem
 		// 1. In case of remote URL confusion (bug introduced in #1959), and
 		// 2. There's possibly some object churn when remotes are renamed.
 		if err := sh.Command("git", "--git-dir", mirrorDir, "fsck").Run(ctx); err != nil {
-			e.shell.Warningf("Couldn't run git fsck: %v", err)
+			m.shell.Warningf("Couldn't run git fsck: %v", err)
 		}
 		if err := sh.Command("git", append(mirrorGitFlags(mirrorDir), "gc")...).Run(ctx); err != nil {
-			e.shell.Warningf("Couldn't run git gc: %v", err)
+			m.shell.Warningf("Couldn't run git gc: %v", err)
 		}
 	}
 
-	return e.finishMirrorUpdate(ctx, sh, repository, mirrorDir, lfsRefs)
+	return m.finishUpdate(ctx, sh, req, mirrorDir, lfsRefs)
 }
 
-// createGitMirror creates a missing mirror while the caller holds the clone
+// create creates a missing mirror while the caller holds the clone
 // lock. The lock makes staging exclusive and protects publication to mirrorDir.
-func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, repository, mirrorDir, stagingDir string, stagingCleanupErr error, attempt *remoteMirrorAttempt) error {
-	e.shell.Commentf("Cloning a mirror of the repository to %q", mirrorDir)
+func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequest, mirrorDir, stagingDir string, stagingCleanupErr error) error {
+	m.shell.Commentf("Cloning a mirror of the repository to %q", mirrorDir)
 	flags := []string{"--mirror"} // note --mirror implies --bare
-	mirrorFlags, err := shellwords.Split(e.GitCloneMirrorFlags)
+	mirrorFlags, err := shellwords.Split(m.cloneFlags)
 	if err != nil {
-		e.shell.Errorf("Invalid --git-clone-mirror-flags %q (%s)", e.GitCloneMirrorFlags, err)
+		m.shell.Errorf("Invalid --git-clone-mirror-flags %q (%s)", m.cloneFlags, err)
 		return err
 	}
 	flags = append(flags, mirrorFlags...)
@@ -334,7 +361,7 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 		source, destination string,
 		runOpts ...shell.RunCommandOpt,
 	) error {
-		return e.traceOp(ctx, "git.mirror.clone", func(ctx context.Context) error {
+		return traceOp(ctx, m.tracingBackend, "git.mirror.clone", func(ctx context.Context) error {
 			return gitClone(ctx, sh, gitFlags, flags, source, destination, runOpts...)
 		})
 	}
@@ -342,19 +369,20 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 		if !osutil.FileExists(path) {
 			return nil
 		}
-		e.shell.Commentf("Removing mirror dir %q due to failed clone", path)
+		m.shell.Commentf("Removing mirror dir %q due to failed clone", path)
 		if err := os.RemoveAll(path); err != nil {
 			return fmt.Errorf("removing failed mirror %q: %w", path, err)
 		}
 		return nil
 	}
 
+	attempt := req.accelerator
 	if attempt != nil && attempt.cloneKit.url != "" && stagingCleanupErr == nil {
 		// Only one speculative accelerator: a failed CloneKit attempt goes
 		// straight to canonical Git, not a second remote-mirror clone.
 		attempt.outcome = remoteMirrorOutcomeSkipped
 		attempt.skipReason = remoteMirrorSkipCloneKit
-		hit, err := e.tryCloneKitMirror(ctx, sh, attempt.cloneKit, repository, stagingDir, mirrorDir)
+		hit, err := m.tryCloneKitMirror(ctx, sh, attempt.cloneKit, req.repository, stagingDir, mirrorDir)
 		if err != nil || hit {
 			return err
 		}
@@ -382,12 +410,12 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 			// shared mixed-version cache.
 			err = sh.Command(
 				"git", "--git-dir", stagingDir,
-				"remote", "set-url", "origin", repository,
+				"remote", "set-url", "origin", req.repository,
 			).Run(ctx)
 		}
 		hasCommit := false
 		if err == nil {
-			hasCommit = hasGitCommit(ctx, sh, stagingDir, e.Commit)
+			hasCommit = hasGitCommit(ctx, sh, stagingDir, req.commit)
 			if ctxErr := ctx.Err(); ctxErr != nil {
 				if cleanupErr := removeFailedMirror(stagingDir); cleanupErr != nil {
 					return errors.Join(ctxErr, cleanupErr)
@@ -413,7 +441,7 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 				// Staging is independent of the canonical destination.
 				// Preserve the cleanup failure in the log, but still let
 				// the optional mirror optimization fail open.
-				e.shell.Warningf("Failed to clean remote mirror staging before canonical fallback: %v", cleanupErr)
+				m.shell.Warningf("Failed to clean remote mirror staging before canonical fallback: %v", cleanupErr)
 			}
 		}
 		if ctxErr := ctx.Err(); ctxErr != nil {
@@ -425,10 +453,10 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 		} else {
 			attempt.outcome = remoteMirrorOutcomeError
 		}
-		e.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
+		m.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 	}
 
-	if err := cloneMirror(ctx, nil, repository, mirrorDir); err != nil {
+	if err := cloneMirror(ctx, nil, req.repository, mirrorDir); err != nil {
 		if cleanupErr := removeFailedMirror(mirrorDir); cleanupErr != nil {
 			return errors.Join(err, cleanupErr)
 		}
@@ -440,8 +468,8 @@ func (e *Executor) createGitMirror(ctx context.Context, sh *shell.Shell, reposit
 // tryCloneKitMirror seeds and publishes a cold mirror under the clone lock.
 // A failed seed or publication falls back to canonical Git unless the checkout
 // itself was cancelled.
-func (e *Executor) tryCloneKitMirror(parent context.Context, sh *shell.Shell, source cloneKitSource, repository, stagingDir, mirrorDir string) (bool, error) {
-	span, ctx := e.traceOpSpan(parent, "origin-clonekit")
+func (m mirrorStore) tryCloneKitMirror(parent context.Context, sh *shell.Shell, source cloneKitSource, repository, stagingDir, mirrorDir string) (bool, error) {
+	span, ctx := tracetools.StartSpanFromContext(parent, "origin-clonekit", m.tracingBackend)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	started := time.Now()
@@ -449,7 +477,7 @@ func (e *Executor) tryCloneKitMirror(parent context.Context, sh *shell.Shell, so
 	defer func() {
 		span.SetAttributes(attribute.String("outcome", outcome), attribute.String("stage", stage), attribute.String("source", source.kind), attribute.Bool("fallback", outcome != "hit" && parent.Err() == nil), attribute.Float64("duration_seconds", time.Since(started).Seconds()))
 		tracetools.FinishWithError(span, nil)
-		e.shell.Commentf("Origin CloneKit: %s (%s)", outcome, stage)
+		m.shell.Commentf("Origin CloneKit: %s (%s)", outcome, stage)
 	}()
 
 	stage, err := seedOriginCloneKit(ctx, sh, source.url, repository, stagingDir)
@@ -484,29 +512,29 @@ func (e *Executor) tryCloneKitMirror(parent context.Context, sh *shell.Shell, so
 	return false, nil
 }
 
-// finishMirrorUpdate is the last step of every mirror clone or update path. It
+// finishUpdate is the last step of every mirror clone or update path. It
 // runs while the caller holds the mirror's clone or update lock, before
 // creating a snapshot or cloning the workspace. When the Git LFS mirror cache
 // is enabled, it first prefetches the job's LFS objects (identified by the
 // first of lfsRefs that resolves) into the main repository's mirror. That
 // prefetch is optional: on failure the workspace still fetches with its own
 // configuration and retries, reusing cached objects where possible.
-func (e *Executor) finishMirrorUpdate(ctx context.Context, sh *shell.Shell, repository, mirrorDir string, lfsRefs []string) (string, error) {
-	if e.mirrorLFSCacheEnabled() && repository == e.Repository {
-		if err := e.prefetchMirrorLFS(ctx, sh, mirrorDir, lfsRefs); err != nil {
+func (m mirrorStore) finishUpdate(ctx context.Context, sh *shell.Shell, req mirrorRequest, mirrorDir string, lfsRefs []string) (mirrorReference, error) {
+	if req.cacheLFS && req.mainRepo {
+		if err := m.prefetchLFS(ctx, sh, req, mirrorDir, lfsRefs); err != nil {
 			if ctx.Err() != nil {
-				return "", ctx.Err()
+				return mirrorReference{}, ctx.Err()
 			}
-			e.shell.Warningf("Unable to prefetch Git LFS objects into mirror; deferring to checkout: %v", err)
+			m.shell.Warningf("Unable to prefetch Git LFS objects into mirror; deferring to checkout: %v", err)
 		}
 	}
-	return e.snapshotMirror(ctx, sh, repository, mirrorDir)
+	if !req.snapshot {
+		return mirrorReference{dir: mirrorDir}, nil
+	}
+	return m.snapshot(ctx, sh, req.repository, mirrorDir)
 }
 
-// snapshotMirror creates a snapshot of the mirror. It returns the directory for
-// the rest of the checkout to use as --reference, which will be the path to a
-// snapshot, unless clean checkout is disabled, in which case it will simply
-// return mirrorDir.
+// snapshot creates a snapshot of the mirror for checkout to use as --reference.
 //
 // This "snapshot" is a clone of the *mirror* in a nearby directory, but on a
 // filesystem that supports hardlinks (most modern filesystems), the git objects
@@ -547,19 +575,15 @@ func (e *Executor) finishMirrorUpdate(ctx context.Context, sh *shell.Shell, repo
 // checkout phase, which could break many git operations in the command phase.
 // Presently we have no way to pass cleanup instructions between containers,
 // which would enable this case.
-func (e *Executor) snapshotMirror(ctx context.Context, sh *shell.Shell, repository, mirrorDir string) (string, error) {
-	if !e.CleanCheckout || !e.includePhase("command") {
-		return mirrorDir, nil
-	}
-
-	snapshotBaseDir := filepath.Join(e.GitMirrorsPath, "snapshots")
+func (m mirrorStore) snapshot(ctx context.Context, sh *shell.Shell, repository, mirrorDir string) (mirrorReference, error) {
+	snapshotBaseDir := filepath.Join(m.path, "snapshots")
 
 	// Create the snapshots base dir if it doesn't exist
 	if !osutil.FileExists(snapshotBaseDir) {
-		e.shell.Commentf("Creating %q", snapshotBaseDir)
+		m.shell.Commentf("Creating %q", snapshotBaseDir)
 		// See comment above about umask
 		if err := os.MkdirAll(snapshotBaseDir, 0o777); err != nil {
-			return "", fmt.Errorf("creating base directory for snapshots: %w", err)
+			return mirrorReference{}, fmt.Errorf("creating base directory for snapshots: %w", err)
 		}
 	}
 
@@ -567,24 +591,21 @@ func (e *Executor) snapshotMirror(ctx context.Context, sh *shell.Shell, reposito
 	// MkdirTemp ensures the new dir won't collide with other agents.
 	snapshotDir, err := os.MkdirTemp(snapshotBaseDir, dirForRepository(repository))
 	if err != nil {
-		return "", fmt.Errorf("creating snapshot directory: %w", err)
+		return mirrorReference{}, fmt.Errorf("creating snapshot directory: %w", err)
 	}
 	if err := os.Chmod(snapshotDir, 0o777&^osutil.Umask); err != nil {
-		return "", fmt.Errorf("changing permissions on snapshot directory: %w", err)
+		return mirrorReference{}, fmt.Errorf("changing permissions on snapshot directory: %w", err)
 	}
-
-	// Automatically remove it during teardown
-	e.cleanupDirs = append(e.cleanupDirs, snapshotDir)
 
 	// Finally, clone the snapshot. Yes, it's a --mirror of a --mirror.
-	e.shell.Commentf("Creating mirror snapshot in %q", snapshotDir)
-	if err := e.traceOp(ctx, "git.mirror.snapshot", func(ctx context.Context) error {
+	m.shell.Commentf("Creating mirror snapshot in %q", snapshotDir)
+	if err := traceOp(ctx, m.tracingBackend, "git.mirror.snapshot", func(ctx context.Context) error {
 		return gitClone(ctx, sh, nil, []string{"--mirror"}, mirrorDir, snapshotDir)
 	}); err != nil {
-		return "", err
+		return mirrorReference{snapshotDir: snapshotDir}, err
 	}
 
-	return snapshotDir, nil
+	return mirrorReference{dir: snapshotDir, snapshotDir: snapshotDir}, nil
 }
 
 // updateRemoteURL updates the URL for 'origin' and reports whether the
