@@ -76,9 +76,12 @@ func (e *Executor) resolveCommit(ctx context.Context) {
 		e.shell.Warningf("BUILDKITE_COMMIT was empty")
 		return
 	}
-	cmdOut, err := e.shell.Command("git", "rev-parse", commitRef).RunAndCaptureStdout(ctx)
+	// Resolve e.Commit rather than the env value: commit verification pins
+	// e.Commit to the commit it verified and checked out, and the original name
+	// isn't guaranteed to resolve to that commit.
+	cmdOut, err := e.shell.Command("git", "rev-parse", e.Commit).RunAndCaptureStdout(ctx)
 	if err != nil {
-		e.shell.Warningf("Error running git rev-parse %q: %v", commitRef, err)
+		e.shell.Warningf("Error running git rev-parse %q: %v", e.Commit, err)
 		return
 	}
 	trimmedCmdOut := strings.TrimSpace(string(cmdOut))

@@ -434,11 +434,13 @@ func TestVerifyCommit(t *testing.T) {
 			t.Fatalf("Chdir error = %v", err)
 		}
 
+		// Use a short hash: it isn't in the shallow clone yet, so it can only be
+		// resolved to the full commit ID after deepening.
 		e := &Executor{
 			shell: sh,
 			ExecutorConfig: ExecutorConfig{
 				GitCommitVerification: "strict",
-				Commit:                deepAncestor,
+				Commit:                deepAncestor[:12],
 				Branch:                "feature",
 			},
 		}
@@ -447,6 +449,44 @@ func TestVerifyCommit(t *testing.T) {
 		// to reporting the commit unavailable.
 		if err := e.checkCommitOnBranch(ctx); err != nil {
 			t.Errorf("checkCommitOnBranch() error = %v, want nil (verified after deepening)", err)
+		}
+		if e.Commit != deepAncestor {
+			t.Errorf("e.Commit = %q after verification, want the verified commit %q", e.Commit, deepAncestor)
+		}
+	})
+
+	t.Run("fails when the revision does not resolve to a commit", func(t *testing.T) {
+		ctx := t.Context()
+		repoURL, _, _ := setupFileBackedRepo(t, ctx, "feature")
+
+		cloneDir, err := os.MkdirTemp("", "verify-commit-test-")
+		if err != nil {
+			t.Fatalf("MkdirTemp error = %v", err)
+		}
+		t.Cleanup(func() { os.RemoveAll(cloneDir) }) //nolint:errcheck // Best-effort cleanup.
+		sh, err := shell.New()
+		if err != nil {
+			t.Fatalf("shell.New() error = %v", err)
+		}
+		if err := sh.Command("git", "clone", "--branch", "feature", repoURL, cloneDir).Run(ctx); err != nil {
+			t.Fatalf("git clone error = %v", err)
+		}
+		if err := sh.Chdir(cloneDir); err != nil {
+			t.Fatalf("Chdir error = %v", err)
+		}
+
+		// A name that isn't a commit hash can't be fetched later by the deepening
+		// loop, so failing to resolve it is definitive.
+		e := &Executor{
+			shell: sh,
+			ExecutorConfig: ExecutorConfig{
+				GitCommitVerification: "strict",
+				Commit:                "no-such-ref",
+				Branch:                "feature",
+			},
+		}
+		if err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 		}
 	})
 
