@@ -440,24 +440,22 @@ func TestAgentStartPausedConfiguration(t *testing.T) {
 		config string
 		want   string
 	}{
-		{name: "missing", args: []string{"--start-paused"}, want: "whole minutes from 1 to 10080"},
-		{name: "zero", args: []string{"--start-paused", "--start-paused-timeout-in-minutes=0"}, want: "whole minutes from 1 to 10080"},
-		{name: "negative", args: []string{"--start-paused", "--start-paused-timeout-in-minutes=-1"}, want: "whole minutes from 1 to 10080"},
-		{name: "above cap", args: []string{"--start-paused", "--start-paused-timeout-in-minutes=10081"}, want: "whole minutes from 1 to 10080"},
+		{name: "missing value", args: []string{"--start-paused-timeout-in-minutes"}, want: "needs an argument"},
+		{name: "zero", args: []string{"--start-paused-timeout-in-minutes=0"}, want: "whole minutes from 1 to 10080"},
+		{name: "negative", args: []string{"--start-paused-timeout-in-minutes=-1"}, want: "whole minutes from 1 to 10080"},
+		{name: "above cap", args: []string{"--start-paused-timeout-in-minutes=10081"}, want: "whole minutes from 1 to 10080"},
 		{name: "CLI malformed", args: []string{"--start-paused-timeout-in-minutes=1h"}, want: "1h"},
+		{name: "CLI empty", args: []string{"--start-paused-timeout-in-minutes="}, want: "invalid syntax"},
 		{name: "CLI overflow", args: []string{"--start-paused-timeout-in-minutes=999999999999999999999"}, want: "999999999999999999999"},
-		{name: "env malformed bool", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED": "yes"}, want: "yes"},
 		{name: "env malformed minutes", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "1.5"}, want: "1.5"},
-		{name: "env missing", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED": "true"}, want: "whole minutes from 1 to 10080"},
-		{name: "orphan", args: []string{"--start-paused-timeout-in-minutes=60"}, want: "enable --start-paused or remove"},
-		{name: "explicit false", args: []string{"--start-paused=false"}, config: "start-paused=true\nstart-paused-timeout-in-minutes=60", want: "enable --start-paused or remove"},
-		{name: "acquire", args: []string{"--start-paused", "--start-paused-timeout-in-minutes=60", "--acquire-job=job-123"}, want: "remove one"},
-		{name: "file bool", config: "start-paused=yes", want: "expected true or false"},
-		{name: "file minutes", config: "start-paused=true\nstart-paused-timeout-in-minutes=1h", want: "1h"},
-		{name: "file fractional", config: "start-paused=true\nstart-paused-timeout-in-minutes=1.5", want: "1.5"},
-		{name: "file overflow", config: "start-paused=true\nstart-paused-timeout-in-minutes=999999999999999999999", want: "whole minutes from 1 to 10080"},
-		{name: "file disabled malformed duration", config: "start-paused=false\nstart-paused-timeout-in-minutes=1h", want: "enable --start-paused or remove"},
-		{name: "file malformed bool and duration", config: "start-paused=yes\nstart-paused-timeout-in-minutes=1h", want: "expected true or false"},
+		{name: "env zero", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "0"}, want: "whole minutes from 1 to 10080"},
+		{name: "env empty", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, want: "whole minutes from 1 to 10080"},
+		{name: "acquire", args: []string{"--start-paused-timeout-in-minutes=60", "--acquire-job=job-123"}, want: "cannot be used with --acquire-job"},
+		{name: "file minutes", config: "start-paused-timeout-in-minutes=1h", want: "1h"},
+		{name: "file fractional", config: "start-paused-timeout-in-minutes=1.5", want: "1.5"},
+		{name: "file zero", config: "start-paused-timeout-in-minutes=0", want: "whole minutes from 1 to 10080"},
+		{name: "file empty", config: "start-paused-timeout-in-minutes=", want: "whole minutes from 1 to 10080"},
+		{name: "file overflow", config: "start-paused-timeout-in-minutes=999999999999999999999", want: "whole minutes from 1 to 10080"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -484,9 +482,9 @@ func TestAgentStartPausedRequiresExperiment(t *testing.T) {
 		env    map[string]string
 		config string
 	}{
-		{name: "CLI", args: []string{"--start-paused", "--start-paused-timeout-in-minutes=60"}},
-		{name: "env", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED": "true", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "60"}},
-		{name: "file", config: "start-paused=true\nstart-paused-timeout-in-minutes=60"},
+		{name: "CLI", args: []string{"--start-paused-timeout-in-minutes=60"}},
+		{name: "env", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "60"}},
+		{name: "file", config: "start-paused-timeout-in-minutes=60"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -539,7 +537,7 @@ func TestAgentStartPausedAcknowledgement(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, tc.body)
 			})
-			err := runPausedAgentStart(t, handler, "", nil, "--experiment=start-paused", "--start-paused", "--start-paused-timeout-in-minutes=60", fmt.Sprintf("--spawn=%d", tc.spawn), "--hooks-path", hooks)
+			err := runPausedAgentStart(t, handler, "", nil, "--experiment=start-paused", "--start-paused-timeout-in-minutes=60", fmt.Sprintf("--spawn=%d", tc.spawn), "--hooks-path", hooks)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
@@ -563,12 +561,12 @@ func TestAgentStartPausedPayload(t *testing.T) {
 	}{
 		{name: "default off"},
 		{name: "experiment alone", args: []string{"--experiment=start-paused"}},
-		{name: "CLI minimum", args: []string{"--experiment=start-paused", "--start-paused", "--start-paused-timeout-in-minutes=1"}, minutes: 1},
-		{name: "file maximum", config: "experiment=start-paused\nstart-paused=true\nstart-paused-timeout-in-minutes=10080", minutes: 10080},
-		{name: "CLI overrides malformed file", args: []string{"--experiment=start-paused", "--start-paused", "--start-paused-timeout-in-minutes=60"}, config: "start-paused=yes\nstart-paused-timeout-in-minutes=1h", minutes: 60},
-		{name: "env overrides file", env: map[string]string{"BUILDKITE_AGENT_EXPERIMENT": "start-paused", "BUILDKITE_AGENT_START_PAUSED": "true", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, config: "start-paused=yes\nstart-paused-timeout-in-minutes=1h", minutes: 7},
-		{name: "CLI overrides env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED": "true", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, minutes: 3},
-		{name: "explicit false overrides file", args: []string{"--start-paused=false"}, config: "start-paused=yes"},
+		{name: "CLI minimum", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=1"}, minutes: 1},
+		{name: "file maximum", config: "experiment=start-paused\nstart-paused-timeout-in-minutes=10080", minutes: 10080},
+		{name: "CLI overrides malformed file", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=60"}, config: "start-paused-timeout-in-minutes=1h", minutes: 60},
+		{name: "env overrides file", env: map[string]string{"BUILDKITE_AGENT_EXPERIMENT": "start-paused", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, config: "start-paused-timeout-in-minutes=1h", minutes: 7},
+		{name: "CLI overrides env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, minutes: 3},
+		{name: "CLI overrides empty env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, minutes: 3},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			hooks := t.TempDir()
@@ -590,8 +588,11 @@ func TestAgentStartPausedPayload(t *testing.T) {
 							t.Errorf("default-off payload contains %s", key)
 						}
 					}
-				} else if payload["start_paused"] != true || payload["start_paused_timeout_in_minutes"] != float64(tc.minutes) {
-					t.Errorf("startup pause payload = %v, want true and %d minutes", payload, tc.minutes)
+				} else if payload["start_paused_timeout_in_minutes"] != float64(tc.minutes) {
+					t.Errorf("startup pause payload = %v, want %d minutes", payload, tc.minutes)
+				}
+				if _, ok := payload["start_paused"]; ok {
+					t.Error("payload contains removed start_paused boolean")
 				}
 				start := time.Date(2026, 11, 8, 1, 0, 0, 123456000, time.UTC)
 				w.Header().Set("Content-Type", "application/json")
@@ -618,7 +619,7 @@ func TestAgentStartPausedPayload(t *testing.T) {
 func runPausedAgentStart(t *testing.T, handler http.Handler, config string, env map[string]string, args ...string) error {
 	t.Helper()
 	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
-	for _, key := range []string{"BUILDKITE_AGENT_START_PAUSED", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES", "BUILDKITE_AGENT_EXPERIMENT"} {
+	for _, key := range []string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES", "BUILDKITE_AGENT_EXPERIMENT"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)

@@ -20,7 +20,6 @@ type AgentRegisterRequest struct {
 	PID                         int      `json:"pid,omitempty"`
 	MachineID                   string   `json:"machine_id,omitempty"`
 	Features                    []string `json:"features"`
-	StartPaused                 bool     `json:"start_paused,omitempty"`
 	StartPausedTimeoutInMinutes int      `json:"start_paused_timeout_in_minutes,omitempty"`
 }
 
