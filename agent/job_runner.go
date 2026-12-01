@@ -542,9 +542,6 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 		const agentCfgVars = `BUILDKITE_GIT_CHECKOUT_FLAGS
 BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY
 BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES
-BUILDKITE_S3_OBJECT_TAGS
-BUILDKITE_GCS_OBJECT_CONTEXTS
-BUILDKITE_AZURE_BLOB_TAGS
 BUILDKITE_GIT_CLEAN_FLAGS
 BUILDKITE_GIT_CLONE_FLAGS
 BUILDKITE_GIT_CLONE_MIRROR_FLAGS
@@ -773,17 +770,10 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		setEnv("BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY", strconv.Itoa(r.conf.AgentConfiguration.ArtifactUploadConcurrency))
 	}
 
-	// These are overridable defaults, unlike most agent settings. Add them
+	// This is an overridable default, unlike most agent settings. Add it
 	// after writing the upstream-only env files, and preserve explicit empties.
-	for name, value := range map[string]string{
-		"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": strconv.FormatBool(r.conf.AgentConfiguration.ObjectAttributes),
-		"BUILDKITE_S3_OBJECT_TAGS":                    r.conf.AgentConfiguration.S3ObjectTags,
-		"BUILDKITE_GCS_OBJECT_CONTEXTS":               r.conf.AgentConfiguration.GCSObjectContexts,
-		"BUILDKITE_AZURE_BLOB_TAGS":                   r.conf.AgentConfiguration.AzureBlobTags,
-	} {
-		if _, exists := env[name]; !exists {
-			env[name] = value
-		}
+	if _, exists := env["BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"]; !exists {
+		env["BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"] = r.conf.AgentConfiguration.ObjectAttributes
 	}
 
 	// propagate CancelSignal to bootstrap, unless it's the default SIGTERM

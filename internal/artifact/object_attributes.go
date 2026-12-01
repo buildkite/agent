@@ -17,50 +17,31 @@ var (
 )
 
 func (c UploaderConfig) resolveObjectAttributes() (map[string]string, error) {
-	if !c.ObjectAttributes {
+	if c.ObjectAttributes == nil {
 		return nil, nil
 	}
-
+	attributes, err := parseObjectAttributes(*c.ObjectAttributes)
+	if err != nil {
+		return nil, fmt.Errorf("object-attributes: %w", err)
+	}
+	if len(attributes) == 0 {
+		return nil, nil
+	}
 	var active string
 	switch {
 	case strings.HasPrefix(c.Destination, "s3://"):
-		active = "s3-object-tags"
+		active = "S3"
 	case strings.HasPrefix(c.Destination, "gs://"):
-		active = "gcs-object-contexts"
+		active = "GCS"
 	case IsAzureBlobPath(c.Destination):
-		active = "azure-blob-tags"
+		active = "Azure"
+	default:
+		return nil, errors.New("object attributes require a private S3, GCS or Azure upload destination")
 	}
-	for _, flag := range c.ExplicitAttributeFlags {
-		if flag != active {
-			return nil, fmt.Errorf("--%s is not supported for this upload destination", flag)
-		}
+	if err := validateObjectAttributes(active, attributes); err != nil {
+		return nil, fmt.Errorf("object-attributes: %s: %w", active, err)
 	}
-
-	var selected map[string]string
-	for _, setting := range []struct{ name, raw string }{
-		{"s3-object-tags", c.S3ObjectTags},
-		{"gcs-object-contexts", c.GCSObjectContexts},
-		{"azure-blob-tags", c.AzureBlobTags},
-	} {
-		if active != "" && setting.name != active {
-			continue
-		}
-		attributes, err := parseObjectAttributes(setting.raw)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", setting.name, err)
-		}
-		if active == "" {
-			if len(attributes) > 0 {
-				return nil, errors.New("object attributes require a private S3, GCS or Azure upload destination")
-			}
-			continue
-		}
-		if err := validateObjectAttributes(active, attributes); err != nil {
-			return nil, fmt.Errorf("%s: %w", setting.name, err)
-		}
-		selected = attributes
-	}
-	return selected, nil
+	return attributes, nil
 }
 
 func parseObjectAttributes(raw string) (map[string]string, error) {
@@ -82,7 +63,7 @@ func parseObjectAttributes(raw string) (map[string]string, error) {
 
 func validateObjectAttributes(provider string, attributes map[string]string) error {
 	limit := 10
-	if provider == "gcs-object-contexts" {
+	if provider == "GCS" {
 		limit = 50
 	}
 	if len(attributes) > limit {
@@ -91,7 +72,7 @@ func validateObjectAttributes(provider string, attributes map[string]string) err
 	var total int
 	for key, value := range attributes {
 		switch provider {
-		case "s3-object-tags":
+		case "S3":
 			if strings.HasPrefix(key, "aws:") {
 				return errors.New("tag keys must not start with the reserved aws: prefix")
 			}
@@ -101,7 +82,7 @@ func validateObjectAttributes(provider string, attributes map[string]string) err
 			if !s3TagCharacters.MatchString(key) || !s3TagCharacters.MatchString(value) {
 				return errors.New("tags may contain Unicode letters, numbers, separators and _ . : / = + - only")
 			}
-		case "gcs-object-contexts":
+		case "GCS":
 			if strings.HasPrefix(key, "google:") {
 				return errors.New("context keys must not start with the reserved google: prefix")
 			}
@@ -112,13 +93,13 @@ func validateObjectAttributes(provider string, attributes map[string]string) err
 				}
 			}
 			total += len(key) + len(value)
-		case "azure-blob-tags":
+		case "Azure":
 			if len(key) < 1 || len(key) > 128 || len(value) > 256 || !azureTagCharacters.MatchString(key) || !azureTagCharacters.MatchString(value) {
 				return errors.New("tag keys must be 1–128 characters and values 0–256 characters, using ASCII letters, digits, spaces and + - . / : = _ only")
 			}
 		}
 	}
-	if provider == "gcs-object-contexts" && total > 25*1024 {
+	if provider == "GCS" && total > 25*1024 {
 		return errors.New("combined context keys and values must not exceed 25 KiB")
 	}
 	return nil

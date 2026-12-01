@@ -69,15 +69,14 @@ Or upload directly to Artifactory:
 
 To attach classification attributes to private storage objects, explicitly opt in:
 
-    $ buildkite-agent artifact upload --object-attributes --s3-object-tags '{"team":"payments"}' "log/**/*.log" s3://my-artifacts
+    $ buildkite-agent artifact upload --object-attributes '{"team":"payments"}' "log/**/*.log" s3://my-artifacts
 
-Use --gcs-object-contexts for GCS object contexts, or --azure-blob-tags for
-Azure blob index tags. Each accepts a JSON string-to-string object and requires
---object-attributes. These settings are also available on agent start and in the
-agent config file, with provider-prefixed environment variables shown below.
+The destination selects S3 object tags, GCS object contexts or Azure blob index
+tags. The JSON string-to-string map is also available on agent start, in the
+agent config file, or through BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES.
 An upload CLI flag overrides job environment, which overrides agent defaults.
-Maps replace rather than merge; use {} to clear a map or --object-attributes=false
-to suppress all attributes. Standalone uploads can select an agent config file
+Maps replace rather than merge; use {} to clear inherited attributes.
+Standalone uploads can select an agent config file
 with --config; they do not query a running agent or discover its config file.
 
 Attributes require additional provider permissions and may incur charges,
@@ -112,10 +111,7 @@ type ArtifactUploadConfig struct {
 	UploadSkipSymlinks        bool   `cli:"upload-skip-symlinks"`
 	NoMultipartUpload         bool   `cli:"no-multipart-artifact-upload"`
 	UploadConcurrency         int    `cli:"concurrency"`
-	ObjectAttributes          bool   `cli:"object-attributes"`
-	S3ObjectTags              string `cli:"s3-object-tags" config:"literal"`
-	GCSObjectContexts         string `cli:"gcs-object-contexts" config:"literal"`
-	AzureBlobTags             string `cli:"azure-blob-tags" config:"literal"`
+	ObjectAttributes          string `cli:"object-attributes" config:"literal"`
 }
 
 var ArtifactUploadCommand = &cli.Command{
@@ -181,32 +177,21 @@ var ArtifactUploadCommand = &cli.Command{
 
 		status := newUploadStatus(programstatus.FromEnvironment(), "artifact", "No artifacts matched", "Artifact upload failed")
 
-		var explicitAttributeFlags []string
-		for _, flag := range c.Flags {
-			if f, ok := flag.(*artifactAttributeFlag); ok && f.explicit {
-				explicitAttributeFlags = append(explicitAttributeFlags, f.Name)
-			}
-		}
-
 		// Setup the uploader
 		uploader := artifact.NewUploader(l, client, artifact.UploaderConfig{
-			JobID:                  cfg.Job,
-			Paths:                  cfg.UploadPaths,
-			Destination:            cfg.Destination,
-			ContentType:            cfg.ContentType,
-			DebugHTTP:              cfg.DebugHTTP,
-			TraceHTTP:              cfg.TraceHTTP,
-			DisableHTTP2:           cfg.NoHTTP2,
-			AllowMultipart:         !cfg.NoMultipartUpload,
-			Literal:                cfg.Literal,
-			Delimiter:              cfg.Delimiter,
-			UploadConcurrency:      cfg.UploadConcurrency,
-			OnProgress:             status.progress,
-			ObjectAttributes:       cfg.ObjectAttributes,
-			S3ObjectTags:           cfg.S3ObjectTags,
-			GCSObjectContexts:      cfg.GCSObjectContexts,
-			AzureBlobTags:          cfg.AzureBlobTags,
-			ExplicitAttributeFlags: explicitAttributeFlags,
+			JobID:             cfg.Job,
+			Paths:             cfg.UploadPaths,
+			Destination:       cfg.Destination,
+			ContentType:       cfg.ContentType,
+			DebugHTTP:         cfg.DebugHTTP,
+			TraceHTTP:         cfg.TraceHTTP,
+			DisableHTTP2:      cfg.NoHTTP2,
+			AllowMultipart:    !cfg.NoMultipartUpload,
+			Literal:           cfg.Literal,
+			Delimiter:         cfg.Delimiter,
+			UploadConcurrency: cfg.UploadConcurrency,
+			OnProgress:        status.progress,
+			ObjectAttributes:  &cfg.ObjectAttributes,
 
 			GlobResolveFollowSymlinks: cfg.GlobResolveFollowSymlinks,
 			UploadSkipSymlinks:        cfg.UploadSkipSymlinks,

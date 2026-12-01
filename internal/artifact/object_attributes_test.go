@@ -13,34 +13,26 @@ import (
 func TestObjectAttributeConfiguration(t *testing.T) {
 	t.Parallel()
 	for _, test := range []struct {
-		name, destination, s3, gcs, azure string
-		disabled                          bool
-		explicit                          []string
-		want                              map[string]string
-		wantError                         bool
+		name, destination, raw string
+		unset                  bool
+		want                   map[string]string
+		wantError              bool
 	}{
-		{name: "disabled escape hatch", s3: "invalid", explicit: []string{"gcs-object-contexts"}, disabled: true},
-		{name: "S3 ignores inactive defaults", destination: "s3://bucket", s3: `{"team":"payments","Team":"search","empty":""}`, gcs: "invalid", azure: "invalid", want: map[string]string{"team": "payments", "Team": "search", "empty": ""}},
-		{name: "GCS contexts", destination: "gs://bucket", gcs: `{"pipeline":"payments","job":"abc-123"}`, want: map[string]string{"pipeline": "payments", "job": "abc-123"}},
-		{name: "Azure tags", destination: "https://account.blob.core.windows.net/container/", azure: `{"team":"payments","empty":""}`, want: map[string]string{"team": "payments", "empty": ""}},
-		{name: "clear inherited map", destination: "s3://bucket", s3: `{}`, want: map[string]string{}},
-		{name: "hosted enable only"},
-		{name: "Artifactory enable only", destination: "rt://repo"},
-		{name: "explicit wrong provider", destination: "s3://bucket", explicit: []string{"gcs-object-contexts"}, wantError: true},
-		{name: "explicit unsupported provider", explicit: []string{"s3-object-tags"}, wantError: true},
-		{name: "hosted nonempty", azure: `{"team":"payments"}`, wantError: true},
-		{name: "hosted invalid", s3: "invalid", wantError: true},
+		{name: "unset", unset: true},
+		{name: "S3 tags", destination: "s3://bucket", raw: `{"team":"payments","Team":"search"}`, want: map[string]string{"team": "payments", "Team": "search"}},
+		{name: "GCS contexts", destination: "gs://bucket", raw: `{"team":"payments","Team":"search"}`, want: map[string]string{"team": "payments", "Team": "search"}},
+		{name: "Azure tags", destination: "https://account.blob.core.windows.net/container/", raw: `{"team":"payments","Team":"search"}`, want: map[string]string{"team": "payments", "Team": "search"}},
+		{name: "clear inherited map", destination: "s3://bucket", raw: `{}`},
+		{name: "hosted empty", raw: `{}`},
+		{name: "Artifactory empty", destination: "rt://repo", raw: `{}`},
+		{name: "hosted nonempty", raw: `{"team":"payments"}`, wantError: true},
+		{name: "Artifactory nonempty", destination: "rt://repo", raw: `{"team":"payments"}`, wantError: true},
+		{name: "hosted invalid", raw: "invalid", wantError: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			conf := UploaderConfig{Destination: test.destination, ObjectAttributes: !test.disabled, S3ObjectTags: "{}", GCSObjectContexts: "{}", AzureBlobTags: "{}", ExplicitAttributeFlags: test.explicit}
-			if test.s3 != "" {
-				conf.S3ObjectTags = test.s3
-			}
-			if test.gcs != "" {
-				conf.GCSObjectContexts = test.gcs
-			}
-			if test.azure != "" {
-				conf.AzureBlobTags = test.azure
+			conf := UploaderConfig{Destination: test.destination}
+			if !test.unset {
+				conf.ObjectAttributes = &test.raw
 			}
 			got, err := conf.resolveObjectAttributes()
 			if (err != nil) != test.wantError {
@@ -104,14 +96,14 @@ func TestObjectAttributeLimits(t *testing.T) {
 		{"Azure no newline", "azure", `{"team":"payments\napi"}`, true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			conf := UploaderConfig{ObjectAttributes: true}
+			conf := UploaderConfig{ObjectAttributes: &test.raw}
 			switch test.provider {
 			case "s3":
-				conf.Destination, conf.S3ObjectTags = "s3://bucket", test.raw
+				conf.Destination = "s3://bucket"
 			case "gcs":
-				conf.Destination, conf.GCSObjectContexts = "gs://bucket", test.raw
+				conf.Destination = "gs://bucket"
 			case "azure":
-				conf.Destination, conf.AzureBlobTags = "https://account.blob.core.windows.net/container/", test.raw
+				conf.Destination = "https://account.blob.core.windows.net/container/"
 			}
 			_, err := conf.resolveObjectAttributes()
 			if (err != nil) != test.wantError {
@@ -131,7 +123,8 @@ func TestUploadAttributesValidateAfterCollectionBeforeRegistration(t *testing.T)
 					paths = "fixtures/Mr Freeze.jpg"
 				}
 				// A nil API client also ensures rejection precedes registration.
-				u := NewUploader(logger.Discard, nil, UploaderConfig{Paths: paths, Destination: destination, ObjectAttributes: true, S3ObjectTags: "private-value-not-json", GCSObjectContexts: "private-value-not-json", AzureBlobTags: "private-value-not-json"})
+				raw := "private-value-not-json"
+				u := NewUploader(logger.Discard, nil, UploaderConfig{Paths: paths, Destination: destination, ObjectAttributes: &raw})
 				err := u.Upload(t.Context())
 				if (err != nil) != matching {
 					t.Fatalf("Upload(matching=%v) error = %v", matching, err)

@@ -43,13 +43,10 @@ type UploaderConfig struct {
 	// A specific Content-Type to use for all artifacts
 	ContentType string
 
-	// Object classification attributes are opt-in. JSON is resolved only for
-	// the destination provider, after collection has found matching files.
-	ObjectAttributes       bool
-	S3ObjectTags           string
-	GCSObjectContexts      string
-	AzureBlobTags          string
-	ExplicitAttributeFlags []string
+	// Object classification attributes as JSON, validated for the destination
+	// after collection has found matching files. Nil means unset; an explicit
+	// empty string is invalid, while {} requests no attributes.
+	ObjectAttributes *string
 
 	// Standard HTTP options.
 	DebugHTTP    bool

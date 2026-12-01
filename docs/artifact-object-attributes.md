@@ -12,22 +12,24 @@ object created by the producing pipeline.
 
 ## Settings
 
-Each setting is available in an agent config file and as a flag on both
+The shared map is available in an agent config file and as a flag on both
 `buildkite-agent start` and `buildkite-agent artifact upload`:
 
 | Config key / flag | Environment variable | Default |
 | --- | --- | --- |
-| `object-attributes` | `BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES` | `false` |
-| `s3-object-tags` | `BUILDKITE_S3_OBJECT_TAGS` | `{}` |
-| `gcs-object-contexts` | `BUILDKITE_GCS_OBJECT_CONTEXTS` | `{}` |
-| `azure-blob-tags` | `BUILDKITE_AZURE_BLOB_TAGS` | `{}` |
+| `object-attributes` | `BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES` | `{}` |
+
+The destination selects S3 object tags, GCS object contexts or Azure blob index
+tags. A nonempty map opts in; there is no separate enable switch or
+provider-specific attribute setting. Changing storage providers does not require
+renaming the setting, but values must meet the selected provider's constraints.
 
 Maps must be JSON objects with string values. They apply to every matched file;
 use separate invocations for different attributes. Nulls, non-string values and
 trailing JSON are rejected. Repeated JSON keys use the last value. Attributes
 and their keys are case-sensitive.
 
-Each setting resolves independently, in this order:
+The map resolves in this order:
 
 1. An explicit upload CLI flag.
 2. The current job/process environment, including hook changes.
@@ -35,19 +37,17 @@ Each setting resolves independently, in this order:
 4. The built-in default.
 
 Higher-precedence maps **replace** whole maps; they do not merge keys. Use `{}`
-to clear an inherited map. An explicit empty string is invalid for an enabled
-active provider. `--object-attributes=false` suppresses all maps, even malformed
-inherited values, without new request attributes or attribute permissions.
+to clear an inherited map, including malformed inherited input, without new
+request attributes or attribute permissions. An explicit empty string, `true`
+or `false` is invalid; use a JSON object, including `{}` for no attributes.
 Agent defaults are overridable, not an enforcement policy or trusted provenance.
 Protected-environment settings still apply to job-supplied variables.
 
-Only the selected provider's map is validated. Defaults for other providers can
-coexist on a mixed-storage agent. With attributes enabled, passing an explicit
-flag for a different provider is an error, even if its value is `{}`. Hosted
-storage and Artifactory allow enable-only/all-empty maps as a no-op, but reject
-nonempty/invalid maps and explicit provider flags. No matching files still
-succeeds, without parsing attributes; otherwise local errors fail before cloud
-client construction and Buildkite artifact registration.
+The shared map is validated against only the selected provider's rules. Hosted
+storage and Artifactory accept the default or an explicit `{}` as a no-op, but
+reject nonempty or invalid maps. No matching files still succeeds, without
+parsing attributes; otherwise local errors fail before cloud-client construction
+and Buildkite artifact registration.
 
 ## Agent defaults
 
@@ -55,13 +55,10 @@ Agent config values are literal JSON: no shell execution, variable expansion or
 automatically inserted pipeline/build/job fields.
 
 ```ini
-object-attributes=true
-s3-object-tags='{"team":"payments","cost_centre":"platform"}'
-gcs-object-contexts='{"team":"payments","cost_centre":"platform"}'
-azure-blob-tags='{"team":"payments","cost_centre":"platform"}'
+object-attributes='{"team":"payments","cost_centre":"platform"}'
 ```
 
-Single-quoted, double-quoted or unquoted JSON is supported for these settings.
+Single-quoted, double-quoted or unquoted JSON is supported for this setting.
 JSON escapes and `#` inside strings are preserved. Quote wrappers are config-file
 syntax, not part of the JSON. Do not double-escape JSON for the config reader.
 
@@ -81,15 +78,14 @@ steps:
     command: ./build.sh
     artifact_paths: "dist/**/*"
     env:
-      BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES: "true"
-      BUILDKITE_S3_OBJECT_TAGS: '{"team":"payments","component":"api"}'
+      BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES: '{"team":"payments","component":"api"}'
 ```
 
-For GCS or Azure, use the corresponding provider variable. Container plugins
-must forward these variables into the upload process. The existing agent-variable
-forwarding list includes them, but plugins with explicit environment allowlists
-must be configured accordingly. The job JSON environment file still contains
-only upstream job settings, not agent defaults.
+The same variable works for S3, GCS and Azure. Container plugins must forward it
+into the upload process. The existing agent-variable forwarding list includes
+it, but plugins with explicit environment allowlists must be configured
+accordingly. The job JSON environment file still contains only upstream job
+settings, not agent defaults.
 
 ## Runtime IDs and direct commands
 
@@ -103,22 +99,21 @@ attributes=$(jq -cn \
   --arg job "$BUILDKITE_JOB_ID" \
   '{pipeline:$pipeline,build:$build,job:$job}')
 
-buildkite-agent artifact upload --object-attributes \
-  --s3-object-tags "$attributes" "dist/**/*" \
+buildkite-agent artifact upload --object-attributes "$attributes" "dist/**/*" \
   "s3://my-artifacts/$BUILDKITE_JOB_ID"
 ```
 
-`jq` is an example encoder, not an agent dependency. Use `--gcs-object-contexts`
-with a `gs://` destination, or `--azure-blob-tags` with an existing supported
+`jq` is an example encoder, not an agent dependency. Use the same flag with a
+`gs://` destination, or an existing supported
 `https://<account>.blob.core.windows.net/<container>/` destination.
 
-For automatic uploads, export the provider variable from an environment or
-pre-artifact hook. An export inside the command subprocess does not change the
-later automatic artifact phase's environment. In pipeline YAML uploaded with
-interpolation enabled, escape `$` as `$$` where expansion must happen at job
-runtime rather than during pipeline upload. Values must meet the destination's
-rules; for example, GCS contexts cannot contain slashes, so choose IDs/slugs
-rather than URLs or branch names containing `/`.
+For automatic uploads, export `BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES` from
+an environment or pre-artifact hook. An export inside the command subprocess
+does not change the later automatic artifact phase's environment. In pipeline
+YAML uploaded with interpolation enabled, escape `$` as `$$` where expansion must
+happen at job runtime rather than during pipeline upload. Values must meet the
+destination's rules; for example, GCS contexts cannot contain slashes, so choose
+IDs/slugs rather than URLs or branch names containing `/`.
 
 ## Provider constraints and permissions
 

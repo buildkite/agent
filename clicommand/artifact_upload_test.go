@@ -25,7 +25,7 @@ func TestArtifactUploadObjectAttributes(t *testing.T) {
 		}
 	}
 	config := filepath.Join(t.TempDir(), "agent.cfg")
-	if err := os.WriteFile(config, []byte("object-attributes=true\ns3-object-tags='{\"team\":\"agent\",\"scope\":\"infra\"}'\n"), 0o600); err != nil {
+	if err := os.WriteFile(config, []byte("object-attributes='{\"team\":\"agent\",\"scope\":\"infra\"}'\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	for _, test := range []struct {
@@ -37,21 +37,18 @@ func TestArtifactUploadObjectAttributes(t *testing.T) {
 	}{
 		{name: "agent defaults", want: "scope=infra&team=agent"},
 		{name: "step replaces map", env: `{"team":"step"}`, want: "team=step"},
-		{name: "CLI replaces step", env: `{"team":"step"}`, args: []string{`--s3-object-tags={"owner":"cli"}`}, want: "owner=cli"},
-		{name: "clear inherited map", args: []string{"--s3-object-tags={}"}},
-		{name: "disable malformed defaults", env: "not-json", args: []string{"--object-attributes=false", "--gcs-object-contexts=also-not-json"}},
-		{name: "empty is invalid", args: []string{"--s3-object-tags="}, wantError: true},
-		{name: "wrong-provider CLI", args: []string{"--gcs-object-contexts={}"}, wantError: true},
-		{name: "no matches bypass validation", env: "not-json", args: []string{"--gcs-object-contexts={}"}, noMatches: true},
+		{name: "CLI replaces step", env: `{"team":"step"}`, args: []string{`--object-attributes={"owner":"cli"}`}, want: "owner=cli"},
+		{name: "environment clears inherited map", env: "{}"},
+		{name: "CLI clears malformed defaults", env: "not-json", args: []string{"--object-attributes={}"}},
+		{name: "empty is invalid", args: []string{"--object-attributes="}, wantError: true},
+		{name: "boolean is invalid", args: []string{"--object-attributes=false"}, wantError: true},
+		{name: "invalid JSON", env: "not-json", wantError: true},
+		{name: "no matches bypass validation", env: "not-json", noMatches: true},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			// Inactive environment defaults are allowed, unlike explicit CLI flags.
-			t.Setenv("BUILDKITE_GCS_OBJECT_CONTEXTS", "not-json")
-			t.Setenv("BUILDKITE_AZURE_BLOB_TAGS", "not-json")
-			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "true")
-			t.Setenv("BUILDKITE_S3_OBJECT_TAGS", test.env)
+			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", test.env)
 			if test.env == "" {
-				if err := os.Unsetenv("BUILDKITE_S3_OBJECT_TAGS"); err != nil {
+				if err := os.Unsetenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"); err != nil {
 					t.Fatal(err)
 				}
 			}

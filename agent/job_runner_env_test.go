@@ -19,22 +19,26 @@ import (
 
 func TestCreateEnvironmentArtifactAttributeDefaults(t *testing.T) {
 	t.Parallel()
-	for _, source := range []string{"agent", "step", "protected"} {
+	for _, source := range []string{"agent", "step", "clear", "empty", "protected"} {
 		t.Run(source, func(t *testing.T) {
 			upstream := map[string]string{}
-			conf := AgentConfiguration{ObjectAttributes: true, S3ObjectTags: `{"team":"agent"}`, GCSObjectContexts: `{"department":"platform"}`, AzureBlobTags: `{"cost_centre":"infra"}`}
+			conf := AgentConfiguration{ObjectAttributes: `{"team":"agent","scope":"infra"}`}
 			want := map[string]string{
-				"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": "true",
-				"BUILDKITE_S3_OBJECT_TAGS":                    `{"team":"agent"}`,
-				"BUILDKITE_GCS_OBJECT_CONTEXTS":               `{"department":"platform"}`,
-				"BUILDKITE_AZURE_BLOB_TAGS":                   `{"cost_centre":"infra"}`,
+				"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": `{"team":"agent","scope":"infra"}`,
 			}
 			if source != "agent" {
-				upstream = map[string]string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": "false", "BUILDKITE_S3_OBJECT_TAGS": "{}", "BUILDKITE_GCS_OBJECT_CONTEXTS": "", "BUILDKITE_AZURE_BLOB_TAGS": `{"team":"step"}`}
-				if source == "step" {
+				value := `{"team":"step"}`
+				switch source {
+				case "clear":
+					value = "{}"
+				case "empty":
+					value = ""
+				}
+				upstream = map[string]string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": value}
+				if source != "protected" {
 					want = upstream
 				} else {
-					conf.ProtectedEnvironmentVariables = []string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "BUILDKITE_S3_OBJECT_TAGS", "BUILDKITE_GCS_OBJECT_CONTEXTS", "BUILDKITE_AZURE_BLOB_TAGS"}
+					conf.ProtectedEnvironmentVariables = []string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"}
 				}
 			}
 			r := controlPlaneTestRunner(t, upstream, conf)
@@ -65,7 +69,7 @@ func TestCreateEnvironmentArtifactAttributeDefaults(t *testing.T) {
 					t.Errorf("container forwarding list missing %s", key)
 				}
 				value, exists := saved[key]
-				if source == "step" {
+				if source != "agent" && source != "protected" {
 					if !exists || value != upstream[key] {
 						t.Errorf("upstream JSON %s=%q, want %q", key, value, upstream[key])
 					}
