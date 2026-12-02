@@ -17,8 +17,7 @@ type checkoutDirectory struct {
 	root *os.Root
 }
 
-func (d *checkoutDirectory) create(sh *shell.Shell) error {
-	path, _ := sh.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+func (d *checkoutDirectory) create(sh *shell.Shell, path string) error {
 	if !osutil.FileExists(path) {
 		sh.Commentf("Creating %q", path)
 		// Actual permissions are reduced by the umask.
@@ -27,8 +26,8 @@ func (d *checkoutDirectory) create(sh *shell.Shell) error {
 		}
 	}
 
-	if err := d.refreshRoot(sh, path); err != nil {
-		return err
+	if err := d.replaceRoot(sh, path); err != nil {
+		return fmt.Errorf("opening checkout path as root: %w", err)
 	}
 	if sh.Getwd() != path {
 		return sh.Chdir(path)
@@ -36,19 +35,19 @@ func (d *checkoutDirectory) create(sh *shell.Shell) error {
 	return nil
 }
 
-func (d *checkoutDirectory) refreshRoot(sh *shell.Shell, path string) error {
-	if d.root != nil {
-		if err := d.root.Close(); err != nil {
-			sh.Warningf("unable to close existing checkoutRoot during refreshCheckoutRoot: %w", err)
-		}
+func (d *checkoutDirectory) closeRoot() error {
+	root := d.root
+	d.root = nil
+	if root == nil {
+		return nil
 	}
-	if err := d.openRoot(path); err != nil {
-		return fmt.Errorf("opening checkout path as root: %w", err)
-	}
-	return nil
+	return root.Close()
 }
 
-func (d *checkoutDirectory) openRoot(path string) error {
+func (d *checkoutDirectory) replaceRoot(sh *shell.Shell, path string) error {
+	if err := d.closeRoot(); err != nil {
+		sh.Warningf("unable to close existing checkout root: %v", err)
+	}
 	root, err := os.OpenRoot(path)
 	if err != nil {
 		return err
@@ -58,12 +57,8 @@ func (d *checkoutDirectory) openRoot(path string) error {
 	return nil
 }
 
-func (d *checkoutDirectory) remove(sh *shell.Shell) error {
-	path, _ := sh.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	if d.root != nil {
-		_ = d.root.Close()
-		d.root = nil
-	}
+func (d *checkoutDirectory) remove(sh *shell.Shell, path string) error {
+	_ = d.closeRoot()
 
 	// on windows, sometimes removing large dirs can fail for various reasons
 	// for instance having files open (see https://github.com/golang/go/issues/20841)

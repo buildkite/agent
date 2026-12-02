@@ -325,7 +325,7 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 		if exists {
 			_ = e.shell.Chdir(checkoutDir)
 		}
-		if err := e.checkoutDir.openRoot(e.shell.Getwd()); err != nil {
+		if err := e.checkoutDir.replaceRoot(e.shell, e.shell.Getwd()); err != nil {
 			phaseErr = cmp.Or(phaseErr, err)
 		}
 	}

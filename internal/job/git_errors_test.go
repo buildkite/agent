@@ -660,8 +660,9 @@ func TestCheckoutErrorCaptureGenuineTimeout(t *testing.T) {
 	t.Cleanup(remote.Close)
 	e.Repository = remote.URL
 	e.GitCheckoutTimeout = 1
-	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
-	if err := e.checkoutDir.create(e.shell); err != nil {
+	checkoutPath := filepath.Join(t.TempDir(), "checkout")
+	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutPath)
+	if err := e.checkoutDir.create(e.shell, checkoutPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

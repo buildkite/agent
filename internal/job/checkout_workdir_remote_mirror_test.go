@@ -548,7 +548,7 @@ func newFreshCloneRemoteMirrorExecutor(
 	})
 	e.shell = shell.NewTestShell(t, shell.WithSignalGracePeriod(10*time.Millisecond))
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
-	if err := e.checkoutDir.create(e.shell); err != nil {
+	if err := e.checkoutDir.create(e.shell, checkout); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {

@@ -888,7 +888,7 @@ func TestDefaultCheckoutPhase_CleansUpGitSSHKeyOnError(t *testing.T) {
 		}
 	})
 
-	if err := executor.checkoutDir.create(executor.shell); err != nil {
+	if err := executor.checkoutDir.create(sh, checkoutPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := executor.defaultCheckoutPhase(t.Context(), 1, ""); err == nil {
@@ -1022,7 +1022,8 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sh := shell.NewTestShell(t)
-		sh.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
+		checkoutPath := filepath.Join(t.TempDir(), "checkout")
+		sh.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutPath)
 		sh.Env.Set("BUILDKITE_CAPTURE_GIT_ERRORS", "true")
 		sh.Env.Set("BUILDKITE_AGENT_JOB_API_CAPTURE_ERROR", "true")
 		e := &Executor{
@@ -1043,12 +1044,12 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 		}()
 		var reports gitErrorReports
 		ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
-		partialCheckout := filepath.Join(sh.Env.GetString("BUILDKITE_BUILD_CHECKOUT_PATH", ""), "partial")
+		partialCheckout := filepath.Join(checkoutPath, "partial")
 		attempts := 0
 		err := e.checkout(ctx, func(ctx context.Context, previousAttempts int) error {
 			attempts++
 			if previousAttempts == 0 {
-				if err := e.checkoutDir.create(e.shell); err != nil {
+				if err := e.checkoutDir.create(sh, checkoutPath); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(partialCheckout, nil, 0o600); err != nil {
@@ -1079,6 +1080,28 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 			t.Fatalf("captured errors = %v, want one checkout timeout", reports)
 		}
 	})
+}
+
+func TestCheckoutDirectoryFailedReplacementClearsRoot(t *testing.T) {
+	t.Parallel()
+	sh := shell.NewTestShell(t)
+	dir := t.TempDir()
+	var checkout checkoutDirectory
+	if err := checkout.replaceRoot(sh, dir); err != nil {
+		t.Fatal(err)
+	}
+	previous := checkout.root
+	t.Cleanup(func() { _ = previous.Close() })
+
+	if err := checkout.replaceRoot(sh, filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaceRoot error = %v, want os.ErrNotExist", err)
+	}
+	if checkout.root != nil {
+		t.Error("failed replacement left a checkout root installed")
+	}
+	if _, err := previous.Stat("."); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("stat using previous root error = %v, want os.ErrClosed", err)
+	}
 }
 
 func TestSkipCheckout(t *testing.T) {

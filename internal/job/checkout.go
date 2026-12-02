@@ -65,7 +65,8 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	// Remove the checkout directory if BUILDKITE_CLEAN_CHECKOUT is present
 	if e.CleanCheckout {
 		e.shell.Headerf("Cleaning pipeline checkout")
-		if err := e.checkoutDir.remove(e.shell); err != nil {
+		checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+		if err := e.checkoutDir.remove(e.shell, checkoutPath); err != nil {
 			return err
 		}
 	}
@@ -85,7 +86,8 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	}
 
 	// Make sure the build directory exists
-	if err := e.checkoutDir.create(e.shell); err != nil {
+	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+	if err := e.checkoutDir.create(e.shell, checkoutPath); err != nil {
 		return err
 	}
 
@@ -241,12 +243,13 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 			}
 
 			if decision.cleanWorkdir {
-				if err := e.checkoutDir.remove(e.shell); err != nil {
+				checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+				if err := e.checkoutDir.remove(e.shell, checkoutPath); err != nil {
 					e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
 				}
 
 				// Both the next attempt and teardown hooks expect the directory to exist.
-				if err := e.checkoutDir.create(e.shell); err != nil {
+				if err := e.checkoutDir.create(e.shell, checkoutPath); err != nil {
 					return err
 				}
 			}
@@ -262,7 +265,10 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 
 	// A checkout hook can replace the directory entirely, invalidating the old root.
 	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	return e.checkoutDir.refreshRoot(e.shell, checkoutPath)
+	if err := e.checkoutDir.replaceRoot(e.shell, checkoutPath); err != nil {
+		return fmt.Errorf("opening checkout path as root: %w", err)
+	}
+	return nil
 }
 
 type checkoutRetryDecision struct {
