@@ -448,7 +448,18 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	// original user-supplied state, not on flags we auto-add here.
 	userSuppliedCloneFilter := hasPartialFilterFlags(gitCloneFlags)
 
-	if err := e.prepareCheckoutWorkdir(ctx, &attempt, sparse, mirrorDir, gitCloneFlags, userSuppliedCloneFilter); err != nil {
+	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+	workdir := checkoutWorkdir{
+		shell:          e.shell,
+		directory:      &e.checkoutDir,
+		checkoutPath:   checkoutPath,
+		repository:     e.Repository,
+		commit:         e.Commit,
+		mirrorsEnabled: e.GitMirrorsPath != "",
+		mirrorMode:     e.GitMirrorCheckoutMode,
+		tracingBackend: e.TracingBackend,
+	}
+	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, gitCloneFlags, userSuppliedCloneFilter); err != nil {
 		return err
 	}
 
@@ -482,7 +493,7 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 
 	addBloblessFilter := sparse.active() &&
 		e.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
-		!e.usesOnHostReferenceMirror(mirrorDir) &&
+		!usesOnHostReferenceMirror(mirrorDir, e.GitMirrorCheckoutMode) &&
 		!userSuppliedCloneFilter &&
 		!hasPartialFilterFlags(gitFetchFlags)
 	if err := e.fetchSource(ctx, addBloblessFilter, &attempt); err != nil {

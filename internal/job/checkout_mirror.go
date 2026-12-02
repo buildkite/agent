@@ -668,47 +668,6 @@ func updateRemoteURL(ctx context.Context, sh *shell.Shell, gitDir, repository st
 	return true, sh.Command("git", args...).Run(ctx)
 }
 
-// This is the same thing that git does at the end of clone when it is
-// passed --dissociate:
-// https://github.com/git/git/blob/6e8d538aab8fe4dd07ba9fb87b5c7edcfa5706ad/builtin/clone.c#L843-L859
-// This kind of git surgery is acceptable, because it's how one would dissociate
-// a reference clone prior to Git 2.3.
-func (e *Executor) dissociateIfNeeded(ctx context.Context, gitDir string) error {
-	alternates := filepath.Join(gitDir, "objects", "info", "alternates")
-	if !osutil.FileExists(alternates) {
-		return nil
-	}
-	e.shell.Commentf("Dissociating existing reference clone because git mirror checkout mode is %q", e.GitMirrorCheckoutMode)
-	if err := gitRepack(ctx, e.shell, "-a", "-d"); err != nil {
-		return fmt.Errorf("cleaning up reference clone: %w", err)
-	}
-	if err := os.Remove(alternates); err != nil {
-		return fmt.Errorf("removing alternates file: %w", err)
-	}
-	return nil
-}
-
-// reassociateIfNeeded writes a new alternates file into gitDir/objects/info,
-// referring to mirrorDir/objects. This allows the repo in gitDir to reuse
-// objects from mirrorDir, but at the risk of those objects becoming unavailable
-// later on.
-func (e *Executor) reassociateIfNeeded(ctx context.Context, gitDir, mirrorDir string) error {
-	alternates := filepath.Join(gitDir, "objects", "info", "alternates")
-	if osutil.FileExists(alternates) {
-		return nil
-	}
-	e.shell.Commentf("Re-associating existing clone because git mirror checkout mode is %q", e.GitMirrorCheckoutMode)
-	objects := filepath.Join(mirrorDir, "objects")
-	if !osutil.FileExists(objects) {
-		return fmt.Errorf("objects directory missing from mirror directory %s", mirrorDir)
-	}
-	objects += "\n"
-	if err := os.WriteFile(alternates, []byte(objects), 0o644); err != nil {
-		return fmt.Errorf("writing alternates file: %w", err)
-	}
-	return nil
-}
-
 type ErrTimedOutAcquiringLock struct {
 	Name string
 	Err  error
