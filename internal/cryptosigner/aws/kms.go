@@ -64,21 +64,25 @@ func NewKMS(client *kms.Client, kmsKeyID string) (*KMS, error) {
 	// | "alg" Param Value | Digital Signature Algorithm   | KMS KeySpec   |
 	// | ----------------- | ----------------------------- | ------------- |
 	// | ES256             | ECDSA using P-256 and SHA-256 | ECC_NIST_P256 |
+	// | ES384             | ECDSA using P-384 and SHA-384 | ECC_NIST_P384 |
+	// | ES512             | ECDSA using P-521 and SHA-512 | ECC_NIST_P521 |
 	//
-	// We only support ECC_NIST_P256 for now.
+	// RSA keys aren't supported, because an RSA key spec doesn't determine
+	// which of its several signing algorithms to use.
+	signer := &KMS{client: client, keyRef: kmsKeyID, keyARN: keyARN}
 	switch keyDesc.KeySpec {
 	case types.KeySpecEccNistP256:
-		return &KMS{
-			client: client,
-			keyRef: kmsKeyID,
-			keyARN: keyARN,
-			jwaAlg: jwa.ES256(),
-			alg:    types.SigningAlgorithmSpecEcdsaSha256,
-		}, nil
+		signer.jwaAlg, signer.alg = jwa.ES256(), types.SigningAlgorithmSpecEcdsaSha256
+	case types.KeySpecEccNistP384:
+		signer.jwaAlg, signer.alg = jwa.ES384(), types.SigningAlgorithmSpecEcdsaSha384
+	case types.KeySpecEccNistP521:
+		signer.jwaAlg, signer.alg = jwa.ES512(), types.SigningAlgorithmSpecEcdsaSha512
 	default:
 		return nil, fmt.Errorf("unsupported key spec: %q, supported key specs are %q", keyDesc.KeySpec,
-			[]types.KeySpec{types.KeySpecEccNistP256})
+			[]types.KeySpec{types.KeySpecEccNistP256, types.KeySpecEccNistP384, types.KeySpecEccNistP521})
 	}
+
+	return signer, nil
 }
 
 // Sign generates a signature from the given digest.
