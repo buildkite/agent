@@ -17,16 +17,23 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+func TestArtifactUploadIgnoresAgentConfig(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("BUILDKITE_AGENT_CONFIG", filepath.Join(t.TempDir(), "missing.cfg"))
+	t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "{}")
+	cmd := *ArtifactUploadCommand
+	app := &cli.Command{Name: "buildkite-agent", Commands: []*cli.Command{&cmd}, Writer: io.Discard, ErrWriter: io.Discard}
+	if err := app.Run(t.Context(), []string{"buildkite-agent", "upload", "--job", "job-id", "--agent-access-token", "test-token", "--endpoint", "http://127.0.0.1:1", "missing-*.txt"}); err != nil {
+		t.Fatalf("no-match upload with an unavailable agent config: %v", err)
+	}
+}
+
 func TestArtifactUploadObjectAttributes(t *testing.T) {
 	t.Chdir(t.TempDir())
 	for _, name := range []string{"first.txt", "second.txt"} {
 		if err := os.WriteFile(name, []byte(name), 0o600); err != nil {
 			t.Fatal(err)
 		}
-	}
-	config := filepath.Join(t.TempDir(), "agent.cfg")
-	if err := os.WriteFile(config, []byte("object-attributes='{\"team\":\"agent\",\"scope\":\"infra\"}'\n"), 0o600); err != nil {
-		t.Fatal(err)
 	}
 	for _, test := range []struct {
 		name, env string
@@ -35,10 +42,11 @@ func TestArtifactUploadObjectAttributes(t *testing.T) {
 		wantError bool
 		noMatches bool
 	}{
-		{name: "agent defaults", want: "scope=infra&team=agent"},
-		{name: "step replaces map", env: `{"team":"step"}`, want: "team=step"},
+		{name: "default off"},
+		{name: "agent defaults from environment", env: `{"team":"agent","scope":"infra"}`, want: "scope=infra&team=agent"},
+		{name: "step environment", env: `{"team":"step"}`, want: "team=step"},
 		{name: "CLI replaces step", env: `{"team":"step"}`, args: []string{`--object-attributes={"owner":"cli"}`}, want: "owner=cli"},
-		{name: "environment clears inherited map", env: "{}"},
+		{name: "empty environment map", env: "{}"},
 		{name: "CLI clears malformed defaults", env: "not-json", args: []string{"--object-attributes={}"}},
 		{name: "empty is invalid", args: []string{"--object-attributes="}, wantError: true},
 		{name: "boolean is invalid", args: []string{"--object-attributes=false"}, wantError: true},
@@ -130,9 +138,9 @@ func TestArtifactUploadObjectAttributes(t *testing.T) {
 			// Fresh flags avoid cli's retained parse state while running the real action.
 			cmd := &cli.Command{
 				Name: "upload", Action: ArtifactUploadCommand.Action, Writer: io.Discard, ErrWriter: io.Discard,
-				Flags: append(artifactObjectAttributeFlags(), &cli.StringFlag{Name: "config"}, &cli.StringFlag{Name: "job", Value: "job-id"}, &cli.StringFlag{Name: "endpoint", Value: agentAPI.URL}, &cli.StringFlag{Name: "agent-access-token", Value: "test-token"}, &cli.StringFlag{Name: "delimiter", Value: ";"}),
+				Flags: append(artifactObjectAttributeFlags(), &cli.StringFlag{Name: "job", Value: "job-id"}, &cli.StringFlag{Name: "endpoint", Value: agentAPI.URL}, &cli.StringFlag{Name: "agent-access-token", Value: "test-token"}, &cli.StringFlag{Name: "delimiter", Value: ";"}),
 			}
-			args := append([]string{"upload", "--config", config}, test.args...)
+			args := append([]string{"upload"}, test.args...)
 			pattern := "*.txt"
 			if test.noMatches {
 				pattern = "missing-*.log"

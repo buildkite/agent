@@ -63,10 +63,11 @@ JSON escapes and `#` inside strings are preserved. Quote wrappers are config-fil
 syntax, not part of the JSON. Do not double-escape JSON for the config reader.
 
 Automatic `artifact_paths` uploads and upload commands run within jobs receive
-these defaults. A standalone upload does not ask a running agent for its config
-or automatically discover its config file. Select one using `artifact upload
---config /path/to/buildkite-agent.cfg` (or `BUILDKITE_AGENT_CONFIG`); normal upload
-authentication/job settings are still required.
+these defaults through the job environment. `artifact upload` does not load agent
+config files or read `BUILDKITE_AGENT_CONFIG`. For standalone uploads, supply
+attributes with `--object-attributes` or
+`BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES`; normal upload authentication/job
+settings are still required.
 
 ## Step settings
 

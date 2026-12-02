@@ -77,7 +77,7 @@ func TestProtectedEnvConfigurationSources(t *testing.T) {
 	}
 }
 
-func TestArtifactAttributeConfigurationSources(t *testing.T) {
+func TestAgentStartArtifactAttributeConfigurationSources(t *testing.T) {
 	for _, source := range []string{"default", "config", "environment", "CLI"} {
 		t.Run(source, func(t *testing.T) {
 			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "")
@@ -104,36 +104,21 @@ func TestArtifactAttributeConfigurationSources(t *testing.T) {
 				args = append(args, "--object-attributes={}")
 				want = "{}"
 			}
-			for _, command := range []string{"start", "upload"} {
-				t.Run(command, func(t *testing.T) {
-					cmd := &cli.Command{Name: "test", Flags: append(artifactObjectAttributeFlags(),
-						&cli.StringFlag{Name: "config"}, &cli.StringFlag{Name: "token", Value: "token"},
-						&cli.StringFlag{Name: "build-path", Value: t.TempDir()}, &cli.StringFlag{Name: "endpoint", Value: "https://agent.invalid"},
-						&cli.StringFlag{Name: "job", Value: "job"}, &cli.StringFlag{Name: "agent-access-token", Value: "token"})}
-					cmd.Action = func(_ context.Context, c *cli.Command) error {
-						var got string
-						if command == "start" {
-							var cfg AgentStartConfig
-							if _, err := (&cliconfig.Loader{CLI: c, Config: &cfg}).Load(); err != nil {
-								return err
-							}
-							got = cfg.ObjectAttributes
-						} else {
-							var cfg ArtifactUploadConfig
-							if _, err := (&cliconfig.Loader{CLI: c, Config: &cfg}).Load(); err != nil {
-								return err
-							}
-							got = cfg.ObjectAttributes
-						}
-						if got != want {
-							t.Errorf("object attributes = %q, want %q", got, want)
-						}
-						return nil
-					}
-					if err := cmd.Run(t.Context(), append(append([]string{}, args...), "missing.txt")); err != nil {
-						t.Fatal(err)
-					}
-				})
+			cmd := &cli.Command{Name: "test", Flags: append(artifactObjectAttributeFlags(),
+				&cli.StringFlag{Name: "config"}, &cli.StringFlag{Name: "token", Value: "token"},
+				&cli.StringFlag{Name: "build-path", Value: t.TempDir()}, &cli.StringFlag{Name: "endpoint", Value: "https://agent.invalid"})}
+			cmd.Action = func(_ context.Context, c *cli.Command) error {
+				var cfg AgentStartConfig
+				if _, err := (&cliconfig.Loader{CLI: c, Config: &cfg}).Load(); err != nil {
+					return err
+				}
+				if got := cfg.ObjectAttributes; got != want {
+					t.Errorf("object attributes = %q, want %q", got, want)
+				}
+				return nil
+			}
+			if err := cmd.Run(t.Context(), args); err != nil {
+				t.Fatal(err)
 			}
 		})
 	}

@@ -76,8 +76,8 @@ tags. The JSON string-to-string map is also available on agent start, in the
 agent config file, or through BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES.
 An upload CLI flag overrides job environment, which overrides agent defaults.
 Maps replace rather than merge; use {} to clear inherited attributes.
-Standalone uploads can select an agent config file
-with --config; they do not query a running agent or discover its config file.
+Agent config defaults reach uploads through the job environment. Standalone
+uploads use the flag or environment variable and do not load agent config files.
 
 Attributes require additional provider permissions and may incur charges,
 including recurring GCS context charges. They are not cloud billing dimensions.
@@ -98,7 +98,6 @@ type ArtifactUploadConfig struct {
 	GlobalConfig
 	APIConfig
 
-	ConfigFile  string `cli:"config"`
 	UploadPaths string `cli:"arg:0" label:"upload paths" validate:"required"`
 	Destination string `cli:"arg:1" label:"destination" env:"BUILDKITE_ARTIFACT_UPLOAD_DESTINATION"`
 	Job         string `cli:"job" validate:"required"`
@@ -111,7 +110,7 @@ type ArtifactUploadConfig struct {
 	UploadSkipSymlinks        bool   `cli:"upload-skip-symlinks"`
 	NoMultipartUpload         bool   `cli:"no-multipart-artifact-upload"`
 	UploadConcurrency         int    `cli:"concurrency"`
-	ObjectAttributes          string `cli:"object-attributes" config:"literal"`
+	ObjectAttributes          string `cli:"object-attributes"`
 }
 
 var ArtifactUploadCommand = &cli.Command{
@@ -119,11 +118,6 @@ var ArtifactUploadCommand = &cli.Command{
 	Usage:       "Uploads files to a job as artifacts",
 	Description: uploadHelpDescription,
 	Flags: slices.Concat(globalFlags(), apiFlags(), []cli.Flag{
-		&cli.StringFlag{
-			Name:    "config",
-			Usage:   "Path to an agent configuration file for upload defaults (not loaded automatically)",
-			Sources: cli.EnvVars("BUILDKITE_AGENT_CONFIG"),
-		},
 		&cli.StringFlag{
 			Name:    "job",
 			Value:   "",
