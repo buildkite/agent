@@ -84,10 +84,10 @@ func parseGitFetchBaseBranchMode(s string) (string, error) {
 // The precedence is the one `pipeline upload` already uses for --git-diff-base,
 // minus its final literal "main": guessing a name would mean a failed fetch on
 // every repository whose default branch is called something else.
-func (e *Executor) baseBranchToFetch() (base string, buildingBase bool) {
-	built := strings.TrimPrefix(e.Branch, "refs/heads/")
+func (a *gitCheckoutAttempt) baseBranchToFetch() (base string, buildingBase bool) {
+	built := strings.TrimPrefix(a.Branch, "refs/heads/")
 	for _, name := range []string{"BUILDKITE_PULL_REQUEST_BASE_BRANCH", "BUILDKITE_PIPELINE_DEFAULT_BRANCH"} {
-		branch, _ := e.shell.Env.Get(name)
+		branch, _ := a.shell.Env.Get(name)
 		branch = strings.TrimPrefix(branch, "refs/heads/")
 		if branch == "" {
 			continue
@@ -119,16 +119,16 @@ func (e *Executor) baseBranchToFetch() (base string, buildingBase bool) {
 // Under strict the exhausted error is returned and the checkout's own retrier gets
 // a further go at it, classifying it exactly as it does a failure to fetch the
 // job's own source.
-func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags string) error {
+func (a *gitCheckoutAttempt) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags string) error {
 	if mode == GitFetchBaseBranchOff {
 		return nil
 	}
 	strict := mode == GitFetchBaseBranchStrict
 
-	base, buildingBase := e.baseBranchToFetch()
+	base, buildingBase := a.baseBranchToFetch()
 	switch {
 	case buildingBase:
-		e.shell.Commentf("Skipping base branch fetch: the branch being built is the base branch")
+		a.shell.Commentf("Skipping base branch fetch: the branch being built is the base branch")
 		return nil
 
 	case base == "":
@@ -138,7 +138,7 @@ func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags stri
 				errNoBaseBranchToFetch, GitFetchBaseBranchStrict,
 			)
 		}
-		e.shell.Commentf("Skipping base branch fetch: no base branch is known")
+		a.shell.Commentf("Skipping base branch fetch: no base branch is known")
 		return nil
 	}
 
@@ -160,7 +160,7 @@ func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags stri
 		}
 	}
 
-	e.shell.Commentf("Fetch base branch %q", base)
+	a.shell.Commentf("Fetch base branch %q", base)
 
 	attempts := baseBranchFetchAttemptsOptimistic
 	if strict {
@@ -170,7 +170,7 @@ func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags stri
 	refspec := fmt.Sprintf("+refs/heads/%s:refs/remotes/origin/%s", base, base)
 	err := newGitOperationRetrier(attempts).DoWithContext(ctx, func(r *roko.Retrier) error {
 		err := gitFetch(ctx, gitFetchArgs{
-			Shell:         e.shell,
+			Shell:         a.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
 			// LiteralRefSpecs, not RefSpecs: a quote is legal in a git ref name, and
@@ -186,12 +186,12 @@ func (e *Executor) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags stri
 			r.Break()
 			return err
 		}
-		e.shell.Commentf("Couldn't fetch base branch %q (%s)", base, r)
+		a.shell.Commentf("Couldn't fetch base branch %q (%s)", base, r)
 		return err
 	})
 	if err != nil {
 		if !strict {
-			e.shell.Warningf("Couldn't fetch base branch %q, continuing: %v", base, err)
+			a.shell.Warningf("Couldn't fetch base branch %q, continuing: %v", base, err)
 			return nil
 		}
 		return fmt.Errorf("fetching base branch %q: %w", base, err)

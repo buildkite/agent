@@ -5,8 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/buildkite/agent/v4/internal/experiments"
@@ -14,8 +12,6 @@ import (
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/roko"
-	"github.com/buildkite/shellwords"
-	"go.opentelemetry.io/otel/attribute"
 )
 
 var errAppendFetchHead = errors.New("cannot use --append (-a) with BUILDKITE_COMMIT=HEAD: checkout uses FETCH_HEAD, which may resolve to a stale commit; remove append from BUILDKITE_GIT_FETCH_FLAGS or specify a commit SHA")
@@ -144,7 +140,7 @@ func (e *Executor) validateRepositoryAllowedForCheckout(repository string) error
 // checkout runs checkout hook or default checkout logic
 func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Context, int) error) error {
 	if e.GitCommitVerification == GitCommitVerificationFailClosed {
-		reason := e.commitVerificationSkipReason()
+		reason := commitVerificationSkipReason(e.Commit, e.Branch, e.Tag, e.PullRequest, e.RefSpec)
 		switch {
 		case e.SkipCheckout:
 			reason = "checkout is skipped"
@@ -366,434 +362,54 @@ func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(contex
 	}
 }
 
-// defaultCheckoutPhase runs one attempt for the configured repository when
-// there is no checkout hook. It runs in the directory prepared by CheckoutPhase
-// (or recreated by the retry loop). previousAttempts counts prior attempts.
-func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
-	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", e.TracingBackend)
-	span.SetAttributes(
-		attribute.String("checkout.repo_name", redact.URLCredentials(e.Repository)),
-		attribute.String("checkout.refspec", e.RefSpec),
-		attribute.String("checkout.commit", e.Commit),
-		attribute.Int("checkout.attempt", previousAttempts+1),
-	)
-	defer func() { tracetools.FinishWithError(span, retErr) }()
-
-	attempt := e.resolveRemoteMirrorAttempt(previousAttempts, remoteMirrorURL)
-	attempt.cloneKit = e.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL)
-	defer func() { e.emitRemoteMirrorTelemetry(span, attempt) }()
-
-	// Adopt the repo-checkout child ctx so git.* spans nest under it.
-	ctx = spanCtx
-
-	// Reject append before any fetch (including the base branch or mirror) can
-	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	gitFetchFlags, err := shellwords.Split(e.GitFetchFlags)
-	if err != nil {
-		return fmt.Errorf("splitting --git-fetch-flags %q: %w", e.GitFetchFlags, err)
+func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) error {
+	result, err := e.newGitCheckoutAttempt().run(ctx, previousAttempts, remoteMirrorURL)
+	// Apply partial results even on failure: retries must use the same pin,
+	// and job teardown owns snapshots from every attempt.
+	if result.pinnedCommit != "" {
+		e.Commit = result.pinnedCommit
 	}
-	if e.Commit == "HEAD" && hasAppendFetchFlags(gitFetchFlags) {
-		return errAppendFetchHead
-	}
-
-	sshKeyPath, cleanupSSHKey, err := e.prepareGitSSHKey()
-	if err != nil {
-		return fmt.Errorf("preparing git ssh key: %w", err)
-	}
-	if cleanupSSHKey != nil {
-		defer func() {
-			if cleanupErr := cleanupSSHKey(); cleanupErr != nil {
-				cleanupErr = fmt.Errorf("cleaning up git ssh key %q: %w", sshKeyPath, cleanupErr)
-				retErr = errors.Join(retErr, cleanupErr)
-			}
-		}()
-	}
-
-	var mirrorDir string
-
-	// If we can, get a mirror of the git repository to use for reference later
-	if e.GitMirrorsPath != "" && e.Repository != "" {
-		span.SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
-
-		var err error
-
-		mirrorSpan, mirrorCtx := e.traceOpSpan(ctx, "git.mirror.update")
-		mirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(e.Repository)))
-
-		mirrorDir, err = e.getOrUpdateMirrorDir(mirrorCtx, e.Repository, &attempt)
-
-		tracetools.FinishWithError(mirrorSpan, err)
-
-		if err != nil {
-			return fmt.Errorf("getting/updating git mirror: %w", err)
-		}
-		e.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
-	}
-
-	// Resolve the sparse checkout for this build (inactive means a full checkout).
-	sparse, err := resolveSparseCheckout(ctx, e.shell, e.GitSparseCheckoutPaths, e.GitSparseCheckoutMode)
-	if err != nil {
-		return err
-	}
-
-	// Split the git clone flags into an array of strings, so we can append
-	// additional flags if needed (e.g., --reference, --dissociate, --sparse, --filter=blob:none).
-	gitCloneFlags, err := shellwords.Split(e.GitCloneFlags)
-	if err != nil {
-		return fmt.Errorf("splitting --git-clone-flags %q: %w", e.GitCloneFlags, err)
-	}
-
-	// Snapshot whether the user supplied their own --filter before we
-	// potentially append one — the fetch-side decision depends on the
-	// original user-supplied state, not on flags we auto-add here.
-	userSuppliedCloneFilter := hasPartialFilterFlags(gitCloneFlags)
-
-	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	workdir := checkoutWorkdir{
-		shell:          e.shell,
-		directory:      &e.checkoutDir,
-		checkoutPath:   checkoutPath,
-		repository:     e.Repository,
-		commit:         e.Commit,
-		mirrorsEnabled: e.GitMirrorsPath != "",
-		mirrorMode:     e.GitMirrorCheckoutMode,
-		tracingBackend: e.TracingBackend,
-	}
-	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, gitCloneFlags, userSuppliedCloneFilter); err != nil {
-		return err
-	}
-
-	// Git clean prior to checkout, we do this even if submodules have been
-	// disabled to ensure previous submodules are cleaned up
-	if err := e.traceOp(ctx, "git.clean.pre", func(ctx context.Context) error {
-		if hasGitSubmodules(e.shell) {
-			if err := gitCleanSubmodules(ctx, e.shell, e.GitCleanFlags); err != nil {
-				return fmt.Errorf("cleaning git submodules: %w", err)
-			}
-		}
-
-		if err := gitClean(ctx, e.shell, e.GitCleanFlags); err != nil {
-			return fmt.Errorf("cleaning git repository: %w", err)
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	// Install LFS filter before fetch so the filter is registered before any
-	// network operation, following the conventional git-lfs setup order.
-	if e.GitLFSEnabled {
-		e.shell.Commentf("Installing Git LFS filter")
-		if err := e.traceOp(ctx, "git.lfs.install", func(ctx context.Context) error {
-			return e.shell.Command("git", "lfs", "install", "--local").Run(ctx)
-		}); err != nil {
-			return fmt.Errorf("installing git lfs filter: %w", err)
-		}
-	}
-
-	addBloblessFilter := sparse.active() &&
-		e.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
-		!usesOnHostReferenceMirror(mirrorDir, e.GitMirrorCheckoutMode) &&
-		!userSuppliedCloneFilter &&
-		!hasPartialFilterFlags(gitFetchFlags)
-	if err := e.fetchSource(ctx, addBloblessFilter, &attempt); err != nil {
-		return err
-	}
-
-	verifySpan, verifyCtx := e.traceOpSpan(ctx, "git.verify_commit")
-	pinnedCommit, verified, err := e.verifyCommit(verifyCtx)
-	tracetools.FinishWithError(verifySpan, err)
-	if pinnedCommit != "" {
-		e.Commit = pinnedCommit
-	}
-	if err != nil {
-		return err
-	}
-	e.commitVerified = e.commitVerified || verified
-
-	sparseSpan, sparseCtx := e.traceOpSpan(ctx, "git.sparse_checkout")
-	sparseMode := "none"
-	if sparse.active() {
-		sparseMode = sparse.mode.String()
-	}
-	sparseSpan.SetAttributes(
-		attribute.Int("git.path_count", len(sparse.paths)),
-		attribute.String("git.sparse_mode", sparseMode),
-	)
-
-	sparseCheckoutActive, err := e.setupSparseCheckout(sparseCtx, sparse)
-
-	tracetools.FinishWithError(sparseSpan, err)
-
-	if err != nil {
-		return err
-	}
-
-	gitCheckoutFlags := e.GitCheckoutFlags
-
-	if err := e.traceOp(ctx, "git.checkout", func(ctx context.Context) error {
-		if e.Commit == "HEAD" {
-			if err := gitCheckout(ctx, e.shell, gitCheckoutFlags, "FETCH_HEAD"); err != nil {
-				return fmt.Errorf("checking out FETCH_HEAD: %w", err)
-			}
-		} else {
-			if err := gitCheckout(ctx, e.shell, gitCheckoutFlags, e.Commit); err != nil {
-				return fmt.Errorf("checking out commit %q: %w", e.Commit, err)
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	gitSubmodules := false
-	if hasGitSubmodules(e.shell) {
-		switch {
-		case sparseCheckoutActive:
-			e.shell.OptionalWarningf("submodules-init-skipped", "Submodule initialization skipped during sparse checkout")
-		case e.GitSubmodules:
-			e.shell.Commentf("Git submodules detected")
-			gitSubmodules = true
-		default:
-			e.shell.OptionalWarningf("submodules-disabled", "This repository has submodules, but submodules are disabled")
-		}
-	}
-
-	if gitSubmodules {
-		if err := e.updateGitSubmodules(ctx); err != nil {
-			return err
-		}
-	}
-
-	// Git LFS vs sparse-checkout (SUP-6529). How far we can reuse the sparse
-	// paths depends on the mode:
-	//
-	//	mode     | git lfs fetch                 | git lfs checkout
-	//	---------|-------------------------------|----------------------------------
-	//	(none)   | all objects                   | all objects
-	//	cone     | --include=<sparse dirs>       | pathspecs = same dirs
-	//	no-cone  | all objects                   | only non-skip-worktree LFS paths
-	//
-	// Cone paths are plain directories, so they work as both --include filters and
-	// checkout pathspecs. Non-cone paths are gitignore-style patterns (globs,
-	// "!/docs/"); --include has no negation, and pathspecs don't understand
-	// those patterns, so lfsInclude returns nil and fetch stays unscoped.
-	// Fetching everything is fine (objects just sit in .git/lfs), but an
-	// unscoped `lfs checkout` walks every pointer in HEAD and recreates
-	// sparse-excluded files that only have skip-worktree set — they then
-	// survive the later git clean. In that case we call materializedLFSPaths
-	// and pass the result as CheckoutPaths so checkout stays inside the sparse
-	// working tree.
-	if e.GitLFSEnabled {
-		lfsArgs := gitLFSFetchCheckoutArgs{
-			Shell:        e.shell,
-			Retry:        true,
-			FetchInclude: sparse.lfsInclude(), // cone dirs; nil when inactive or no-cone
-		}
-		if mirrorDir != "" && e.mirrorLFSCacheEnabled() {
-			// Reuse LFS objects prefetched into the persistent mirror (see
-			// checkout_mirror_lfs.go). Point at the mirror itself rather than
-			// mirrorDir: snapshots and dissociated clones contain Git objects
-			// only, while the LFS objects live in the persistent mirror.
-			lfsArgs.ReferenceDir = filepath.Join(e.GitMirrorsPath, dirForRepository(e.Repository))
-		}
-		if sparse.noCone() {
-			// FetchInclude is empty on purpose (see table above). Scope checkout
-			// to LFS paths that are still in the sparse working tree.
-			paths, err := e.materializedLFSPaths(ctx)
-			if err != nil {
-				return err
-			}
-			lfsArgs.CheckoutPaths = &paths
-			e.shell.Commentf("Fetching all Git LFS objects; checking out %d path(s) present in the sparse working tree (%s mode)", len(paths), sparse.mode)
-		}
-		if err := e.traceOp(ctx, "git.lfs.fetch", func(ctx context.Context) error {
-			return gitLFSFetchCheckout(ctx, lfsArgs)
-		}); err != nil {
-			return err
-		}
-	}
-
-	// Git clean after checkout. We need to do this because submodules could have
-	// changed in between the last checkout and this one. A double clean is the only
-	// good solution to this problem that we've found
-	e.shell.Commentf("Cleaning again to catch any post-checkout changes")
-
-	if err := e.traceOp(ctx, "git.clean.post", func(ctx context.Context) error {
-		if err := gitClean(ctx, e.shell, e.GitCleanFlags); err != nil {
-			return fmt.Errorf("cleaning repository post-checkout: %w", err)
-		}
-
-		if gitSubmodules {
-			if err := gitCleanSubmodules(ctx, e.shell, e.GitCleanFlags); err != nil {
-				return fmt.Errorf("cleaning submodules post-checkout: %w", err)
-			}
-		}
-		return nil
-	}); err != nil {
-		return err
-	}
-
-	if _, hasToken := e.shell.Env.Get("BUILDKITE_AGENT_ACCESS_TOKEN"); !hasToken {
-		e.shell.Warningf("Skipping sending Git information to Buildkite as $BUILDKITE_AGENT_ACCESS_TOKEN is missing")
-		return nil
-	}
-
-	// resolve BUILDKITE_COMMIT based on the local git repo
-	e.resolveCommit(ctx)
-
-	return nil
+	e.commitVerified = e.commitVerified || result.verified
+	e.cleanupDirs = append(e.cleanupDirs, result.snapshotDirs...)
+	return err
 }
 
-func (e *Executor) getOrUpdateMirrorDir(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (string, error) {
-	store := mirrorStore{
-		shell:          e.shell,
-		path:           e.GitMirrorsPath,
-		cloneFlags:     e.GitCloneMirrorFlags,
-		lockTimeout:    time.Second * time.Duration(e.GitMirrorsLockTimeout),
-		tracingBackend: e.TracingBackend,
-		skipUpdate:     e.GitMirrorsSkipUpdate,
-		debug:          e.Debug,
+func (e *Executor) newGitCheckoutAttempt() *gitCheckoutAttempt {
+	return &gitCheckoutAttempt{
+		shell:                        e.shell,
+		checkoutDir:                  &e.checkoutDir,
+		canonicalRepository:          e.canonicalRepository,
+		snapshotMirrors:              e.CleanCheckout && e.includePhase("command"),
+		Debug:                        e.Debug,
+		Repository:                   e.Repository,
+		Commit:                       e.Commit,
+		Branch:                       e.Branch,
+		Tag:                          e.Tag,
+		RefSpec:                      e.RefSpec,
+		PullRequest:                  e.PullRequest,
+		PullRequestHeadCommit:        e.PullRequestHeadCommit,
+		PullRequestUsingMergeRefspec: e.PullRequestUsingMergeRefspec,
+		PipelineProvider:             e.PipelineProvider,
+		PipelineSlug:                 e.PipelineSlug,
+		GitCheckoutFlags:             e.GitCheckoutFlags,
+		GitCloneFlags:                e.GitCloneFlags,
+		GitFetchFlags:                e.GitFetchFlags,
+		GitCleanFlags:                e.GitCleanFlags,
+		GitSSHKey:                    e.GitSSHKey,
+		GitCommitVerification:        e.GitCommitVerification,
+		GitSkipFetchExistingCommits:  e.GitSkipFetchExistingCommits,
+		GitFetchBaseBranch:           e.GitFetchBaseBranch,
+		GitSparseCheckoutPaths:       e.GitSparseCheckoutPaths,
+		GitSparseCheckoutMode:        e.GitSparseCheckoutMode,
+		GitSubmodules:                e.GitSubmodules,
+		GitSubmoduleCloneConfig:      e.GitSubmoduleCloneConfig,
+		GitLFSEnabled:                e.GitLFSEnabled,
+		GitMirrorsPath:               e.GitMirrorsPath,
+		GitMirrorsLockTimeout:        e.GitMirrorsLockTimeout,
+		GitMirrorsSkipUpdate:         e.GitMirrorsSkipUpdate,
+		GitMirrorsLFSCache:           e.GitMirrorsLFSCache,
+		GitCloneMirrorFlags:          e.GitCloneMirrorFlags,
+		GitMirrorCheckoutMode:        e.GitMirrorCheckoutMode,
+		TracingBackend:               e.TracingBackend,
 	}
-	req := mirrorRequest{
-		repository:  repository,
-		mainRepo:    repository == e.Repository,
-		commit:      e.Commit,
-		accelerator: attempt,
-		snapshot:    e.CleanCheckout && e.includePhase("command"),
-	}
-	if req.mainRepo {
-		req.branch = e.Branch
-		req.refKind = e.refspecKind()
-		switch req.refKind {
-		case refspecCustom:
-			req.refspec = e.RefSpec
-		case refspecGithubPRHead, refspecGithubPRMerge:
-			req.refspec = e.githubPRRefspec()
-		default:
-			req.headRefs = e.headBuildRefs()
-		}
-		req.cacheLFS = e.mirrorLFSCacheEnabled()
-		req.sparsePaths = e.GitSparseCheckoutPaths
-		req.sparseMode = e.GitSparseCheckoutMode
-	}
-	ref, err := store.getOrUpdate(ctx, req)
-	if ref.snapshotDir != "" {
-		e.cleanupDirs = append(e.cleanupDirs, ref.snapshotDir)
-	}
-	return ref.dir, err
-}
-
-// updateGitSubmodules syncs, updates, and resets the repository's git
-// submodules. When git mirrors are configured, each submodule is mirrored and
-// updated with a reference to its mirror; otherwise submodules are updated
-// with a plain clean update.
-func (e *Executor) updateGitSubmodules(ctx context.Context) (retErr error) {
-	submodulesSpan, ctx := e.traceOpSpan(ctx, "git.submodules")
-	submodulesSpan.SetAttributes(attribute.Bool("git.mirrored", e.GitMirrorsPath != ""))
-	defer func() { tracetools.FinishWithError(submodulesSpan, retErr) }()
-
-	// `submodule sync` will ensure the .git/config
-	// matches the .gitmodules file.  The command
-	// is only available in git version 1.8.1, so
-	// if the call fails, continue the job
-	// script, and show an informative error.
-	if err := e.shell.Command("git", "submodule", "sync", "--recursive").Run(ctx); err != nil {
-		gitVersionOutput, _ := e.shell.Command("git", "--version").RunAndCaptureStdout(ctx)
-		e.shell.Warningf("Failed to recursively sync git submodules. This is most likely because you have an older version of git installed (" + gitVersionOutput + ") and you need version 1.8.1 and above. If you're using submodules, it's highly recommended you upgrade if you can.")
-	}
-
-	args := []string{}
-	for _, config := range e.GitSubmoduleCloneConfig {
-		// -c foo=bar is valid, -c foo= is valid, -c foo is valid, but...
-		// -c (nothing) is invalid.
-		// This could happen because the env var was set to an empty value.
-		if config == "" {
-			continue
-		}
-		args = append(args, "-c", config)
-	}
-
-	// Checking for submodule repositories
-	submoduleRepos, err := gitEnumerateSubmoduleURLs(ctx, e.shell)
-	if err != nil {
-		e.shell.Warningf("Failed to enumerate git submodules: %v", err)
-		return nil
-	}
-
-	submodulesSpan.SetAttributes(attribute.Int("git.count", len(submoduleRepos)))
-
-	mirrorSubmodules := e.GitMirrorsPath != ""
-	if mirrorSubmodules {
-		for _, repository := range submoduleRepos {
-			isRelativeSubmodule := isRelativeSubmoduleURL(repository)
-			mirrorRepository := repository
-			if isRelativeSubmodule {
-				resolvedRepository, err := resolveGitSubmoduleURL(e.Repository, repository)
-				if err != nil {
-					e.shell.Warningf("Failed to resolve relative submodule URL %q against %q for git mirror: %v", repository, redact.URLCredentials(e.Repository), err)
-					mirrorRepository = ""
-				} else {
-					mirrorRepository = resolvedRepository
-				}
-			}
-
-			var mirrorDir string
-			if mirrorRepository != "" {
-				// getOrUpdateMirrorDir is shared with the main repo's mirror update, so
-				// this produces the same sub-tree of spans; git.repo distinguishes
-				// submodules since the span names repeat.
-				subMirrorSpan, subMirrorCtx := e.traceOpSpan(ctx, "git.mirror.update")
-				subMirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(mirrorRepository)))
-				if mirrorRepository != repository {
-					subMirrorSpan.SetAttributes(attribute.String("git.raw_repo", redact.URLCredentials(repository)))
-					e.shell.Commentf("Resolved relative submodule URL %q to %q for git mirror", repository, redact.URLCredentials(mirrorRepository))
-				}
-
-				var err error
-				mirrorDir, err = e.getOrUpdateMirrorDir(subMirrorCtx, mirrorRepository, nil)
-
-				tracetools.FinishWithError(subMirrorSpan, err)
-
-				if err != nil {
-					if !isRelativeSubmodule {
-						return fmt.Errorf("getting/updating mirror dir for submodules: %w", err)
-					}
-					e.shell.Warningf("Failed to update git mirror for resolved relative submodule URL %q (%q): %v", repository, redact.URLCredentials(mirrorRepository), err)
-					mirrorDir = ""
-				}
-			}
-
-			submoduleArgs := slices.Clone(args)
-			if mirrorDir != "" {
-				submoduleArgs = append(submoduleArgs, "submodule", "update", "--init", "--recursive", "--force", "--reference", mirrorDir)
-				if e.GitMirrorCheckoutMode == "dissociate" {
-					submoduleArgs = append(submoduleArgs, "--dissociate")
-				}
-			} else {
-				// Fall back to a clean update, rather than failing the checkout and therefore the build
-				submoduleArgs = append(submoduleArgs, "submodule", "update", "--init", "--recursive", "--force")
-			}
-
-			if err := e.traceOp(ctx, "git.submodule.update", func(ctx context.Context) error {
-				return e.shell.Command("git", submoduleArgs...).Run(ctx)
-			}); err != nil {
-				return fmt.Errorf("updating submodules: %w", err)
-			}
-		}
-	} else { // no submodule mirrors
-		args = append(args, "submodule", "update", "--init", "--recursive", "--force")
-		if err := e.traceOp(ctx, "git.submodule.update", func(ctx context.Context) error {
-			return e.shell.Command("git", args...).Run(ctx)
-		}); err != nil {
-			return fmt.Errorf("updating submodules: %w", err)
-		}
-	}
-
-	cmd := e.shell.Command("git", "submodule", "foreach", "--recursive", "git reset --hard")
-	if err := cmd.Run(ctx); err != nil {
-		return fmt.Errorf("resetting submodules: %w", err)
-	}
-
-	return nil
 }

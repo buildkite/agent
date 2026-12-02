@@ -42,8 +42,8 @@ import (
 // mirrorLFSCacheEnabled reports whether LFS objects should be cached in and
 // reused from the Git mirror. Both the LFS checkout and the mirror cache must
 // be enabled; the caller checks that a mirror is actually in use.
-func (e *Executor) mirrorLFSCacheEnabled() bool {
-	return e.GitLFSEnabled && e.GitMirrorsLFSCache
+func (a *gitCheckoutAttempt) mirrorLFSCacheEnabled() bool {
+	return a.GitLFSEnabled && a.GitMirrorsLFSCache
 }
 
 // lfsRefs selects the job revision in a freshly cloned mirror, which has

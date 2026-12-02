@@ -51,7 +51,7 @@ func TestUpdateGitMirrorCreatesFromRemoteMirrorAndKeepsCanonicalOrigin(t *testin
 	}
 	canonical.Close() // Creation must source all objects from the remote mirror.
 
-	mirrorDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	mirrorDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -111,7 +111,7 @@ func TestUpdateGitMirrorCreationHidesRemoteURLPromptInDebug(t *testing.T) {
 		url:  mirror.RepoURL("mirror"),
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if strings.Contains(logs.String(), attempt.url) {
@@ -133,7 +133,7 @@ func TestUpdateGitMirrorCreationFallsBackToCanonical(t *testing.T) {
 	}
 
 	wd := e.shell.Getwd()
-	mirrorDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	mirrorDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -190,7 +190,7 @@ func TestUpdateGitMirrorCreationClassifiesStalledMirrorAsTimeout(t *testing.T) {
 		url:  stalled.URL + "/mirror.git",
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeTimeout {
@@ -212,7 +212,7 @@ func TestUpdateGitMirrorKeepsUsefulLaggingCreationClone(t *testing.T) {
 		url:  remoteMirror.RepoURL("mirror"),
 	}
 
-	mirrorDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	mirrorDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -250,7 +250,7 @@ func TestUpdateGitMirrorUpdateHitUsesNamespacedRefWithoutMovingHeadsOrTags(t *te
 		site: remoteMirrorSiteOnHostMirror,
 		url:  remoteMirror.RepoURL("mirror"),
 	}
-	gotDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	gotDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -307,7 +307,7 @@ func TestUpdateGitMirrorUpdateHitRepairsCollidingCanonicalOrigin(t *testing.T) {
 		url:  remoteMirror.RepoURL("mirror"),
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -339,7 +339,7 @@ func TestUpdateGitMirrorWarmHitRepairsCollidingCanonicalOrigin(t *testing.T) {
 		url:  "https://mirror.example/repo.git",
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeNotReached {
@@ -358,7 +358,7 @@ func TestUpdateGitMirrorWarmHitUsesUnpinnedCommitWithoutScan(t *testing.T) {
 		{
 			name: "no remote mirror URL",
 			attempt: func(e *Executor) remoteMirrorAttempt {
-				attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
+				attempt := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
 				if attempt.outcome != remoteMirrorOutcomeSkipped ||
 					attempt.skipReason != remoteMirrorSkipNoURL {
 					t.Fatalf("attempt = %+v, want no-url skip", attempt)
@@ -413,7 +413,7 @@ func TestUpdateGitMirrorWarmHitUsesUnpinnedCommitWithoutScan(t *testing.T) {
 			attempt := tc.attempt(e)
 			canonical.Close()
 
-			gotDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+			gotDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 			if err != nil {
 				t.Fatalf("updateGitMirror() error = %v, want warm mirror fast path", err)
 			}
@@ -455,13 +455,13 @@ func TestUpdateGitMirrorNoRemoteURLPostFetchSkipsReachabilityScan(t *testing.T) 
 	e.Commit = commit
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
-	attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
+	attempt := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
 	if attempt.outcome != remoteMirrorOutcomeSkipped ||
 		attempt.skipReason != remoteMirrorSkipNoURL {
 		t.Fatalf("attempt = %+v, want no-url skip", attempt)
 	}
 
-	gotDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	gotDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -507,7 +507,7 @@ func TestUpdateGitMirrorPullRequestHeadFetchesFromRemoteMirror(t *testing.T) {
 		url:  remoteMirror.RepoURL("mirror"),
 	}
 
-	gotDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	gotDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v, want remote mirror hit with canonical closed", err)
 	}
@@ -549,7 +549,7 @@ func TestUpdateGitMirrorPullRequestHeadMissFallsBackToCanonical(t *testing.T) {
 		url:  remoteMirror.RepoURL("mirror"),
 	}
 
-	gotDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	gotDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
@@ -583,7 +583,7 @@ func TestUpdateGitMirrorMergeRefspecMissingHintsMergeConflict(t *testing.T) {
 	e.PullRequestUsingMergeRefspec = true
 
 	// refs/pull/999/merge is never created, so the mirror update fetch fails.
-	_, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, nil)
+	_, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, nil)
 	if err == nil {
 		t.Fatal("updateGitMirror() error = nil, want non-nil (missing merge ref)")
 	}
@@ -612,7 +612,7 @@ func TestGetOrUpdateMirrorDirCloneLockTimeoutFallsBackWithoutMirror(t *testing.T
 		url:  "https://mirror.example/repo.git",
 	}
 
-	mirrorDir, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
+	mirrorDir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt)
 	if err != nil {
 		t.Fatalf("getOrUpdateMirrorDir() error = %v, want canonical checkout fallback", err)
 	}
@@ -642,7 +642,7 @@ func TestUpdateGitMirrorUpdateMissFallsBackToCanonical(t *testing.T) {
 		url:  remoteMirror.RepoURL("mirror"),
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
@@ -681,7 +681,7 @@ func TestUpdateGitMirrorRefWriteFailureDoesNotCountAsHit(t *testing.T) {
 		site: remoteMirrorSiteOnHostMirror,
 		url:  remoteMirror.RepoURL("mirror"),
 	}
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome == remoteMirrorOutcomeHit {
@@ -713,7 +713,7 @@ func TestUpdateGitMirrorExistingCommitDoesNotContactRemoteMirror(t *testing.T) {
 		url:  "http://127.0.0.1:1/mirror.git",
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, &attempt); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeNotReached {
@@ -741,7 +741,7 @@ func TestUpdateGitMirrorReclaimsStagingWithoutRemoteAttempt(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, err := e.getOrUpdateMirrorDir(t.Context(), e.Repository, nil); err != nil {
+	if _, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(t.Context(), e.Repository, nil); err != nil {
 		t.Fatalf("updateGitMirror() error = %v", err)
 	}
 	if _, err := os.Stat(stagingDir); !os.IsNotExist(err) {
@@ -780,7 +780,7 @@ func TestUpdateGitMirrorCancellationDoesNotFallbackToCanonical(t *testing.T) {
 	}()
 
 	wd := e.shell.Getwd()
-	_, err = e.getOrUpdateMirrorDir(ctx, e.Repository, &attempt)
+	_, err = e.newGitCheckoutAttempt().getOrUpdateMirrorDir(ctx, e.Repository, &attempt)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("updateGitMirror() error = %v, want context.Canceled", err)
 	}

@@ -239,7 +239,7 @@ func TestResolveRemoteMirrorAttempt(t *testing.T) {
 				tc.mutate(e)
 			}
 
-			got := e.resolveRemoteMirrorAttempt(tc.previousAttempts, e.GitRemoteMirrorURL)
+			got := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(tc.previousAttempts, e.GitRemoteMirrorURL)
 			if got.site != tc.wantSite {
 				t.Errorf("site = %q, want %q", got.site, tc.wantSite)
 			}
@@ -376,7 +376,7 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			var logs bytes.Buffer
 			e.shell = shell.NewTestShell(t, shell.WithLogger(shell.NewWriterLogger(&logs, false, nil)))
 
-			e.emitRemoteMirrorTelemetry(span, tc.attempt)
+			e.newGitCheckoutAttempt().emitRemoteMirrorTelemetry(span, tc.attempt)
 
 			span.End()
 

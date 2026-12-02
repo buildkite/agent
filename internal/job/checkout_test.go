@@ -82,6 +82,34 @@ func setupCheckoutTestRepo(t *testing.T, e *Executor, projectName string) (*gith
 	return s, commit
 }
 
+func TestDefaultCheckoutPhaseKeepsResultsOnCheckoutFailure(t *testing.T) {
+	sh := shell.NewTestShell(t)
+	e := &Executor{shell: sh, ExecutorConfig: ExecutorConfig{
+		Branch:                "feature-branch",
+		PullRequest:           "false",
+		GitCommitVerification: GitCommitVerificationFailClosed,
+		GitCheckoutFlags:      "--not-a-checkout-option",
+		GitCleanFlags:         "-fdx",
+		CleanCheckout:         true,
+		GitMirrorsPath:        shortTempDir(t),
+		GitMirrorsLockTimeout: 30,
+	}}
+	_, commit := setupCheckoutTestRepo(t, e, "checkout-partial-results")
+	e.Commit = commit[:12]
+
+	err := e.defaultCheckoutPhase(t.Context(), 0, "")
+	if err == nil || !strings.Contains(err.Error(), "checking out commit") {
+		t.Fatalf("defaultCheckoutPhase() = %v, want a failure after verification", err)
+	}
+	if e.Commit != commit || !e.commitVerified {
+		t.Errorf("commit after failure = %q (verified=%t), want %q verified", e.Commit, e.commitVerified, commit)
+	}
+	snapshot, _ := sh.Env.Get("BUILDKITE_REPO_MIRROR")
+	if snapshot == "" || snapshot == expectedOnHostMirrorDir(e) || len(e.cleanupDirs) != 1 || e.cleanupDirs[0] != snapshot {
+		t.Errorf("cleanup directories = %v, want only the attempt's mirror snapshot (mirror used: %q)", e.cleanupDirs, snapshot)
+	}
+}
+
 // A missing PR head must not prevent fetching the build commit, including when
 // it is hidden from all advertised refs (as can happen with fork PRs).
 func TestDefaultCheckoutPhaseMissingPRHead(t *testing.T) {
@@ -306,9 +334,9 @@ func TestPRHeadFetchRecoveryErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				if mirrors {
-					_, err = e.getOrUpdateMirrorDir(ctx, e.Repository, nil)
+					_, err = e.newGitCheckoutAttempt().getOrUpdateMirrorDir(ctx, e.Repository, nil)
 				} else {
-					err = e.fetchSource(ctx, false, nil)
+					err = e.newGitCheckoutAttempt().fetchSource(ctx, false, nil)
 				}
 				if err == nil {
 					t.Fatal("fetch succeeded, want failure preserved")
@@ -695,7 +723,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 	t.Run("no key configured", func(t *testing.T) {
 		executor := &Executor{shell: sh}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -721,7 +749,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -786,7 +814,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
