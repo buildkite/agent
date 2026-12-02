@@ -224,6 +224,42 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 				}
 			}
 
+		case "checkout":
+			emptyStepCheckout := step.Checkout.IsEmpty()
+			emptyJobCheckout := r.conf.Job.Step.Checkout.IsEmpty()
+			if emptyStepCheckout && emptyJobCheckout {
+				r.agentLogger.Debugf("verifyJob: both job.Step.Checkout and step.Checkout are empty")
+				continue
+			}
+			if emptyStepCheckout != emptyJobCheckout {
+				r.agentLogger.Debugf("failed to verifyJob: emptyJobCheckout = %t != %t = emptyStepCheckout", emptyJobCheckout, emptyStepCheckout)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+			stepCheckoutJSON, err := json.Marshal(step.Checkout)
+			if err != nil {
+				r.agentLogger.Debugf("failed to verifyJob: json.Marshal(step.Checkout) = %v", err)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+			jobCheckoutJSON, err := json.Marshal(r.conf.Job.Step.Checkout)
+			if err != nil {
+				r.agentLogger.Debugf("failed to verifyJob: json.Marshal(r.conf.Job.Step.Checkout) = %v", err)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+			stepCheckoutNorm, err := jcs.Transform(stepCheckoutJSON)
+			if err != nil {
+				r.agentLogger.Debugf("failed to verifyJob: jcs.Transform(stepCheckoutJSON) = %v", err)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+			jobCheckoutNorm, err := jcs.Transform(jobCheckoutJSON)
+			if err != nil {
+				r.agentLogger.Debugf("failed to verifyJob: jcs.Transform(jobCheckoutJSON) = %v", err)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+			if !bytes.Equal(jobCheckoutNorm, stepCheckoutNorm) {
+				r.agentLogger.Debugf("failed to verifyJob: jobCheckoutNorm = %q != %q = stepCheckoutNorm", jobCheckoutNorm, stepCheckoutNorm)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+
 		default:
 			// env:: - skip any that were verified with Verify.
 			if name, isEnv := strings.CutPrefix(field, signature.EnvNamespacePrefix); isEnv {
