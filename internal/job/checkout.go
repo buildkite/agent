@@ -501,8 +501,11 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	}
 
 	verifySpan, verifyCtx := e.traceOpSpan(ctx, "git.verify_commit")
-	verified, err := e.verifyCommit(verifyCtx)
+	pinnedCommit, verified, err := e.verifyCommit(verifyCtx)
 	tracetools.FinishWithError(verifySpan, err)
+	if pinnedCommit != "" {
+		e.Commit = pinnedCommit
+	}
 	if err != nil {
 		return err
 	}
