@@ -16,46 +16,20 @@ import (
 	"go.opentelemetry.io/otel/trace"
 )
 
-// gitCheckoutAttempt performs the Git work for one default checkout. It uses
-// the prepared shell and does not own hooks, retries, or job teardown.
+// gitCheckoutAttempt performs the Git work for one default checkout. It does
+// not own hooks, retries, or job teardown, and it reports its results instead
+// of modifying the Executor. It does change the shared shell: it sets
+// BUILDKITE_REPO_MIRROR and BUILDKITE_COMMIT, and it can delete, recreate, and
+// change into the checkout directory, which replaces the checkout root.
 type gitCheckoutAttempt struct {
+	// ExecutorConfig is a copy, so pinning Commit does not change the Executor.
+	ExecutorConfig
+
 	shell               *shell.Shell
 	checkoutDir         *checkoutDirectory
 	canonicalRepository string
 	snapshotMirrors     bool
 	snapshotDirs        []string
-
-	Debug                        bool
-	Repository                   string
-	Commit                       string
-	Branch                       string
-	Tag                          string
-	RefSpec                      string
-	PullRequest                  string
-	PullRequestHeadCommit        string
-	PullRequestUsingMergeRefspec bool
-	PipelineProvider             string
-	PipelineSlug                 string
-	GitCheckoutFlags             string
-	GitCloneFlags                string
-	GitFetchFlags                string
-	GitCleanFlags                string
-	GitSSHKey                    string
-	GitCommitVerification        string
-	GitSkipFetchExistingCommits  bool
-	GitFetchBaseBranch           string
-	GitSparseCheckoutPaths       []string
-	GitSparseCheckoutMode        string
-	GitSubmodules                bool
-	GitSubmoduleCloneConfig      []string
-	GitLFSEnabled                bool
-	GitMirrorsPath               string
-	GitMirrorsLockTimeout        int
-	GitMirrorsSkipUpdate         bool
-	GitMirrorsLFSCache           bool
-	GitCloneMirrorFlags          string
-	GitMirrorCheckoutMode        string
-	TracingBackend               string
 }
 
 type checkoutAttemptResult struct {
