@@ -88,8 +88,8 @@ func (e *Executor) hookDisplayPath(hookCfg HookConfig) (string, bool) {
 	// subdirectory, but repository and vendored plugin hooks stay in the
 	// checkout root. Before the checkout, only the environment has the path.
 	checkout := e.shell.Env.GetString("BUILDKITE_BUILD_CHECKOUT_PATH", "")
-	if e.checkoutRoot != nil {
-		checkout = e.checkoutRoot.Name()
+	if root := e.checkoutDir.root; root != nil {
+		checkout = root.Name()
 	}
 	if rel, ok := relativePath(checkout, hookCfg.Path); ok {
 		return rel, true

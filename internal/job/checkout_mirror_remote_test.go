@@ -808,9 +808,9 @@ func newOnHostMirrorExecutor(t *testing.T, repository, commit string) *Executor 
 	})
 	e.shell = shell.NewTestShell(t, shell.WithSignalGracePeriod(10*time.Millisecond))
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
-			e.checkoutRoot = nil
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
+			e.checkoutDir.root = nil
 		}
 	})
 	return e

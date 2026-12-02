@@ -157,7 +157,7 @@ func (e *Executor) prepareCheckoutWorkdir(
 		}
 		attempt.duration = time.Since(started)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			if cleanupErr := e.checkoutDir.remove(e.shell); cleanupErr != nil {
 				return errors.Join(ctxErr, cleanupErr)
 			}
 			return ctxErr
@@ -190,10 +190,10 @@ func (e *Executor) prepareCheckoutWorkdir(
 			// Alternates can also make a missing mirror commit look present.
 			// Re-clone so canonical owns the shallow boundary in both cases.
 			e.shell.Commentf("Remote Git mirror is lagging for a shallow clone; cloning from canonical repository")
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			if cleanupErr := e.checkoutDir.remove(e.shell); cleanupErr != nil {
 				return cleanupErr
 			}
-			if err := e.createCheckoutDir(); err != nil {
+			if err := e.checkoutDir.create(e.shell); err != nil {
 				return err
 			}
 		} else {
@@ -203,10 +203,10 @@ func (e *Executor) prepareCheckoutWorkdir(
 			} else {
 				attempt.outcome = remoteMirrorOutcomeError
 			}
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			if cleanupErr := e.checkoutDir.remove(e.shell); cleanupErr != nil {
 				return errors.Join(cloneErr, cleanupErr)
 			}
-			if err := e.createCheckoutDir(); err != nil {
+			if err := e.checkoutDir.create(e.shell); err != nil {
 				return errors.Join(cloneErr, err)
 			}
 			e.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")

@@ -416,9 +416,9 @@ func newBaseBranchFetchExecutor(t *testing.T, f *baseBranchFixture) *Executor {
 		t.Fatalf("e.shell.Chdir(%q) error = %v, want nil", f.checkout, err)
 	}
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
-			e.checkoutRoot = nil
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
+			e.checkoutDir.root = nil
 		}
 	})
 	return e

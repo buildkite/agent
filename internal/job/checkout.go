@@ -6,12 +6,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"time"
 
 	"github.com/buildkite/agent/v4/internal/experiments"
-	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/tracetools"
@@ -67,7 +65,7 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	// Remove the checkout directory if BUILDKITE_CLEAN_CHECKOUT is present
 	if e.CleanCheckout {
 		e.shell.Headerf("Cleaning pipeline checkout")
-		if err := e.removeCheckoutDir(); err != nil {
+		if err := e.checkoutDir.remove(e.shell); err != nil {
 			return err
 		}
 	}
@@ -87,7 +85,7 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	}
 
 	// Make sure the build directory exists
-	if err := e.createCheckoutDir(); err != nil {
+	if err := e.checkoutDir.create(e.shell); err != nil {
 		return err
 	}
 
@@ -243,12 +241,12 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 			}
 
 			if decision.cleanWorkdir {
-				if err := e.removeCheckoutDir(); err != nil {
+				if err := e.checkoutDir.remove(e.shell); err != nil {
 					e.shell.Warningf("Failed to remove checkout dir while cleaning up after a checkout error: %v", err)
 				}
 
 				// Both the next attempt and teardown hooks expect the directory to exist.
-				if err := e.createCheckoutDir(); err != nil {
+				if err := e.checkoutDir.create(e.shell); err != nil {
 					return err
 				}
 			}
@@ -262,13 +260,9 @@ func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Co
 		}
 	}
 
-	// After everything, we need to refresh checkout root.
-	// This is because checkout hook might re-create the checkout root folder entirely, deprecating e.checkoutRoot.
-	if err := e.refreshCheckoutRoot(); err != nil {
-		return err
-	}
-
-	return nil
+	// A checkout hook can replace the directory entirely, invalidating the old root.
+	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+	return e.checkoutDir.refreshRoot(e.shell, checkoutPath)
 }
 
 type checkoutRetryDecision struct {
@@ -782,81 +776,4 @@ func (e *Executor) updateGitSubmodules(ctx context.Context) (retErr error) {
 	}
 
 	return nil
-}
-
-// createCheckoutDir checks for the existence of a directory at
-// $BUILDKITE_BUILD_CHECKOUT_PATH, and creates it if it does not exist.
-// It opens the checkout directory as an [os.Root], saved to e.checkoutRoot.
-// It then changes e.shell's working directory to the checkout directory.
-func (e *Executor) createCheckoutDir() error {
-	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-
-	if !osutil.FileExists(checkoutPath) {
-		e.shell.Commentf("Creating %q", checkoutPath)
-		// Actual file permissions will be reduced by umask, and won't be 0o777 unless the user has manually changed the umask to 000
-		if err := os.MkdirAll(checkoutPath, 0o777); err != nil {
-			return err
-		}
-	}
-
-	if err := e.refreshCheckoutRoot(); err != nil {
-		return err
-	}
-
-	if e.shell.Getwd() != checkoutPath {
-		if err := e.shell.Chdir(checkoutPath); err != nil {
-			return err
-		}
-	}
-
-	return nil
-}
-
-// refreshCheckoutRoot refreshes e.checkoutRoot
-func (e *Executor) refreshCheckoutRoot() error {
-	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	if e.checkoutRoot != nil {
-		if err := e.checkoutRoot.Close(); err != nil {
-			// While it's unlikely, it's not a blocking error
-			e.shell.Warningf("unable to close existing checkoutRoot during refreshCheckoutRoot: %w", err)
-		}
-	}
-	root, err := os.OpenRoot(checkoutPath)
-	if err != nil {
-		return fmt.Errorf("opening checkout path as root: %w", err)
-	}
-	// This cleanup is largely ornamental, since the executor pointer only
-	// becomes unreachable when the bootstrap exits.
-	runtime.AddCleanup(e, func(r *os.Root) { _ = r.Close() }, root)
-	e.checkoutRoot = root
-	return nil
-}
-
-func (e *Executor) removeCheckoutDir() error {
-	checkoutPath, _ := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-
-	if e.checkoutRoot != nil {
-		_ = e.checkoutRoot.Close()
-		e.checkoutRoot = nil
-	}
-
-	// on windows, sometimes removing large dirs can fail for various reasons
-	// for instance having files open
-	// see https://github.com/golang/go/issues/20841
-	for range 10 {
-		e.shell.Commentf("Removing %s", checkoutPath)
-		if err := os.RemoveAll(checkoutPath); err != nil {
-			e.shell.Errorf("Failed to remove \"%s\" (%s)", checkoutPath, err)
-		} else {
-			if _, err := os.Stat(checkoutPath); os.IsNotExist(err) {
-				return nil
-			} else {
-				e.shell.Errorf("Failed to remove %s", checkoutPath)
-			}
-		}
-		e.shell.Commentf("Waiting 10 seconds")
-		<-time.After(time.Second * 10)
-	}
-
-	return fmt.Errorf("failed to remove %s", checkoutPath)
 }

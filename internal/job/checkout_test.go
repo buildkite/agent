@@ -882,13 +882,13 @@ func TestDefaultCheckoutPhase_CleansUpGitSSHKeyOnError(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() {
-		if executor.checkoutRoot != nil {
-			_ = executor.checkoutRoot.Close()
-			executor.checkoutRoot = nil
+		if executor.checkoutDir.root != nil {
+			_ = executor.checkoutDir.root.Close()
+			executor.checkoutDir.root = nil
 		}
 	})
 
-	if err := executor.createCheckoutDir(); err != nil {
+	if err := executor.checkoutDir.create(executor.shell); err != nil {
 		t.Fatal(err)
 	}
 	if err := executor.defaultCheckoutPhase(t.Context(), 1, ""); err == nil {
@@ -1037,8 +1037,8 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 			},
 		}
 		defer func() {
-			if e.checkoutRoot != nil {
-				_ = e.checkoutRoot.Close()
+			if e.checkoutDir.root != nil {
+				_ = e.checkoutDir.root.Close()
 			}
 		}()
 		var reports gitErrorReports
@@ -1048,7 +1048,7 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 		err := e.checkout(ctx, func(ctx context.Context, previousAttempts int) error {
 			attempts++
 			if previousAttempts == 0 {
-				if err := e.createCheckoutDir(); err != nil {
+				if err := e.checkoutDir.create(e.shell); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(partialCheckout, nil, 0o600); err != nil {
