@@ -4,6 +4,7 @@ import (
 	"net/url"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -49,4 +50,38 @@ func RepositoryAllowed(patterns []*regexp.Regexp, repository string) bool {
 		}
 	}
 	return MatchesAllowedPatterns(patterns, repository)
+}
+
+// PluginAllowed refuses plugin sources with a ".." path segment before
+// matching. The patterns match the source as written, but Git resolves "..",
+// so "gitlab.com/acme/../mallory/x" matches `^gitlab\.com/acme/` and fetches
+// gitlab.com/mallory/x. The agent and Git's transports can each decode the
+// path, so decode until it stops changing to catch "%2e%2e" and "%252e%252e".
+// Only exact ".." segments count, so "foo..bar" and "./..." still match.
+func PluginAllowed(patterns []*regexp.Regexp, source string) bool {
+	if len(patterns) == 0 {
+		return true
+	}
+	// Check only the path: the agent drops a query and the "#version" suffix
+	// before fetching, so "trusted/..#v1" would otherwise hide its "..".
+	decoded, _, _ := strings.Cut(source, "#")
+	decoded, _, _ = strings.Cut(decoded, "?")
+	for {
+		next, err := url.PathUnescape(decoded)
+		if err != nil {
+			return false
+		}
+		if next == decoded {
+			break
+		}
+		decoded = next
+	}
+	// The agent drops a final ".git" from a plugin's subdirectory, which
+	// turns "trusted/...git" into "trusted/..".
+	decoded = strings.TrimSuffix(decoded, ".git")
+	segments := strings.FieldsFunc(decoded, func(r rune) bool { return r == '/' || r == '\\' })
+	if slices.Contains(segments, "..") {
+		return false
+	}
+	return MatchesAllowedPatterns(patterns, source)
 }
