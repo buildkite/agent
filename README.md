@@ -52,19 +52,14 @@ homebrew), Windows and Linux.
 
 ### Nix
 
-With Nix flakes enabled, install the agent on Linux or macOS (amd64 or arm64):
+With Nix flakes enabled, install the agent on Linux (amd64 or arm64) or macOS (Apple silicon):
 
 ```sh
 nix profile add github:buildkite/nix#buildkite-agent
 buildkite-agent --version
 ```
 
-The [Buildkite Nix flake](https://github.com/buildkite/nix) installs the
-checksum-pinned release binary, not a service. See that repository for how to
-pin or upgrade the package.
-
-To run the agent as a systemd service on NixOS, see the downstream
-[`services.buildkite-agents` module in nixpkgs](https://github.com/NixOS/nixpkgs/blob/nixos-26.05/nixos/modules/services/continuous-integration/buildkite-agents.nix).
+The [Buildkite Nix flake](https://github.com/buildkite/nix) installs the checksum-pinned release binary, not a service. Use the [`services.buildkite-agents` module in nixpkgs](https://github.com/NixOS/nixpkgs/blob/nixos-26.05/nixos/modules/services/continuous-integration/buildkite-agents.nix) configured to [use the Buildkite Nix flake](https://github.com/buildkite/nix#use-with-the-nixos-service) to run the latest release as a service.
 
 ### Docker
 
