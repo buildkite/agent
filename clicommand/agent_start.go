@@ -27,6 +27,7 @@ import (
 	"github.com/buildkite/agent/v4/core"
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/agentapi"
+	"github.com/buildkite/agent/v4/internal/artifact"
 	"github.com/buildkite/agent/v4/internal/awslib"
 	"github.com/buildkite/agent/v4/internal/concurrently"
 	awssigner "github.com/buildkite/agent/v4/internal/cryptosigner/aws"
@@ -845,6 +846,12 @@ var AgentStartCommand = &cli.Command{
 			defaultConfigFilePaths(),
 		))
 		defer done()
+
+		// Reject malformed defaults before registering an agent. Provider limits
+		// are checked at upload time, when the destination is known.
+		if _, err := artifact.ParseObjectAttributes(cfg.ObjectAttributes); err != nil {
+			return fmt.Errorf("object-attributes: %w", err)
+		}
 
 		// Resolve indirect registration tokens (fd://N from the re-exec
 		// above, or file://PATH) into the real token.

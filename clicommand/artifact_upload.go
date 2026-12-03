@@ -78,10 +78,14 @@ An upload CLI flag overrides job environment, which overrides agent defaults.
 Maps replace rather than merge; use {} to clear inherited attributes.
 Agent config defaults reach uploads through the job environment. Standalone
 uploads use the flag or environment variable and do not load agent config files.
+Agent start rejects malformed JSON defaults. Provider-specific limits are checked
+when uploading to private S3, GCS or Azure storage.
 
 Attributes require additional provider permissions and may incur charges,
 including recurring GCS context charges. They are not cloud billing dimensions.
 Buildkite-managed storage and Artifactory do not support custom attributes.
+Uploads to those destinations warn and ignore attributes, including malformed
+job or command values; unset attributes and {} do not warn.
 
 By default, symlinks to directories will not be explored when resolving the glob, but symlinks to
 files will be uploaded as the linked files. To ignore symlinks to files use:

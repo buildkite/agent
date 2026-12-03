@@ -1,10 +1,16 @@
 package artifact
 
 import (
+	"bytes"
 	"fmt"
+	"io"
 	"maps"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/buildkite/agent/v4/logger"
@@ -16,7 +22,6 @@ func TestObjectAttributeConfiguration(t *testing.T) {
 		name, destination, raw string
 		unset                  bool
 		want                   map[string]string
-		wantError              bool
 	}{
 		{name: "unset", unset: true},
 		{name: "S3 tags", destination: "s3://bucket", raw: `{"team":"payments","Team":"search"}`, want: map[string]string{"team": "payments", "Team": "search"}},
@@ -25,23 +30,85 @@ func TestObjectAttributeConfiguration(t *testing.T) {
 		{name: "clear inherited map", destination: "s3://bucket", raw: `{}`},
 		{name: "hosted empty", raw: `{}`},
 		{name: "Artifactory empty", destination: "rt://repo", raw: `{}`},
-		{name: "hosted nonempty", raw: `{"team":"payments"}`, wantError: true},
-		{name: "Artifactory nonempty", destination: "rt://repo", raw: `{"team":"payments"}`, wantError: true},
-		{name: "hosted invalid", raw: "invalid", wantError: true},
+		{name: "hosted nonempty", raw: `{"team":"payments"}`},
+		{name: "Artifactory nonempty", destination: "rt://repo", raw: `{"team":"payments"}`},
+		{name: "hosted invalid", raw: "invalid"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			conf := UploaderConfig{Destination: test.destination}
 			if !test.unset {
 				conf.ObjectAttributes = &test.raw
 			}
-			got, err := conf.resolveObjectAttributes()
-			if (err != nil) != test.wantError {
-				t.Fatalf("resolveObjectAttributes() error = %v, want error %v", err, test.wantError)
+			got, err := conf.resolveObjectAttributes(logger.Discard)
+			if err != nil {
+				t.Fatalf("resolveObjectAttributes() error = %v", err)
 			}
-			if !test.wantError && !maps.Equal(got, test.want) {
+			if !maps.Equal(got, test.want) {
 				t.Errorf("attributes = %v, want %v", got, test.want)
 			}
 		})
+	}
+}
+
+func TestUploadIgnoresUnsupportedObjectAttributes(t *testing.T) {
+	content, err := os.ReadFile("fixtures/Mr Freeze.jpg")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, destination := range []string{"", "rt://repo"} {
+		for _, raw := range []string{`{}`, `{"team":"private-value"}`, "private-invalid-json"} {
+			t.Run(destination+"/"+raw, func(t *testing.T) {
+				var uploaded atomic.Int32
+				storage := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					var file io.Reader = r.Body
+					if destination == "" {
+						f, _, err := r.FormFile("file")
+						if err != nil {
+							t.Error(err)
+							w.WriteHeader(http.StatusBadRequest)
+							return
+						}
+						defer f.Close() //nolint:errcheck // Multipart file is only open for read.
+						file = f
+					}
+					got, err := io.ReadAll(file)
+					if err != nil || !bytes.Equal(got, content) {
+						t.Errorf("uploaded content differs from artifact: %v", err)
+					}
+					uploaded.Add(1)
+				}))
+				defer storage.Close()
+				t.Setenv("BUILDKITE_ARTIFACTORY_URL", storage.URL)
+				t.Setenv("BUILDKITE_ARTIFACTORY_USER", "test")
+				t.Setenv("BUILDKITE_ARTIFACTORY_PASSWORD", "test")
+				log := logger.NewBuffer()
+				u := NewUploader(log, &progressAPIClient{storageURL: storage.URL}, UploaderConfig{
+					JobID: "job", Paths: "fixtures/Mr Freeze.jpg", Destination: destination, ObjectAttributes: &raw,
+				})
+				if err := u.Upload(t.Context()); err != nil {
+					t.Fatalf("Upload() error = %v", err)
+				}
+				if got := uploaded.Load(); got != 1 {
+					t.Errorf("uploaded %d artifacts, want 1", got)
+				}
+				var warnings int
+				for _, message := range log.Messages {
+					if strings.Contains(message, "[warn]") && strings.Contains(message, "object-attributes") {
+						warnings++
+						if strings.Contains(message, "private") {
+							t.Errorf("warning exposed customer input: %s", message)
+						}
+					}
+				}
+				wantWarnings := 1
+				if raw == "{}" {
+					wantWarnings = 0
+				}
+				if warnings != wantWarnings {
+					t.Errorf("got %d attribute warnings, want %d", warnings, wantWarnings)
+				}
+			})
+		}
 	}
 }
 
@@ -105,7 +172,7 @@ func TestObjectAttributeLimits(t *testing.T) {
 			case "azure":
 				conf.Destination = "https://account.blob.core.windows.net/container/"
 			}
-			_, err := conf.resolveObjectAttributes()
+			_, err := conf.resolveObjectAttributes(logger.Discard)
 			if (err != nil) != test.wantError {
 				t.Errorf("resolveObjectAttributes() error = %v, want error %v", err, test.wantError)
 			}
@@ -115,7 +182,7 @@ func TestObjectAttributeLimits(t *testing.T) {
 
 func TestUploadAttributesValidateAfterCollectionBeforeRegistration(t *testing.T) {
 	t.Parallel()
-	for _, destination := range []string{"s3://bucket", "gs://bucket", "https://account.blob.core.windows.net/container/", "", "rt://repo"} {
+	for _, destination := range []string{"s3://bucket", "gs://bucket", "https://account.blob.core.windows.net/container/"} {
 		t.Run(destination, func(t *testing.T) {
 			for _, matching := range []bool{false, true} {
 				paths := filepath.Join(t.TempDir(), "missing-*.txt")

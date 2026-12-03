@@ -9,6 +9,8 @@ import (
 	"unicode"
 	"unicode/utf16"
 	"unicode/utf8"
+
+	"github.com/buildkite/agent/v4/logger"
 )
 
 var (
@@ -16,17 +18,11 @@ var (
 	azureTagCharacters = regexp.MustCompile(`^[a-zA-Z0-9 +\-./:=_]*$`)
 )
 
-func (c UploaderConfig) resolveObjectAttributes() (map[string]string, error) {
+func (c UploaderConfig) resolveObjectAttributes(log logger.Logger) (map[string]string, error) {
 	if c.ObjectAttributes == nil {
 		return nil, nil
 	}
-	attributes, err := parseObjectAttributes(*c.ObjectAttributes)
-	if err != nil {
-		return nil, fmt.Errorf("object-attributes: %w", err)
-	}
-	if len(attributes) == 0 {
-		return nil, nil
-	}
+	attributes, err := ParseObjectAttributes(*c.ObjectAttributes)
 	var active string
 	switch {
 	case strings.HasPrefix(c.Destination, "s3://"):
@@ -36,7 +32,16 @@ func (c UploaderConfig) resolveObjectAttributes() (map[string]string, error) {
 	case IsAzureBlobPath(c.Destination):
 		active = "Azure"
 	default:
-		return nil, errors.New("object attributes require a private S3, GCS or Azure upload destination")
+		if err != nil || len(attributes) > 0 {
+			log.Warnf("Ignoring object-attributes: this upload destination does not support object attributes")
+		}
+		return nil, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("object-attributes: %w", err)
+	}
+	if len(attributes) == 0 {
+		return nil, nil
 	}
 	if err := validateObjectAttributes(active, attributes); err != nil {
 		return nil, fmt.Errorf("object-attributes: %s: %w", active, err)
@@ -44,7 +49,9 @@ func (c UploaderConfig) resolveObjectAttributes() (map[string]string, error) {
 	return attributes, nil
 }
 
-func parseObjectAttributes(raw string) (map[string]string, error) {
+// ParseObjectAttributes parses a JSON string-to-string map without applying
+// provider-specific limits, which depend on the upload destination.
+func ParseObjectAttributes(raw string) (map[string]string, error) {
 	// Decode via pointers: decoding JSON null straight into a string silently
 	// accepts it as the empty string. Do not include customer values in errors.
 	var values map[string]*string

@@ -45,7 +45,8 @@ type UploaderConfig struct {
 
 	// Object classification attributes as JSON, validated for the destination
 	// after collection has found matching files. Nil means unset; an explicit
-	// empty string is invalid, while {} requests no attributes.
+	// empty string is invalid, while {} requests no attributes. Destinations
+	// without attribute support ignore them with a warning.
 	ObjectAttributes *string
 
 	// Standard HTTP options.
@@ -526,7 +527,7 @@ func (a *Uploader) build(path, absolutePath string) (*api.Artifact, error) {
 // createUploader applies some heuristics to the destination to infer which
 // uploader to use.
 func (a *Uploader) createUploader(ctx context.Context) (_ workCreator, err error) {
-	attributes, err := a.conf.resolveObjectAttributes()
+	attributes, err := a.conf.resolveObjectAttributes(a.logger)
 	if err != nil {
 		return nil, err
 	}
