@@ -141,6 +141,12 @@ func envSetAction(ctx context.Context, c *cli.Command) error {
 		}
 	}
 
+	switch cfg.OutputFormat {
+	case "quiet", "plain", "json", "json-pretty":
+	default:
+		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
+	}
+
 	resp, err := client.EnvUpdate(ctx, req)
 	if err != nil {
 		return fmt.Errorf("couldn't update the job executor environment: %w", err)
@@ -176,9 +182,6 @@ func envSetAction(ctx context.Context, c *cli.Command) error {
 		if err := enc.Encode(resp); err != nil {
 			return fmt.Errorf("error marshalling JSON: %w", err)
 		}
-
-	default:
-		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
 	}
 
 	return nil
