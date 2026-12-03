@@ -14,6 +14,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -1299,14 +1300,23 @@ func TestAgentWorker_Streaming_LogsOnlyHealthChanges(t *testing.T) {
 	)
 	worker.noWaitBetweenPingsForTesting = true
 
-	go func() {
-		<-streamBlocked
-		worker.StopUngracefully()
-	}()
+	// Wait for the stopping goroutine before reading the logs, because it
+	// still logs after the worker has stopped.
+	startDone := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Go(func() {
+		select {
+		case <-streamBlocked:
+			worker.StopUngracefully()
+		case <-startDone:
+		}
+	})
 
 	if err := worker.Start(t.Context(), nil); err != nil {
 		t.Errorf("worker.Start() error = %v, want nil", err)
 	}
+	close(startDone)
+	wg.Wait()
 
 	duration := regexp.MustCompile(`for \S+$`)
 	var got []string
