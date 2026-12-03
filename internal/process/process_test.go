@@ -298,6 +298,13 @@ func TestProcessWithSlowHandlerKilledWhenContextDone(t *testing.T) {
 
 	<-p.Done()
 
+	// Windows has no signals, so the killed process must report a failing exit status.
+	if runtime.GOOS == "windows" {
+		if got := p.WaitStatus().ExitStatus(); got == 0 {
+			t.Fatalf("p.WaitStatus().ExitStatus() = %d, want non-zero", got)
+		}
+	}
+
 	assertProcessDoesntExist(t, p)
 }
 

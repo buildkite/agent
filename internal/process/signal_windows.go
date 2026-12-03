@@ -119,9 +119,13 @@ func (p *Process) terminateProcessGroup() error {
 		return nil
 	}
 	p.logger.Debugf("[Process] Terminating process tree by destroying job")
-	h := p.winJobHandle
+	h := windows.Handle(p.winJobHandle)
 	p.winJobHandle = 0
-	return windows.CloseHandle(windows.Handle(h))
+	// Closing the job alone kills its processes with exit code 0, so a job
+	// killed after the grace period would be reported as passed. Terminate
+	// them with a failing exit code first.
+	termErr := windows.TerminateJobObject(h, 1)
+	return errors.Join(termErr, windows.CloseHandle(h))
 }
 
 func (p *Process) interruptProcessGroup() error {
