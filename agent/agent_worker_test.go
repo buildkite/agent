@@ -1223,6 +1223,99 @@ func TestAgentWorker_Streaming_RequestHeadersRestartStream(t *testing.T) {
 	}
 }
 
+func TestAgentWorker_Streaming_LogsOnlyHealthChanges(t *testing.T) {
+	t.Parallel()
+
+	const agentSessionToken = "alpacas"
+
+	server := NewFakeAPIServer(WithStreaming)
+	defer server.Close()
+
+	agent := server.AddAgent(agentSessionToken)
+	agent.PingHandler = func(*http.Request) (api.Ping, error) {
+		return api.Ping{}, nil
+	}
+
+	resume := &agentedgev1.StreamPingsResponse{Action: &agentedgev1.StreamPingsResponse_Resume{}}
+	var connections atomic.Int32
+	agent.PingStreamHandler = func(ctx context.Context, req *connect.Request[agentedgev1.StreamPingsRequest], resp *connect.ServerStream[agentedgev1.StreamPingsResponse]) error {
+		connection := connections.Add(1)
+		switch connection {
+		case 1:
+			// A routine reconnect: the stream is still healthy.
+			if err := resp.Send(resume); err != nil {
+				return err
+			}
+			return connect.NewError(connect.CodeDeadlineExceeded, errors.New("stream lifetime reached"))
+
+		case 2, 4:
+			if err := resp.Send(resume); err != nil {
+				return err
+			}
+			return connect.NewError(connect.CodeUnavailable, errors.New("blip"))
+
+		case 3:
+			// Failing again while already unhealthy shouldn't log again.
+			return connect.NewError(connect.CodeUnavailable, errors.New("still down"))
+
+		case 5:
+			return resp.Send(resume)
+
+		case 6:
+			return resp.Send(&agentedgev1.StreamPingsResponse{
+				Action: &agentedgev1.StreamPingsResponse_Disconnect{},
+			})
+
+		default:
+			return connect.NewError(connect.CodeInternal, fmt.Errorf("unexpected stream connection %d", connection))
+		}
+	}
+
+	l := logger.NewBuffer()
+	worker := NewAgentWorker(
+		l,
+		&api.AgentRegisterResponse{
+			UUID:              uuid.New().String(),
+			Name:              "agent-1",
+			AccessToken:       agentSessionToken,
+			Endpoint:          server.URL,
+			PingInterval:      1,
+			JobStatusInterval: 5,
+			HeartbeatInterval: 60,
+		},
+		metrics.NewCollector(logger.Discard, metrics.CollectorConfig{}),
+		api.NewClient(logger.Discard, api.Config{
+			Endpoint: server.URL,
+			Token:    "llamas",
+		}),
+		AgentWorkerConfig{
+			AgentConfiguration: AgentConfiguration{PingMode: PingModeAuto},
+		},
+	)
+	worker.noWaitBetweenPingsForTesting = true
+
+	if err := worker.Start(t.Context(), nil); err != nil {
+		t.Errorf("worker.Start() error = %v, want nil", err)
+	}
+
+	duration := regexp.MustCompile(`for \S+$`)
+	var got []string
+	for _, msg := range l.Messages {
+		if strings.HasPrefix(msg, "[info] Ping stream") {
+			got = append(got, duration.ReplaceAllString(msg, "for <duration>"))
+		}
+	}
+	want := []string{
+		"[info] Ping stream unavailable, polling for instructions until it connects: unavailable: blip",
+		"[info] Ping stream connected after polling for <duration>",
+		"[info] Ping stream unavailable, polling for instructions until it connects: unavailable: blip",
+		"[info] Ping stream connected after polling for <duration>",
+	}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("ping stream info logs diff (-got +want):\n%s", diff)
+	}
+}
+
 func TestAgentWorker_Streaming_Pause_Resume_Disconnect(t *testing.T) {
 	t.Parallel()
 

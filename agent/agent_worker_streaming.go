@@ -2,6 +2,7 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math/rand/v2"
 	"time"
@@ -60,12 +61,6 @@ func (a *AgentWorker) runStreamingPingLoop(ctx context.Context, outCh chan<- act
 		AgentWorker: a,
 		outCh:       outCh,
 		setStat:     setStat,
-		// firstMsg starts true so the very first successful connection logs
-		// "Ping stream connection established". It is only re-armed on a mode
-		// switch (i.e. when the stream goes unhealthy and the ping loop takes
-		// over), so routine reconnects (e.g. after deadline-exceeded) don't
-		// log again.
-		firstMsg: true,
 	}
 
 	for {
@@ -131,8 +126,44 @@ type streamLoopState struct {
 	*AgentWorker
 	outCh    chan<- actionMessage
 	attempts int
-	firstMsg bool
 	setStat  func(string)
+
+	// unhealthySince is when the stream last became unhealthy, or zero while
+	// it's healthy. Only changes between healthy and unhealthy are logged at
+	// info level; routine reconnects are business as usual.
+	unhealthySince time.Time
+}
+
+// becomeUnhealthy logs (once per outage) that the stream is unavailable.
+func (a *streamLoopState) becomeUnhealthy(reason error) {
+	a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy: %v", reason)
+	if !a.unhealthySince.IsZero() {
+		return
+	}
+
+	a.unhealthySince = time.Now()
+	if a.agentConfiguration.PingMode == PingModeStreamOnly {
+		a.logger.Infof("Ping stream unavailable, reconnecting: %v", reason)
+	} else {
+		a.logger.Infof("Ping stream unavailable, polling for instructions until it connects: %v", reason)
+	}
+}
+
+// becomeHealthy resets the retry counter, and logs that the stream has
+// recovered if it was unhealthy.
+func (a *streamLoopState) becomeHealthy() {
+	a.attempts = 0
+	if a.unhealthySince.IsZero() {
+		return
+	}
+
+	outage := time.Since(a.unhealthySince).Round(100 * time.Millisecond)
+	a.unhealthySince = time.Time{}
+	if a.agentConfiguration.PingMode == PingModeStreamOnly {
+		a.logger.Infof("Ping stream connected after %v", outage)
+	} else {
+		a.logger.Infof("Ping stream connected after polling for %v", outage)
+	}
 }
 
 // startStream attempts 1 connection to the stream and handles its messages.
@@ -141,16 +172,13 @@ func (a *streamLoopState) startStream(ctx, streamCtx context.Context) error {
 	a.logger.Debugf("[runStreamingPingLoop] Connecting (attempt %d)", a.attempts)
 	stream, err := a.apiClient.StreamPings(streamCtx, a.agent.UUID)
 	if err != nil {
-		a.logger.Infof("Ping stream connection failed: %v", err)
+		a.logger.Debugf("[runStreamingPingLoop] Connection failed: %v", err)
 		if isUnrecoverable(err) {
 			a.logger.Debugf("[runStreamingPingLoop] Stopping because the error is unrecoverable")
 			return err
 		}
 		// Fast fallback to the ping loop
-		a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy")
-		// Re-arm the "connection established" log so the next successful
-		// connection (after this mode switch to the ping loop) logs.
-		a.firstMsg = true
+		a.becomeUnhealthy(err)
 		select {
 		case a.outCh <- actionMessage{unhealthy: true}:
 			a.logger.Debugf("[runStreamingPingLoop] Unhealthy message sent to debouncer")
@@ -165,7 +193,7 @@ func (a *streamLoopState) startStream(ctx, streamCtx context.Context) error {
 		return nil // continue outer streaming loop
 	}
 
-	defer a.logger.Infof("Ping stream connection ended")
+	defer a.logger.Debugf("[runStreamingPingLoop] Connection ended")
 
 	a.setStat("🏞️ Streaming actions from Buildkite")
 	a.logger.Debugf("[runStreamingPingLoop] Waiting for a message...")
@@ -204,20 +232,14 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 			return errInternalBreak
 		}
 		// It's some other error. Go unhealthy, which unblocks the ping loop.
-		a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy")
+		a.becomeUnhealthy(streamErr)
 		amsg.unhealthy = true
 
 	case msg == nil:
-		a.logger.Debugf("[runStreamingPingLoop] Ping stream yielded a nil message, so assuming the stream is broken")
-		a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy")
+		a.becomeUnhealthy(errors.New("ping stream yielded a nil message"))
 		amsg.unhealthy = true
 
 	default:
-		if a.firstMsg {
-			a.logger.Infof("Ping stream connection established")
-			a.firstMsg = false
-		}
-
 		switch act := msg.Action.(type) {
 		case *agentedgev1.StreamPingsResponse_Resume: // a.k.a. "idle"
 			// continue below
@@ -238,19 +260,18 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 		case *agentedgev1.StreamPingsResponse_JobAssigned:
 			amsg.jobID = act.JobAssigned.GetJob().GetId()
 			if amsg.jobID == "" {
-				a.logger.Errorf("Ping stream yielded a JobAssigned message with nil job or empty job ID, so assuming the stream is broken")
-				a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy")
+				a.becomeUnhealthy(errors.New("ping stream yielded a JobAssigned message with nil job or empty job ID"))
 				amsg.unhealthy = true
 			}
 
 		case *agentedgev1.StreamPingsResponse_Keepalive:
 			a.logger.Debugf("[runStreamingPingLoop] Received stream keepalive")
-			a.attempts = 0
+			a.becomeHealthy()
 			return nil
 
 		default:
 			a.logger.Debugf("[runStreamingPingLoop] Ignoring unknown ping stream action")
-			a.attempts = 0
+			a.becomeHealthy()
 			return nil
 		}
 	}
@@ -278,12 +299,8 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 
 	if amsg.unhealthy {
 		a.logger.Debugf("[runStreamingPingLoop] Breaking stream loop to reconnect because the stream is unhealthy")
-		// Re-arm the "connection established" log so the next successful
-		// connection (after this mode switch to the ping loop) logs.
-		a.firstMsg = true
 		return errInternalBreak
 	}
-	// Stream is healthy, reset the retry counter
-	a.attempts = 0
+	a.becomeHealthy()
 	return nil
 }
