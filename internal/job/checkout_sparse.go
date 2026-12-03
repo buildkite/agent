@@ -143,13 +143,13 @@ func (e *Executor) skipWorktreePaths(ctx context.Context) (map[string]struct{}, 
 // requested mode. The only error is an unusable mode: that's job configuration
 // we can't interpret, and failing the checkout beats guessing which files the
 // job wanted.
-func (e *Executor) resolveSparseCheckout(ctx context.Context) (sparseCheckout, error) {
-	paths := cleanGitSparseCheckoutPaths(e.GitSparseCheckoutPaths)
+func resolveSparseCheckout(ctx context.Context, sh *shell.Shell, paths []string, configuredMode string) (sparseCheckout, error) {
+	paths = cleanGitSparseCheckoutPaths(paths)
 	if len(paths) == 0 {
 		return sparseCheckout{}, nil
 	}
 
-	mode, err := ParseSparseCheckoutMode(e.GitSparseCheckoutMode)
+	mode, err := ParseSparseCheckoutMode(configuredMode)
 	if err != nil {
 		return sparseCheckout{}, err
 	}
@@ -164,13 +164,13 @@ func (e *Executor) resolveSparseCheckout(ctx context.Context) (sparseCheckout, e
 		required, requirement = minGitSparseCheckoutMode, "Sparse checkout in no-cone mode"
 	}
 
-	version, err := gitVersion(ctx, e.shell)
+	version, err := gitVersion(ctx, sh)
 	if err != nil {
-		e.shell.Warningf("%s requires git >= %s; falling back to full checkout (%v)", requirement, required, err)
+		sh.Warningf("%s requires git >= %s; falling back to full checkout (%v)", requirement, required, err)
 		return sparseCheckout{}, nil
 	}
 	if !version.atLeast(required) {
-		e.shell.Warningf("%s requires git >= %s, got %s; falling back to full checkout", requirement, required, version)
+		sh.Warningf("%s requires git >= %s, got %s; falling back to full checkout", requirement, required, version)
 		return sparseCheckout{}, nil
 	}
 

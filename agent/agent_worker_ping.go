@@ -43,8 +43,6 @@ func (a *AgentWorker) runPingLoop(ctx context.Context, bat *baton, outCh chan<- 
 		close(state.skipWait)
 	}
 
-	a.logger.Infof("Waiting for instructions...")
-
 	for {
 		startWait := time.Now()
 		a.logger.Debugf("[runPingLoop] Waiting for pingTicker")

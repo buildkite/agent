@@ -59,9 +59,9 @@ var (
 
 type gitError struct {
 	error
-	Type       int
-	WasRetried bool
-	captured   bool
+	Type              int
+	stopCheckoutRetry bool // The checkout loop should not retry this failure.
+	captured          bool
 	// Retained for reporting and distinguishing rejected unadvertised SHA requests.
 	outputMatches map[string]bool
 }
@@ -72,6 +72,20 @@ func (e *gitError) Unwrap() error {
 
 func hasGitSubmodules(sh *shell.Shell) bool {
 	return osutil.FileExists(filepath.Join(sh.Getwd(), ".gitmodules"))
+}
+
+// gitResolveCommit resolves rev to the ID of the commit it names, peeling tags,
+// and returns it trimmed. --end-of-options stops a rev starting with "-" from
+// being read as an option. gitDir selects the repository; empty means the
+// shell's working directory. Git's stderr is hidden unless opts show it.
+func gitResolveCommit(ctx context.Context, sh *shell.Shell, gitDir, rev string, opts ...shell.RunCommandOpt) (string, error) {
+	var args []string
+	if gitDir != "" {
+		args = append(args, "--git-dir", gitDir)
+	}
+	args = append(args, "rev-parse", "--verify", "--end-of-options", rev+"^{commit}")
+	out, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, append([]shell.RunCommandOpt{shell.ShowStderr(false)}, opts...)...)
+	return strings.TrimSpace(out), err
 }
 
 func hasGitCommit(ctx context.Context, sh *shell.Shell, gitDir, commit string) bool {
@@ -268,6 +282,19 @@ type gitFetchArgs struct {
 	LiteralRefSpecs []string
 }
 
+// newGitOperationRetrier sets the backoff for a single Git operation, not for
+// replaying the whole checkout. The caller supplies the operation's budget.
+func newGitOperationRetrier(attempts int) *roko.Retrier {
+	if attempts == 1 {
+		return roko.NewRetrier(roko.WithMaxAttempts(1), roko.WithStrategy(roko.Constant(0)))
+	}
+	return roko.NewRetrier(
+		roko.WithMaxAttempts(attempts),
+		roko.WithStrategy(roko.ExponentialSubsecond(time.Second)),
+		roko.WithJitter(),
+	)
+}
+
 func gitFetch(ctx context.Context, args gitFetchArgs) error {
 	// Build the command: git [global gitFlags] fetch [fetchFlags] -- [repository] [refspecs...]
 	commandArgs := []string{}
@@ -307,20 +334,12 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 	// remotely (e.g. async ref creation), and retrying `git fetch` can resolve it.
 	// This is *not* always desirable—some call sites have their own retry mechanisms,
 	// so the retry must be opt-in to avoid nested retries and increased test flakiness.
-	retrier := roko.NewRetrier(
-		roko.WithStrategy(roko.Constant(0)),
-		roko.WithMaxAttempts(1),
-	)
-
+	attempts := 1
 	if args.Retry {
-		retrier = roko.NewRetrier(
-			roko.WithStrategy(roko.ExponentialSubsecond(1*time.Second)),
-			roko.WithMaxAttempts(10), // 10 attempts will take ~2 minutes 17s
-			roko.WithJitter(),
-		)
+		attempts = 10 // 10 attempts will take ~2 minutes 17s
 	}
 
-	return retrier.DoWithContext(ctx, func(retrier *roko.Retrier) (retErr error) {
+	return newGitOperationRetrier(attempts).DoWithContext(ctx, func(retrier *roko.Retrier) (retErr error) {
 		var output gitErrorOutput
 		defer func() { captureGitError(ctx, args.Shell, retErr, output.String()) }()
 
@@ -346,7 +365,7 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 			// that github creates asynchronously), so this case gets retried -- we don't call r.Break()
 			if smelt[gitErrStrBadReference] || smelt[gitErrStrBadReferencePreGit221] {
 				args.Shell.Commentf("%s", retrier)
-				return &gitError{error: err, Type: gitErrorFetchBadReference, WasRetried: args.Retry, outputMatches: smelt}
+				return &gitError{error: err, Type: gitErrorFetchBadReference, stopCheckoutRetry: args.Retry, outputMatches: smelt}
 			}
 
 			if smelt[gitErrStrNotOurRef] || smelt[gitErrStrUnadvertisedObject] {
@@ -372,7 +391,7 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 				return &gitError{error: err, Type: gitErrorFetchRetryClean, outputMatches: smelt}
 			}
 
-			return &gitError{error: err, Type: gitErrorFetch, WasRetried: args.Retry, outputMatches: smelt}
+			return &gitError{error: err, Type: gitErrorFetch, stopCheckoutRetry: args.Retry, outputMatches: smelt}
 		}
 		return nil
 	})

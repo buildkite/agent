@@ -385,6 +385,8 @@ func (a *AgentWorker) Start(ctx context.Context, idleMon *idleMonitor) (startErr
 	}
 	loops = append(loops, actionLoop)
 
+	a.logger.Infof("Waiting for instructions...")
+
 	// Start the loops and block until they have all stopped.
 	loopErrs := make([]error, len(loops))
 	var wg sync.WaitGroup

@@ -20,9 +20,9 @@ import (
 	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/shell"
-	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -34,169 +34,134 @@ var (
 	errCloneKitMiss  = errors.New("clonekit manifest unavailable")
 )
 
-func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts int) string {
+type cloneKitSource struct {
+	url  string
+	kind string // telemetry: canonical or remote-mirror
+}
+
+func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string) cloneKitSource {
 	if !experiments.IsEnabled(ctx, experiments.OriginCloneKit) || previousAttempts != 0 ||
 		e.GitMirrorsPath == "" || e.GitMirrorsSkipUpdate ||
 		e.Repository != e.canonicalRepository || e.checkoutAlreadyExists() {
-		return ""
+		return cloneKitSource{}
 	}
 	// The CLI defaults to -v; it changes output, not the mirror's contents.
 	// Other custom flags may change repository semantics and remain ineligible.
 	if e.GitCloneMirrorFlags != "" && e.GitCloneMirrorFlags != "-v" {
-		return ""
+		return cloneKitSource{}
 	}
-	source := e.GitRemoteMirrorURL
-	if source == "" {
-		source = e.Repository
+	source := cloneKitSource{url: remoteMirrorURL, kind: "remote-mirror"}
+	if remoteMirrorURL == "" {
+		source = cloneKitSource{url: e.Repository, kind: "canonical"}
 	}
-	u, err := url.Parse(source)
+	u, err := url.Parse(source.url)
 	if err != nil || u.Scheme != "https" || u.Host != "origin.cursor.com" || u.User != nil ||
 		u.RawQuery != "" || u.ForceQuery || u.Fragment != "" || u.RawPath != "" || !cloneKitRepoPath.MatchString(u.Path) {
-		return ""
+		return cloneKitSource{}
 	}
 	return source
 }
 
-// tryOriginCloneKit owns only unpublished staging, under the mirror clone lock.
-// All errors crossing this boundary are intentionally URL/credential-free.
-func (e *Executor) tryOriginCloneKit(parent context.Context, source, repository, staging, destination string) (bool, error) {
-	span, ctx := e.traceOpSpan(parent, "origin-clonekit")
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	started := time.Now()
-	stage, outcome := "credentials", "error"
-	sourceKind := "canonical"
-	if source == e.GitRemoteMirrorURL {
-		sourceKind = "remote-mirror"
+// seedOriginCloneKit builds an unpublished bare mirror in staging. It returns
+// the last telemetry stage and a URL- and credential-free error, if any. The
+// caller owns staging cleanup and publication under the mirror clone lock.
+func seedOriginCloneKit(ctx context.Context, sh *shell.Shell, source, repository, staging string) (string, error) {
+	span := trace.SpanFromContext(ctx)
+	stage := "credentials"
+	u, _ := url.Parse(source) // eligibility checked before acquiring the clone lock
+	input := "protocol=https\nhost=" + u.Host + "\npath=" + strings.TrimPrefix(u.Path, "/") + "\n\n"
+	args := append(remoteMirrorGitFlags(ctx), "credential", "fill")
+	credentials, err := sh.CloneWithStdin(strings.NewReader(input)).Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
+	if err != nil {
+		return stage, errors.New("credential lookup failed")
 	}
-	defer func() {
-		span.SetAttributes(attribute.String("outcome", outcome), attribute.String("stage", stage), attribute.String("source", sourceKind), attribute.Bool("fallback", outcome != "hit" && parent.Err() == nil), attribute.Float64("duration_seconds", time.Since(started).Seconds()))
-		tracetools.FinishWithError(span, nil)
-		e.shell.Commentf("Origin CloneKit: %s (%s)", outcome, stage)
-	}()
-	err := func() error {
-		u, _ := url.Parse(source) // eligibility checked before acquiring the clone lock
-		input := "protocol=https\nhost=" + u.Host + "\npath=" + strings.TrimPrefix(u.Path, "/") + "\n\n"
-		args := append(remoteMirrorGitFlags(ctx), "credential", "fill")
-		credentials, err := e.shell.CloneWithStdin(strings.NewReader(input)).Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
+	var username, password string
+	for _, line := range strings.Split(credentials, "\n") {
+		if v, ok := strings.CutPrefix(line, "username="); ok {
+			username = v
+		}
+		if v, ok := strings.CutPrefix(line, "password="); ok {
+			password = v
+		}
+	}
+	if username == "" || password == "" || (username == "fail" && password == "fail") {
+		return stage, errors.New("credentials unavailable")
+	}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	stage = "manifest"
+	t := time.Now()
+	m, err := fetchCloneKitManifest(ctx, client, source+"/clone-kit", username, password)
+	span.SetAttributes(attribute.Float64("manifest_seconds", time.Since(t).Seconds()))
+	if err != nil {
+		return stage, err
+	}
+	stage = "prepare"
+	if err := os.Mkdir(staging, 0o777); err != nil {
+		return stage, errors.New("create staging failed")
+	}
+	runGit := func(args ...string) error {
+		_, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
 		if err != nil {
-			return errors.New("credential lookup failed")
-		}
-		var username, password string
-		for _, line := range strings.Split(credentials, "\n") {
-			if v, ok := strings.CutPrefix(line, "username="); ok {
-				username = v
-			}
-			if v, ok := strings.CutPrefix(line, "password="); ok {
-				password = v
-			}
-		}
-		if username == "" || password == "" || (username == "fail" && password == "fail") {
-			return errors.New("credentials unavailable")
-		}
-		client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-		stage = "manifest"
-		t := time.Now()
-		m, err := fetchCloneKitManifest(ctx, client, source+"/clone-kit", username, password)
-		span.SetAttributes(attribute.Float64("manifest_seconds", time.Since(t).Seconds()))
-		if err != nil {
-			return err
-		}
-		stage = "prepare"
-		if err := os.Mkdir(staging, 0o777); err != nil {
-			return errors.New("create staging failed")
-		}
-		runGit := func(args ...string) error {
-			_, err := e.shell.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
-			if err != nil {
-				return errors.New("seed git operation failed")
-			}
-			return nil
-		}
-		if err := runGit("init", "--bare", "--object-format=sha1", "--initial-branch=main", staging); err != nil {
-			return err
-		}
-		stage = "download"
-		t = time.Now()
-		g, downloadCtx := errgroup.WithContext(ctx)
-		var bytes int64
-		for _, file := range m.Files {
-			bytes += file.Size
-			if file.Name == "pack" {
-				span.SetAttributes(attribute.Int("ranges", cloneKitRangeCount(file.Size)))
-			}
-			g.Go(func() error {
-				return downloadCloneKitFile(downloadCtx, client, file, filepath.Join(staging, file.Name+".download"))
-			})
-		}
-		if err := g.Wait(); err != nil {
-			return err
-		}
-		span.SetAttributes(attribute.Float64("download_seconds", time.Since(t).Seconds()), attribute.Int64("bytes", bytes))
-		stage = "verify"
-		t = time.Now()
-		for _, file := range m.Files {
-			if err := verifyCloneKitFile(ctx, file, m.PackChunks, filepath.Join(staging, file.Name+".download")); err != nil {
-				return err
-			}
-		}
-		for _, file := range m.Files {
-			// Paths have been validated, but derive destinations from the pack ID.
-			name := "pack-" + m.packID + "." + file.Name
-			// Mirror caches may be shared by agents running as different users.
-			// Match Git's read-only pack permissions, respecting the host umask.
-			if err := os.Chmod(filepath.Join(staging, file.Name+".download"), 0o444&^osutil.Umask); err != nil {
-				return errors.New("set pack permissions failed")
-			}
-			if err := os.Rename(filepath.Join(staging, file.Name+".download"), filepath.Join(staging, "objects", "pack", name)); err != nil {
-				return errors.New("install pack data failed")
-			}
-		}
-		if err := runGit("--git-dir", staging, "cat-file", "-e", m.TipCommit+"^{commit}"); err != nil {
-			return err
-		}
-		if err := runGit("--git-dir", staging, "fsck", "--connectivity-only", "--no-dangling", m.TipCommit); err != nil {
-			return err
-		}
-		if err := runGit("--git-dir", staging, "update-ref", cloneKitAnchor, m.TipCommit); err != nil {
-			return err
-		}
-		span.SetAttributes(attribute.Float64("verify_seconds", time.Since(t).Seconds()))
-		stage = "publish"
-		for _, config := range [][2]string{{"remote.origin.url", repository}, {"remote.origin.fetch", "+refs/*:refs/*"}, {"remote.origin.mirror", "true"}, {"remote.origin.tagOpt", "--no-tags"}} {
-			if err := runGit("--git-dir", staging, "config", config[0], config[1]); err != nil {
-				return err
-			}
-		}
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		if err := os.Rename(staging, destination); err != nil {
-			return errors.New("publish seed failed")
+			return errors.New("seed git operation failed")
 		}
 		return nil
-	}()
-	if err == nil {
-		outcome = "hit"
-		return true, nil
 	}
-	if errors.Is(err, errCloneKitMiss) {
-		outcome = "miss"
+	if err := runGit("init", "--bare", "--object-format=sha1", "--initial-branch=main", staging); err != nil {
+		return stage, err
 	}
-	if ctx.Err() != nil {
-		outcome = "timeout"
+	stage = "download"
+	t = time.Now()
+	g, downloadCtx := errgroup.WithContext(ctx)
+	var bytes int64
+	for _, file := range m.Files {
+		bytes += file.Size
+		if file.Name == "pack" {
+			span.SetAttributes(attribute.Int("ranges", cloneKitRangeCount(file.Size)))
+		}
+		g.Go(func() error {
+			return downloadCloneKitFile(downloadCtx, client, file, filepath.Join(staging, file.Name+".download"))
+		})
 	}
-	// Every worker and Git process has completed before staging can be removed.
-	if cleanupErr := os.RemoveAll(staging); cleanupErr != nil {
-		stage = "cleanup"
-		// Canonical destination is independent. Leave interrupted staging for
-		// next clone-lock acquisition and continue canonical checkout.
+	if err := g.Wait(); err != nil {
+		return stage, err
 	}
-	if parent.Err() != nil {
-		outcome = "cancelled"
-		return false, parent.Err()
+	span.SetAttributes(attribute.Float64("download_seconds", time.Since(t).Seconds()), attribute.Int64("bytes", bytes))
+	stage = "verify"
+	t = time.Now()
+	for _, file := range m.Files {
+		if err := verifyCloneKitFile(ctx, file, m.PackChunks, filepath.Join(staging, file.Name+".download")); err != nil {
+			return stage, err
+		}
 	}
-	return false, nil
+	for _, file := range m.Files {
+		// Paths have been validated, but derive destinations from the pack ID.
+		name := "pack-" + m.packID + "." + file.Name
+		// Mirror caches may be shared by agents running as different users.
+		// Match Git's read-only pack permissions, respecting the host umask.
+		if err := os.Chmod(filepath.Join(staging, file.Name+".download"), 0o444&^osutil.Umask); err != nil {
+			return stage, errors.New("set pack permissions failed")
+		}
+		if err := os.Rename(filepath.Join(staging, file.Name+".download"), filepath.Join(staging, "objects", "pack", name)); err != nil {
+			return stage, errors.New("install pack data failed")
+		}
+	}
+	if err := runGit("--git-dir", staging, "cat-file", "-e", m.TipCommit+"^{commit}"); err != nil {
+		return stage, err
+	}
+	if err := runGit("--git-dir", staging, "fsck", "--connectivity-only", "--no-dangling", m.TipCommit); err != nil {
+		return stage, err
+	}
+	if err := runGit("--git-dir", staging, "update-ref", cloneKitAnchor, m.TipCommit); err != nil {
+		return stage, err
+	}
+	span.SetAttributes(attribute.Float64("verify_seconds", time.Since(t).Seconds()))
+	stage = "publish"
+	for _, config := range [][2]string{{"remote.origin.url", repository}, {"remote.origin.fetch", "+refs/*:refs/*"}, {"remote.origin.mirror", "true"}, {"remote.origin.tagOpt", "--no-tags"}} {
+		if err := runGit("--git-dir", staging, "config", config[0], config[1]); err != nil {
+			return stage, err
+		}
+	}
+	return stage, nil
 }
 
 type cloneKitFile struct {

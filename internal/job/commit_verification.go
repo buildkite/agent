@@ -5,15 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"time"
 
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/roko"
 	"github.com/buildkite/shellwords"
 )
 
-// ErrCommitVerificationFailed indicates that git has definitively determined
-// the commit is not on the specified branch. This is the security-relevant case.
+// ErrCommitVerificationFailed indicates that the requested revision cannot be
+// resolved to a commit, or that git has definitively determined the commit is
+// not on the specified branch. This is the security-relevant case.
 var ErrCommitVerificationFailed = errors.New("commit verification failed")
 
 // ErrCommitVerificationUnavailable indicates that git was unable to perform
@@ -33,10 +33,38 @@ const (
 // checkCommitOnBranch performs the actual git ancestry check, handling shallow
 // clones by deepening or unshallowing as needed. It returns:
 //   - nil if the commit is verified on the branch
-//   - ErrCommitVerificationFailed if the commit is definitively not on the branch
+//   - ErrCommitVerificationFailed if the revision cannot be resolved or the
+//     commit is definitively not on the branch
 //   - ErrCommitVerificationUnavailable if the check cannot be performed
+//
+// On success e.Commit holds the verified commit's object ID, so checkout uses
+// the same commit that was verified.
 func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 	e.shell.Commentf("Verifying commit %q is on branch %q", e.Commit, e.Branch)
+
+	// Resolve the requested revision (a short hash, tag, branch or other name)
+	// to a commit ID once, before the temporary branch-tip ref below exists, and
+	// use that ID from here on. Otherwise a name that git also resolves to the
+	// temporary ref would be verified against the branch tip, then resolve to
+	// something else at checkout once the ref is deleted.
+	resolved, resolveErr := gitResolveCommit(ctx, e.shell, "", e.Commit)
+	if resolveErr != nil {
+		// git checkout falls back to origin's remote-tracking branch for a
+		// branch name with no local branch, so resolve the name the same way.
+		// The source fetch has usually just written that ref.
+		if fromOrigin, err := gitResolveCommit(ctx, e.shell, "", "refs/remotes/origin/"+e.Commit); err == nil {
+			resolved, resolveErr = fromOrigin, nil
+		}
+	}
+	if resolveErr == nil {
+		e.Commit = resolved
+	} else if !looksLikeObjectID(e.Commit) {
+		// Checkout couldn't resolve this name either.
+		return fmt.Errorf("%w: unable to resolve commit %q: %w", ErrCommitVerificationFailed, e.Commit, resolveErr)
+	}
+	// Otherwise the revision looks like a commit hash that a shallow clone may
+	// not have yet. A hash can't name the temporary ref, so it's safe to let the
+	// deepening loop below fetch it and pin it once it's verified.
 
 	// The build's branch usually isn't a local ref at this point: the checkout
 	// fetches the commit directly (detached HEAD) and only the repository's
@@ -108,11 +136,7 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 	// check adds, and a transient failure would otherwise degrade the whole check
 	// to "unavailable" (warn, never blocking) with no second chance, since
 	// verifyCommit returns nil and the outer checkout retry loop won't re-run it.
-	fetchErr := roko.NewRetrier(
-		roko.WithMaxAttempts(3),
-		roko.WithStrategy(roko.ExponentialSubsecond(time.Second)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(*roko.Retrier) error {
+	fetchErr := newGitOperationRetrier(3).DoWithContext(ctx, func(*roko.Retrier) error {
 		return fetchBranch()
 	})
 	if fetchErr != nil {
@@ -140,6 +164,13 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 
 		mergeBaseErr := e.shell.Command("git", "merge-base", "--is-ancestor", e.Commit, branchTip).Run(ctx)
 		if mergeBaseErr == nil {
+			if resolveErr != nil {
+				resolved, err := gitResolveCommit(ctx, e.shell, "", e.Commit)
+				if err != nil {
+					return fmt.Errorf("%w: unable to resolve verified commit %q: %w", ErrCommitVerificationUnavailable, e.Commit, err)
+				}
+				e.Commit = resolved
+			}
 			return nil // commit is reachable from the branch tip: verified
 		}
 		// A non-exit error (e.g. git failed to spawn) tells us nothing about
@@ -165,6 +196,12 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) error {
 
 	// All attempts exhausted, so verification is unavailable.
 	return fmt.Errorf("%w: unable to verify commit %q on branch %q after exhausting fetch strategies", ErrCommitVerificationUnavailable, e.Commit, e.Branch)
+}
+
+// looksLikeObjectID reports whether rev could be a full or abbreviated git
+// object ID (SHA-1 or SHA-256), which git accepts with at least 4 hex digits.
+func looksLikeObjectID(rev string) bool {
+	return len(rev) >= 4 && len(rev) <= 64 && strings.Trim(rev, "0123456789abcdefABCDEF") == ""
 }
 
 // stripShallowFetchFlags removes depth-limiting options from a git-fetch flag

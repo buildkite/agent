@@ -223,7 +223,7 @@ func TestResolveSparseCheckout_Modes(t *testing.T) {
 			git.Expect("--version").AndWriteToStdout(tt.gitVersion).AndExitWith(tt.gitVersionExit)
 			git.Expect("sparse-checkout").WithAnyArguments().NotCalled()
 
-			sc, err := executor.resolveSparseCheckout(t.Context())
+			sc, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode)
 			if err != nil {
 				t.Fatalf("executor.resolveSparseCheckout(ctx) error = %v, want nil", err)
 			}
@@ -300,7 +300,7 @@ func TestResolveSparseCheckout_InvalidMode(t *testing.T) {
 	git.Expect("--version").WithAnyArguments().NotCalled()
 	git.Expect("sparse-checkout").WithAnyArguments().NotCalled()
 
-	if _, err := executor.resolveSparseCheckout(t.Context()); err == nil {
+	if _, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode); err == nil {
 		t.Fatalf("executor.resolveSparseCheckout(ctx) error = nil, want non-nil")
 	}
 
@@ -376,7 +376,7 @@ func TestSetupSparseCheckout_VersionFallbackDisablesPriorSparseConfig(t *testing
 	git.Expect("config", "--worktree", "--list").AndWriteToStdout("").AndExitWith(0)
 	git.Expect("config", "--unset", "extensions.worktreeConfig").AndExitWith(0)
 
-	sc, err := executor.resolveSparseCheckout(t.Context())
+	sc, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode)
 	if err != nil {
 		t.Fatalf("executor.resolveSparseCheckout(ctx) error = %v, want nil", err)
 	}
