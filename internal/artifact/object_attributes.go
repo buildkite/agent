@@ -14,7 +14,7 @@ import (
 )
 
 var (
-	s3TagCharacters    = regexp.MustCompile(`^[\p{L}\p{Z}\p{N}_.:/=+\-]*$`)
+	s3TagCharacters    = regexp.MustCompile(`^[\p{L}\p{Z}\p{N}_.:/=+@\-]*$`)
 	azureTagCharacters = regexp.MustCompile(`^[a-zA-Z0-9 +\-./:=_]*$`)
 )
 
@@ -87,7 +87,7 @@ func validateObjectAttributes(provider string, attributes map[string]string) err
 				return errors.New("tag keys must be 1–128 UTF-16 units and values 0–256 UTF-16 units")
 			}
 			if !s3TagCharacters.MatchString(key) || !s3TagCharacters.MatchString(value) {
-				return errors.New("tags may contain Unicode letters, numbers, separators and _ . : / = + - only")
+				return errors.New("tags may contain Unicode letters, numbers, separators and _ . : / = + - @ only")
 			}
 		case "GCS":
 			if strings.HasPrefix(key, "google:") {

@@ -135,6 +135,7 @@ func TestObjectAttributeLimits(t *testing.T) {
 		{"S3 maximum", "s3", many(10), false},
 		{"S3 too many", "s3", many(11), true},
 		{"S3 encoding characters", "s3", `{"pipeline":"payments/api + jobs=3","empty":""}`, false},
+		{"S3 at sign in key and value", "s3", `{"owner@team":"team@example.com"}`, false},
 		{"S3 forbidden character", "s3", `{"team":"payments&api"}`, true},
 		{"S3 reserved prefix", "s3", `{"aws:team":"payments"}`, true},
 		{"S3 empty key", "s3", `{"":"payments"}`, true},
