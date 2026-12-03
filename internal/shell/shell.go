@@ -154,6 +154,31 @@ func (s *Shell) CloneWithStdin(r io.Reader) *Shell {
 	}
 }
 
+// InDir returns a shell for running commands in path without changing s's
+// working directory. It shares the environment and logging configuration but
+// tracks its own running process.
+func (s *Shell) InDir(path string) (*Shell, error) {
+	if !filepath.IsAbs(path) {
+		path = filepath.Join(s.wd, path)
+	}
+	if _, err := os.Stat(path); err != nil {
+		return nil, err
+	}
+	return &Shell{
+		Logger:            s.Logger,
+		Env:               s.Env,
+		commandLog:        s.commandLog,
+		debug:             s.debug,
+		dryRun:            s.dryRun,
+		interruptSignal:   s.interruptSignal,
+		pty:               s.pty,
+		signalGracePeriod: s.signalGracePeriod,
+		stdin:             s.stdin,
+		stdout:            s.stdout,
+		wd:                path,
+	}, nil
+}
+
 // Getwd returns the current working directory of the shell
 func (s *Shell) Getwd() string {
 	return s.wd

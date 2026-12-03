@@ -109,6 +109,18 @@ func URLCredentials(rawURL string) string {
 	return u.String()
 }
 
+// URL returns rawURL with its userinfo and query masked, for logging a URL
+// that may carry credentials, such as the signature in a presigned storage URL.
+func URL(rawURL string) string {
+	masked := URLCredentials(rawURL)
+	u, err := url.Parse(masked)
+	if err != nil || u.RawQuery == "" {
+		return masked
+	}
+	u.RawQuery = string(Redacted(nil))
+	return u.String()
+}
+
 // urlUserinfo matches a URL from its start to the "@" that follows the
 // username and password, so only that part is replaced and the host and path
 // stay readable.

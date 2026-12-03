@@ -270,8 +270,8 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 			// Mask URLs in the refused value from the job, but not in the
 			// operator's patterns, which masking would corrupt. Mask before
 			// sizing, because masking can shorten the value.
-			detail := fmt.Sprintf("This agent rejected the job because its --%s option does not allow it: %s has no match in %s. %s",
-				option.option, maskURLs(noMatch.value), noMatch.patterns, fix)
+			detail := fmt.Sprintf("This agent rejected the job because its --%s option does not allow it: %s. %s",
+				option.option, noMatch.describe(maskURLs(noMatch.value)), fix)
 			r.reportJobError(ctx, "buildkite.job_rejected", jobapi.CapturedErrorMessage(detail, fallback))
 		}
 
@@ -380,14 +380,22 @@ func validateEnv(env map[string]string, allowedVariablePatterns []*regexp.Regexp
 	return nil
 }
 
-// noMatchError is returned for a job value that no allowlist pattern matches.
+// noMatchError is returned for a job value that the allowlist refuses.
 type noMatchError struct {
 	value    string
 	patterns []*regexp.Regexp
+	// dotSegment is set when value matches but has a ".." path segment.
+	dotSegment bool
 }
 
-func (e *noMatchError) Error() string {
-	return fmt.Sprintf("%s has no match in %s", e.value, e.patterns)
+func (e *noMatchError) Error() string { return e.describe(e.value) }
+
+// describe explains the refusal, naming value in place of the refused value.
+func (e *noMatchError) describe(value string) string {
+	if e.dotSegment {
+		return fmt.Sprintf("%s has a \"..\" path segment or invalid percent-encoding, which isn't allowed because Git can resolve it to a repository the patterns don't match", value)
+	}
+	return fmt.Sprintf("%s has no match in %s", value, e.patterns)
 }
 
 // invalidPluginsError is returned when the job's plugins are not valid JSON,
@@ -419,8 +427,8 @@ func (r *JobRunner) validatePlugins() error {
 	for _, plugin := range ps {
 		source := plugin.FullSource()
 		patterns := r.conf.AgentConfiguration.AllowedPlugins
-		if !job.MatchesAllowedPatterns(patterns, source) {
-			return &noMatchError{value: source, patterns: patterns}
+		if !job.PluginAllowed(patterns, source) {
+			return &noMatchError{value: source, patterns: patterns, dotSegment: job.MatchesAllowedPatterns(patterns, source)}
 		}
 	}
 

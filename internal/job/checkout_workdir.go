@@ -43,7 +43,7 @@ func (e *Executor) prepareCheckoutWorkdir(
 
 	existingGitDir := filepath.Join(e.shell.Getwd(), ".git")
 	if osutil.FileExists(existingGitDir) {
-		if _, err := e.updateRemoteURL(ctx, "", e.Repository); err != nil {
+		if _, err := updateRemoteURL(ctx, e.shell, "", e.Repository); err != nil {
 			return fmt.Errorf("setting origin: %w", err)
 		}
 
