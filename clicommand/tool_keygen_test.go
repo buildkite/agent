@@ -14,26 +14,33 @@ import (
 )
 
 // TestKeygenSignVerifyMLDSA drives `tool keygen` and `tool sign` end to end
-// with a post-quantum algorithm, then verifies the signed step with the public
+// with a post-quantum algorithm (ML-DSA-87 by default), then verifies the signed step with the public
 // keyset loaded the same way `agent start` loads its verification keyset.
 func TestKeygenSignVerifyMLDSA(t *testing.T) {
 	// No t.Parallel(): see the comment in TestSignOfflineMergesPipelineLevelSecrets.
 
-	for _, alg := range []string{"ML-DSA-65", "ML-DSA-87"} {
-		t.Run(alg, func(t *testing.T) {
+	for _, tc := range []struct{ name, algFlag, wantAlg string }{
+		{name: "ML-DSA-65", algFlag: "ML-DSA-65", wantAlg: "ML-DSA-65"},
+		{name: "default", algFlag: "", wantAlg: "ML-DSA-87"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			privPath := filepath.Join(dir, "private.json")
 			pubPath := filepath.Join(dir, "public.json")
 
 			keygen := *ToolKeygenCommand
 			app := &cli.Command{Name: "buildkite-agent", Commands: []*cli.Command{&keygen}, Writer: io.Discard, ErrWriter: io.Discard}
-			if err := app.Run(t.Context(), []string{
+			args := []string{
 				"buildkite-agent", "keygen",
-				"--alg", alg,
 				"--key-id", "pq-key",
 				"--private-jwks-file", privPath,
 				"--public-jwks-file", pubPath,
-			}); err != nil {
+			}
+			if tc.algFlag != "" {
+				args = append(args, "--alg", tc.algFlag)
+			}
+
+			if err := app.Run(t.Context(), args); err != nil {
 				t.Fatalf("tool keygen error = %v, want success", err)
 			}
 
@@ -62,8 +69,8 @@ func TestKeygenSignVerifyMLDSA(t *testing.T) {
 			if !ok {
 				t.Fatalf("Steps[0] = %T, want *pipeline.CommandStep", signed.Steps[0])
 			}
-			if step.Signature == nil || step.Signature.Algorithm != alg {
-				t.Fatalf("step.Signature = %+v, want algorithm %q", step.Signature, alg)
+			if step.Signature == nil || step.Signature.Algorithm != tc.wantAlg {
+				t.Fatalf("step.Signature = %+v, want algorithm %q", step.Signature, tc.wantAlg)
 			}
 
 			verificationJWKS, err := parseAndValidateJWKS(t.Context(), "verification", pubPath)

@@ -45,7 +45,7 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 		&cli.StringFlag{
 			Name:    "alg",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_KEYGEN_ALG"),
-			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'EdDSA'. Valid algorithms are: %v", jwkutil.ValidSigningAlgorithms),
+			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'ML-DSA-87'. Valid algorithms are: %v. We recommend against 'EdDSA', which isn't resistant to quantum computers", jwkutil.ValidSigningAlgorithms),
 		},
 		&cli.StringFlag{
 			Name:    "key-id",
@@ -70,8 +70,12 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 		defer done()
 
 		if cfg.Alg == "" {
-			cfg.Alg = "EdDSA"
+			cfg.Alg = jwa.MLDSA87().String()
 			l.Infof("No algorithm provided, using %s", cfg.Alg)
+		}
+
+		if cfg.Alg == jwa.EdDSA().String() {
+			l.Warnf("We recommend against using EdDSA keys, as EdDSA isn't resistant to quantum computers. Consider %s instead.", jwa.MLDSA87())
 		}
 
 		if cfg.KeyID == "" {
