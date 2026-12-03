@@ -472,6 +472,9 @@ func validateFileKey(key string) error {
 	return nil
 }
 
+// syncDir fsyncs dirPath so that renames into it are durable on POSIX.
+// It is a no-op on Windows: FlushFileBuffers needs a writable handle,
+// which Go can't open for a directory, and NTFS journals metadata anyway.
 func syncDir(dirPath string) error {
 	if runtime.GOOS == "windows" {
 		return nil
@@ -480,6 +483,6 @@ func syncDir(dirPath string) error {
 	if err != nil {
 		return err
 	}
-	defer dir.Close()
+	defer func() { _ = dir.Close() }()
 	return dir.Sync()
 }
