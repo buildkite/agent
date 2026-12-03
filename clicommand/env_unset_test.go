@@ -51,3 +51,28 @@ func TestEnvUnsetStdin(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvUnsetInvalidInputFormat(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		input string
+		args  []string
+	}{
+		{name: "direct arg", args: []string{"unset", "--input-format=yaml", "LLAMA"}},
+		{name: "stdin", input: "LLAMA\n", args: []string{"unset", "--input-format=yaml", "-"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobEnv := env.FromMap(map[string]string{"LLAMA": "Kuzco"})
+			setupEnvCommandTest(t, tc.input, jobEnv)
+
+			cmd := *EnvUnsetCommand
+			err := cmd.Run(t.Context(), tc.args)
+			if err == nil || !strings.Contains(err.Error(), `invalid input format "yaml"`) {
+				t.Fatalf("env unset error = %v, want invalid input format error", err)
+			}
+			if _, exists := jobEnv.Get("LLAMA"); !exists {
+				t.Error("LLAMA was unset despite invalid input format")
+			}
+		})
+	}
+}
