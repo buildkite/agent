@@ -99,6 +99,11 @@ var MetaDataGetCommand = &cli.Command{
 			// We also use `IsSet` instead of `cfg.Default != ""`
 			// to allow people to use a default of a blank string.
 			if resp != nil && resp.StatusCode == 404 && c.IsSet("default") {
+				l.Debugf(
+					"No meta-data value exists with key %q, returning the supplied default %q",
+					cfg.Key,
+					cfg.Default,
+				)
 				_, _ = fmt.Fprintln(c.Root().Writer, cfg.Default)
 				return nil
 			}
