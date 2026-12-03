@@ -302,19 +302,19 @@ func isRefSuppressingFetchFlag(flag string) bool {
 	return false
 }
 
-// verifyCommit ensures that the commit we are asked to build exists and is
-// reachable on the branch we are given.
-func (e *Executor) verifyCommit(ctx context.Context) error {
+// verifyCommit reports whether the commit was confirmed to be reachable on
+// the requested branch. A skipped or inconclusive check can return false, nil.
+func (e *Executor) verifyCommit(ctx context.Context) (bool, error) {
 	switch e.GitCommitVerification {
 	case GitCommitVerificationOff:
 		e.shell.Commentf("Skipping commit verification: mode is off")
-		return nil
+		return false, nil
 	case GitCommitVerificationStrict, GitCommitVerificationFailClosed, "":
 		// The zero value is treated as strict for programmatic ExecutorConfig
 		// consumers. The CLI rejects empty values, and only explicit off skips.
 		// Continue below.
 	default:
-		return fmt.Errorf(
+		return false, fmt.Errorf(
 			"invalid git commit verification mode %q (must be %q, %q or %q)",
 			e.GitCommitVerification,
 			GitCommitVerificationStrict,
@@ -325,25 +325,24 @@ func (e *Executor) verifyCommit(ctx context.Context) error {
 
 	if reason := e.commitVerificationSkipReason(); reason != "" {
 		if e.GitCommitVerification == GitCommitVerificationFailClosed {
-			return fmt.Errorf("%w: %s (fail-closed mode)", ErrCommitVerificationUnavailable, reason)
+			return false, fmt.Errorf("%w: %s (fail-closed mode)", ErrCommitVerificationUnavailable, reason)
 		}
 		e.shell.Commentf("Skipping commit verification: %s", reason)
-		return nil
+		return false, nil
 	}
 
 	err := e.checkCommitOnBranch(ctx)
 	if err == nil {
-		e.commitVerified = true
-		return nil
+		return true, nil
 	}
 
 	if errors.Is(err, ErrCommitVerificationFailed) || e.GitCommitVerification == GitCommitVerificationFailClosed {
-		return err
+		return false, err
 	}
 
 	// Strict preserves the availability-first behavior for inconclusive checks.
 	e.shell.Warningf("%s", err)
-	return nil
+	return false, nil
 }
 
 func (e *Executor) commitVerificationSkipReason() string {
