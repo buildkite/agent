@@ -794,9 +794,9 @@ func newExistingCheckoutRemoteMirrorExecutor(
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
-			e.checkoutRoot = nil
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
+			e.checkoutDir.root = nil
 		}
 	})
 	return e, remoteMirrorAttempt{

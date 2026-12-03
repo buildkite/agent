@@ -244,7 +244,7 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 				}
 				checkout := filepath.Join(root, fmt.Sprintf("checkout-%d", attempt))
 				e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
-				if err := e.createCheckoutDir(); err != nil {
+				if err := e.checkoutDir.create(e.shell, checkout); err != nil {
 					t.Fatal(err)
 				}
 				if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
