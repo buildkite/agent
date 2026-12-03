@@ -135,10 +135,19 @@ type streamLoopState struct {
 }
 
 // becomeUnhealthy logs (once per outage) that the stream is unavailable.
-func (a *streamLoopState) becomeUnhealthy(reason error) {
+func (a *streamLoopState) becomeUnhealthy(ctx context.Context, reason error) {
 	a.logger.Debugf("[runStreamingPingLoop] Becoming unhealthy: %v", reason)
 	if !a.unhealthySince.IsZero() {
 		return
+	}
+
+	// Stopping the agent cancels the stream, which isn't an outage.
+	select {
+	case <-a.stop:
+		return
+	case <-ctx.Done():
+		return
+	default:
 	}
 
 	a.unhealthySince = time.Now()
@@ -178,7 +187,7 @@ func (a *streamLoopState) startStream(ctx, streamCtx context.Context) error {
 			return err
 		}
 		// Fast fallback to the ping loop
-		a.becomeUnhealthy(err)
+		a.becomeUnhealthy(ctx, err)
 		select {
 		case a.outCh <- actionMessage{unhealthy: true}:
 			a.logger.Debugf("[runStreamingPingLoop] Unhealthy message sent to debouncer")
@@ -232,11 +241,11 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 			return errInternalBreak
 		}
 		// It's some other error. Go unhealthy, which unblocks the ping loop.
-		a.becomeUnhealthy(streamErr)
+		a.becomeUnhealthy(ctx, streamErr)
 		amsg.unhealthy = true
 
 	case msg == nil:
-		a.becomeUnhealthy(errors.New("ping stream yielded a nil message"))
+		a.becomeUnhealthy(ctx, errors.New("ping stream yielded a nil message"))
 		amsg.unhealthy = true
 
 	default:
@@ -260,7 +269,7 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 		case *agentedgev1.StreamPingsResponse_JobAssigned:
 			amsg.jobID = act.JobAssigned.GetJob().GetId()
 			if amsg.jobID == "" {
-				a.becomeUnhealthy(errors.New("ping stream yielded a JobAssigned message with nil job or empty job ID"))
+				a.becomeUnhealthy(ctx, errors.New("ping stream yielded a JobAssigned message with nil job or empty job ID"))
 				amsg.unhealthy = true
 			}
 

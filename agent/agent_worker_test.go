@@ -1237,6 +1237,7 @@ func TestAgentWorker_Streaming_LogsOnlyHealthChanges(t *testing.T) {
 	}
 
 	resume := &agentedgev1.StreamPingsResponse{Action: &agentedgev1.StreamPingsResponse_Resume{}}
+	streamBlocked := make(chan struct{})
 	var connections atomic.Int32
 	agent.PingStreamHandler = func(ctx context.Context, req *connect.Request[agentedgev1.StreamPingsRequest], resp *connect.ServerStream[agentedgev1.StreamPingsResponse]) error {
 		connection := connections.Add(1)
@@ -1262,9 +1263,13 @@ func TestAgentWorker_Streaming_LogsOnlyHealthChanges(t *testing.T) {
 			return resp.Send(resume)
 
 		case 6:
-			return resp.Send(&agentedgev1.StreamPingsResponse{
-				Action: &agentedgev1.StreamPingsResponse_Disconnect{},
-			})
+			// Stopping the agent cancels a healthy stream, which isn't an outage.
+			if err := resp.Send(resume); err != nil {
+				return err
+			}
+			close(streamBlocked)
+			<-ctx.Done()
+			return ctx.Err()
 
 		default:
 			return connect.NewError(connect.CodeInternal, fmt.Errorf("unexpected stream connection %d", connection))
@@ -1293,6 +1298,11 @@ func TestAgentWorker_Streaming_LogsOnlyHealthChanges(t *testing.T) {
 		},
 	)
 	worker.noWaitBetweenPingsForTesting = true
+
+	go func() {
+		<-streamBlocked
+		worker.StopUngracefully()
+	}()
 
 	if err := worker.Start(t.Context(), nil); err != nil {
 		t.Errorf("worker.Start() error = %v, want nil", err)
