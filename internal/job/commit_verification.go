@@ -91,7 +91,7 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 	//
 	// Build the fetch argument vector directly rather than going through gitFetch:
 	// gitFetch runs shellwords.Split on every refspec, which mangles a branch name
-	// containing shell metacharacters (quotes are legal in git refs). a.Branch is
+	// containing shell metacharacters (quotes are legal in git refs). Branch is
 	// externally controlled, so a split ref could target the wrong branch or fail
 	// to parse, silently degrading verification to "unavailable" (warn, never
 	// blocking) and defeating the qualification above.

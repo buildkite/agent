@@ -76,12 +76,13 @@ func (a *gitCheckoutAttempt) resolveCommit(ctx context.Context) {
 		a.shell.Warningf("BUILDKITE_COMMIT was empty")
 		return
 	}
-	// Resolve a.Commit rather than the env value: commit verification pins
-	// a.Commit to the commit it verified and checked out, and the original name
-	// isn't guaranteed to resolve to that commit.
-	cmdOut, err := a.shell.Command("git", "rev-parse", a.Commit).RunAndCaptureStdout(ctx)
+	// Resolve checkoutCommit() rather than the env value: it is the commit
+	// verification pinned and checked out, and the original name isn't
+	// guaranteed to resolve to that commit.
+	commit := a.checkoutCommit()
+	cmdOut, err := a.shell.Command("git", "rev-parse", commit).RunAndCaptureStdout(ctx)
 	if err != nil {
-		a.shell.Warningf("Error running git rev-parse %q: %v", a.Commit, err)
+		a.shell.Warningf("Error running git rev-parse %q: %v", commit, err)
 		return
 	}
 	trimmedCmdOut := strings.TrimSpace(string(cmdOut))

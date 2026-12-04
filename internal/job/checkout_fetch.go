@@ -15,7 +15,7 @@ import (
 type refspecKind string
 
 const (
-	// a.RefSpec is set, overriding all other fetch behaviour
+	// RefSpec is set, overriding all other fetch behaviour
 	refspecCustom refspecKind = "custom"
 
 	// GitHub PR build using the speculative merge ref (refs/pull/N/merge)
@@ -24,7 +24,7 @@ const (
 	// GitHub PR build using the PR's head ref (refs/pull/N/head)
 	refspecGithubPRHead refspecKind = "github-pr-head"
 
-	// No specific commit is known (a.Commit == "HEAD"), so fetch the branch's remote HEAD
+	// No specific commit is known (Commit == "HEAD"), so fetch the branch's remote HEAD
 	refspecBranch refspecKind = "branch"
 
 	// Default: a specific commit is known, so fetch and checkout it directly
@@ -181,7 +181,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 
 			// If we know the commit, also fetch it directly. The commit might not be in the history of `refspec` if there
 			// have been force pushes to the pull request, so this ensures we have it.
-			// Note: this is the typical case a.Commit != HEAD.
+			// Note: this is the typical case Commit != HEAD.
 			refspecs = append(refspecs, a.Commit)
 			// We aim to eliminate network round-trip as much as possible so we use a single git fetch here.
 			var fetchErr error

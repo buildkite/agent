@@ -17,25 +17,35 @@ import (
 )
 
 // gitCheckoutAttempt performs the Git work for one default checkout. It does
-// not own hooks, retries, or job teardown, and it reports its results instead
-// of modifying the Executor. It does change the shared shell: it sets
-// BUILDKITE_REPO_MIRROR and BUILDKITE_COMMIT, and it can delete, recreate, and
-// change into the checkout directory, which replaces the checkout root.
+// not own hooks, retries, or job teardown. It records the pinned commit,
+// whether verification passed, and mirror snapshot dirs in fields for the
+// caller to apply, but it changes some shared state in place: it sets
+// BUILDKITE_REPO_MIRROR and BUILDKITE_COMMIT in the shell, and it can delete,
+// recreate, and change into the checkout directory, which replaces the
+// Executor's checkout root.
 type gitCheckoutAttempt struct {
-	// ExecutorConfig is a copy, so pinning Commit does not change the Executor.
+	// ExecutorConfig is a copy of the Executor's config. Treat it as
+	// read-only: writes to it are not seen by the Executor.
 	ExecutorConfig
 
 	shell               *shell.Shell
 	checkoutDir         *checkoutDirectory
 	canonicalRepository string
 	snapshotMirrors     bool
-	snapshotDirs        []string
-}
 
-type checkoutAttemptResult struct {
+	// Results, kept even when run fails.
 	pinnedCommit string
 	verified     bool
 	snapshotDirs []string
+}
+
+// checkoutCommit returns the commit verification pinned, or the build's
+// commit when nothing has been pinned yet.
+func (a *gitCheckoutAttempt) checkoutCommit() string {
+	if a.pinnedCommit != "" {
+		return a.pinnedCommit
+	}
+	return a.Commit
 }
 
 func (a *gitCheckoutAttempt) traceOpSpan(ctx context.Context, name string) (trace.Span, context.Context) {
@@ -46,11 +56,9 @@ func (a *gitCheckoutAttempt) traceOp(ctx context.Context, name string, fn func(c
 	return traceOp(ctx, a.TracingBackend, name, fn)
 }
 
-// run operates in the shell's prepared working directory. It returns any
-// results produced before an error so the caller can retry or tear down.
-func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remoteMirrorURL string) (result checkoutAttemptResult, retErr error) {
-	defer func() { result.snapshotDirs = a.snapshotDirs }()
-
+// run operates in the shell's prepared working directory. Results recorded
+// before an error stay on the attempt so the caller can retry or tear down.
+func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", a.TracingBackend)
 	span.SetAttributes(
 		attribute.String("checkout.repo_name", redact.URLCredentials(a.Repository)),
@@ -71,15 +79,15 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// leave an earlier entry that a HEAD checkout would mistake for this build.
 	gitFetchFlags, err := shellwords.Split(a.GitFetchFlags)
 	if err != nil {
-		return result, fmt.Errorf("splitting --git-fetch-flags %q: %w", a.GitFetchFlags, err)
+		return fmt.Errorf("splitting --git-fetch-flags %q: %w", a.GitFetchFlags, err)
 	}
 	if a.Commit == "HEAD" && hasAppendFetchFlags(gitFetchFlags) {
-		return result, errAppendFetchHead
+		return errAppendFetchHead
 	}
 
 	sshKeyPath, cleanupSSHKey, err := a.prepareGitSSHKey()
 	if err != nil {
-		return result, fmt.Errorf("preparing git ssh key: %w", err)
+		return fmt.Errorf("preparing git ssh key: %w", err)
 	}
 	if cleanupSSHKey != nil {
 		defer func() {
@@ -106,7 +114,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		tracetools.FinishWithError(mirrorSpan, err)
 
 		if err != nil {
-			return result, fmt.Errorf("getting/updating git mirror: %w", err)
+			return fmt.Errorf("getting/updating git mirror: %w", err)
 		}
 		a.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
 	}
@@ -114,14 +122,14 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
 	sparse, err := resolveSparseCheckout(ctx, a.shell, a.GitSparseCheckoutPaths, a.GitSparseCheckoutMode)
 	if err != nil {
-		return result, err
+		return err
 	}
 
 	// Split the git clone flags into an array of strings, so we can append
 	// additional flags if needed (e.g., --reference, --dissociate, --sparse, --filter=blob:none).
 	gitCloneFlags, err := shellwords.Split(a.GitCloneFlags)
 	if err != nil {
-		return result, fmt.Errorf("splitting --git-clone-flags %q: %w", a.GitCloneFlags, err)
+		return fmt.Errorf("splitting --git-clone-flags %q: %w", a.GitCloneFlags, err)
 	}
 
 	// Snapshot whether the user supplied their own --filter before we
@@ -141,7 +149,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		tracingBackend: a.TracingBackend,
 	}
 	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, gitCloneFlags, userSuppliedCloneFilter); err != nil {
-		return result, err
+		return err
 	}
 
 	// Git clean prior to checkout, we do this even if submodules have been
@@ -158,7 +166,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		}
 		return nil
 	}); err != nil {
-		return result, err
+		return err
 	}
 
 	// Install LFS filter before fetch so the filter is registered before any
@@ -168,7 +176,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		if err := a.traceOp(ctx, "git.lfs.install", func(ctx context.Context) error {
 			return a.shell.Command("git", "lfs", "install", "--local").Run(ctx)
 		}); err != nil {
-			return result, fmt.Errorf("installing git lfs filter: %w", err)
+			return fmt.Errorf("installing git lfs filter: %w", err)
 		}
 	}
 
@@ -178,20 +186,19 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		!userSuppliedCloneFilter &&
 		!hasPartialFilterFlags(gitFetchFlags)
 	if err := a.fetchSource(ctx, addBloblessFilter, &attempt); err != nil {
-		return result, err
+		return err
 	}
 
 	verifySpan, verifyCtx := a.traceOpSpan(ctx, "git.verify_commit")
 	pinnedCommit, verified, err := a.verifyCommit(verifyCtx)
 	tracetools.FinishWithError(verifySpan, err)
-	result.pinnedCommit = pinnedCommit
-	if pinnedCommit != "" {
-		a.Commit = pinnedCommit
-	}
+	// Keep the pin even when verification fails, so a retry checks out the
+	// same commit. Only record verified on success.
+	a.pinnedCommit = pinnedCommit
 	if err != nil {
-		return result, err
+		return err
 	}
-	result.verified = verified
+	a.verified = verified
 
 	sparseSpan, sparseCtx := a.traceOpSpan(ctx, "git.sparse_checkout")
 	sparseMode := "none"
@@ -208,24 +215,25 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	tracetools.FinishWithError(sparseSpan, err)
 
 	if err != nil {
-		return result, err
+		return err
 	}
 
 	gitCheckoutFlags := a.GitCheckoutFlags
 
 	if err := a.traceOp(ctx, "git.checkout", func(ctx context.Context) error {
-		if a.Commit == "HEAD" {
+		commit := a.checkoutCommit()
+		if commit == "HEAD" {
 			if err := gitCheckout(ctx, a.shell, gitCheckoutFlags, "FETCH_HEAD"); err != nil {
 				return fmt.Errorf("checking out FETCH_HEAD: %w", err)
 			}
 		} else {
-			if err := gitCheckout(ctx, a.shell, gitCheckoutFlags, a.Commit); err != nil {
-				return fmt.Errorf("checking out commit %q: %w", a.Commit, err)
+			if err := gitCheckout(ctx, a.shell, gitCheckoutFlags, commit); err != nil {
+				return fmt.Errorf("checking out commit %q: %w", commit, err)
 			}
 		}
 		return nil
 	}); err != nil {
-		return result, err
+		return err
 	}
 
 	gitSubmodules := false
@@ -243,7 +251,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 
 	if gitSubmodules {
 		if err := a.updateGitSubmodules(ctx); err != nil {
-			return result, err
+			return err
 		}
 	}
 
@@ -284,7 +292,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 			// to LFS paths that are still in the sparse working tree.
 			paths, err := a.materializedLFSPaths(ctx)
 			if err != nil {
-				return result, err
+				return err
 			}
 			lfsArgs.CheckoutPaths = &paths
 			a.shell.Commentf("Fetching all Git LFS objects; checking out %d path(s) present in the sparse working tree (%s mode)", len(paths), sparse.mode)
@@ -292,7 +300,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		if err := a.traceOp(ctx, "git.lfs.fetch", func(ctx context.Context) error {
 			return gitLFSFetchCheckout(ctx, lfsArgs)
 		}); err != nil {
-			return result, err
+			return err
 		}
 	}
 
@@ -313,18 +321,18 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		}
 		return nil
 	}); err != nil {
-		return result, err
+		return err
 	}
 
 	if _, hasToken := a.shell.Env.Get("BUILDKITE_AGENT_ACCESS_TOKEN"); !hasToken {
 		a.shell.Warningf("Skipping sending Git information to Buildkite as $BUILDKITE_AGENT_ACCESS_TOKEN is missing")
-		return result, nil
+		return nil
 	}
 
 	// resolve BUILDKITE_COMMIT based on the local git repo
 	a.resolveCommit(ctx)
 
-	return result, nil
+	return nil
 }
 
 func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (string, error) {
@@ -340,7 +348,7 @@ func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repositor
 	req := mirrorRequest{
 		repository:  repository,
 		mainRepo:    repository == a.Repository,
-		commit:      a.Commit,
+		commit:      a.checkoutCommit(),
 		accelerator: attempt,
 		snapshot:    a.snapshotMirrors,
 	}

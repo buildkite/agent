@@ -363,14 +363,15 @@ func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(contex
 }
 
 func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) error {
-	result, err := e.newGitCheckoutAttempt().run(ctx, previousAttempts, remoteMirrorURL)
+	attempt := e.newGitCheckoutAttempt()
+	err := attempt.run(ctx, previousAttempts, remoteMirrorURL)
 	// Apply partial results even on failure: retries must use the same pin,
 	// and job teardown owns snapshots from every attempt.
-	if result.pinnedCommit != "" {
-		e.Commit = result.pinnedCommit
+	if attempt.pinnedCommit != "" {
+		e.Commit = attempt.pinnedCommit
 	}
-	e.commitVerified = e.commitVerified || result.verified
-	e.cleanupDirs = append(e.cleanupDirs, result.snapshotDirs...)
+	e.commitVerified = e.commitVerified || attempt.verified
+	e.cleanupDirs = append(e.cleanupDirs, attempt.snapshotDirs...)
 	return err
 }
 
