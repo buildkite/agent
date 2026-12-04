@@ -45,7 +45,7 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 		&cli.StringFlag{
 			Name:    "alg",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_KEYGEN_ALG"),
-			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'ML-DSA-87'. Valid algorithms are: %v. We recommend against 'EdDSA', which isn't resistant to quantum computers", jwkutil.ValidSigningAlgorithms),
+			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'ML-DSA-87'. Valid algorithms are: %v. We recommend against 'EdDSA', which recent advances in cryptanalysis may have weakened", jwkutil.ValidSigningAlgorithms),
 		},
 		&cli.StringFlag{
 			Name:    "key-id",
@@ -74,10 +74,6 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 			l.Infof("No algorithm provided, using %s", cfg.Alg)
 		}
 
-		if cfg.Alg == jwa.EdDSA().String() {
-			l.Warnf("We recommend against using EdDSA keys, as EdDSA isn't resistant to quantum computers. Consider %s instead.", jwa.MLDSA87())
-		}
-
 		if cfg.KeyID == "" {
 			cfg.KeyID = petname.Generate(2, "-")
 			l.Infof("No key ID provided, using a randomly generated one: %s", cfg.KeyID)
@@ -90,6 +86,12 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 
 		if !slices.Contains(jwkutil.ValidSigningAlgorithms, sigAlg) {
 			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, jwkutil.ValidSigningAlgorithms)
+		}
+
+		// NewKeyPair generates RSA keys big enough not to be weakened, so the
+		// algorithm alone decides this.
+		if reason := describeWeakness(jwkutil.KeyWeakness(sigAlg, nil)); reason != "" {
+			l.Warnf("The new key (%s) %s, so we recommend %s (the default) for new keys.", sigAlg, reason, jwa.MLDSA87())
 		}
 
 		priv, pub, err := jwkutil.NewKeyPair(cfg.KeyID, sigAlg)

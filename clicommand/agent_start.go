@@ -1232,6 +1232,8 @@ var AgentStartCommand = &cli.Command{
 			l.Infof("Connecting to custom endpoint %s", redact.URLCredentials(cfg.Endpoint))
 		}
 
+		warnIfVerificationKeysWeakened(l, verificationJWKS)
+
 		if !agentConf.SSHKeyscan {
 			l.Infof("Strict SSH host key checking has been enabled")
 		}
