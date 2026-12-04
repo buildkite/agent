@@ -33,9 +33,8 @@ type mirrorRequest struct {
 	mainRepo   bool
 	commit     string
 	branch     string
-	refKind    refspecKind
-	refspec    string // custom or GitHub pull request refspec
-	headRefs   []string
+	// fetch is what to fetch into the mirror; set only for the main repo.
+	fetch fetchPlan
 	// speculative is nil for submodule mirrors, which never speculate.
 	speculative *speculativeAttempt
 	snapshot    bool
@@ -163,7 +162,7 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 		if err := m.create(ctx, sh, req, mirrorDir, stagingDir, stagingCleanupErr); err != nil {
 			return mirrorReference{}, err
 		}
-		return m.finishUpdate(ctx, sh, req, mirrorDir, req.lfsRefs())
+		return m.finishUpdate(ctx, sh, req, mirrorDir, req.fetch.revisionRefs(req.commit))
 	}
 
 	// If it exists, immediately release the clone lock.
@@ -198,7 +197,7 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 		}
 	}()
 
-	lfsRefs := req.lfsRefs()
+	lfsRefs := req.fetch.revisionRefs(req.commit)
 	commitAlreadyPresent := false
 	if req.mainRepo {
 		// Another process may have fetched the commit while we waited for the lock.
@@ -257,23 +256,23 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 
 	if req.mainRepo && !commitAlreadyPresent && !remoteMirrorHit {
 		var refspecs []string
-		var retry, isMergeRefspec bool
+		var retry bool
 		fetch := gitFetch
 
-		switch req.refKind {
+		switch req.fetch.kind {
 		case refspecCustom:
 			// If a custom refspec is provided, use it instead of the branch
-			m.shell.Commentf("Fetching and mirroring custom refspec %s", req.refspec)
-			refspecs = []string{req.refspec}
+			m.shell.Commentf("Fetching and mirroring custom refspec %s", req.fetch.ref)
+			refspecs = []string{req.fetch.ref}
 		case refspecGithubPRMerge, refspecGithubPRHead:
-			refspecs = []string{req.refspec}
-			if req.refKind == refspecGithubPRMerge {
+			refspecs = []string{req.fetch.ref}
+			if req.fetch.kind == refspecGithubPRMerge {
 				// As in fetchSource: a missing merge ref usually means a real
 				// merge conflict, so fail fast rather than retrying for ~2m.
 				m.shell.Commentf("Fetching and mirroring pull request merge commit from GitHub")
-				isMergeRefspec = true
 			} else {
 				m.shell.Commentf("Fetching and mirroring pull request head from GitHub")
+				// Unlike fetchSource, retry even when the commit is known.
 				retry = true
 				if req.commit != "" && req.commit != "HEAD" {
 					fetch = func(ctx context.Context, args gitFetchArgs) error {
@@ -286,7 +285,7 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 			// Use the workspace's HEAD fetch rules so a tag cannot shadow
 			// a branch with the same name.
 			fetch = func(ctx context.Context, args gitFetchArgs) error {
-				return gitFetchHeadRef(ctx, req.headRefs, args)
+				return gitFetchHeadRef(ctx, req.fetch.headRefs, args)
 			}
 		}
 
@@ -300,7 +299,7 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 				Retry:      retry,
 			})
 		}); err != nil {
-			return mirrorReference{}, fmt.Errorf("%w%s", err, prMergeRefspecHint(isMergeRefspec))
+			return mirrorReference{}, fmt.Errorf("%w%s", err, req.fetch.failureHint())
 		}
 		if req.commit == "HEAD" {
 			// Match the workspace checkout: use this fetch's resolved ref,

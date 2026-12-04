@@ -46,28 +46,6 @@ func (a *gitCheckoutAttempt) mirrorLFSCacheEnabled() bool {
 	return a.GitLFSEnabled && a.GitMirrorsLFSCache
 }
 
-// lfsRefs selects the job revision in a freshly cloned mirror, which has
-// no job-specific FETCH_HEAD. HEAD means the requested build ref, not the
-// mirror's default branch. Existing mirrors use the fresh fetch result instead.
-// The first of the returned refs that resolves names the revision.
-func (req mirrorRequest) lfsRefs() []string {
-	if req.commit != "HEAD" {
-		return []string{req.commit}
-	}
-	switch req.refKind {
-	case refspecCustom:
-		// Only the source side names an object in a fresh mirror.
-		ref, _, _ := strings.Cut(strings.TrimPrefix(req.refspec, "+"), ":")
-		return []string{ref}
-	case refspecGithubPRMerge, refspecGithubPRHead:
-		return []string{req.refspec}
-	default:
-		// A fresh mirror has every remote ref, so resolving these in order
-		// picks the ref the workspace fetch will.
-		return req.headRefs
-	}
-}
-
 func (m mirrorStore) prefetchLFS(ctx context.Context, sh *shell.Shell, req mirrorRequest, mirrorDir string, refs []string) error {
 	// Resolve once while the mirror lock is held, then use the same commit
 	// for both configuration and objects. Unresolvable refs defer to
