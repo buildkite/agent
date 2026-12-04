@@ -71,8 +71,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	attempt := a.resolveRemoteMirrorAttempt(previousAttempts, remoteMirrorURL)
-	attempt.cloneKit = a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL)
+	plan := a.resolveSpeculativePlan(ctx, previousAttempts, remoteMirrorURL)
+	attempt := plan.remoteMirrorAttempt()
 	defer func() { a.emitRemoteMirrorTelemetry(span, attempt) }()
 
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.

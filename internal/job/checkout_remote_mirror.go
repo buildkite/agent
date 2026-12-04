@@ -124,11 +124,14 @@ func (a remoteMirrorAttempt) hit() bool {
 }
 
 func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, remoteMirrorURL string) remoteMirrorAttempt {
-	skip := func(reason remoteMirrorSkipReason) remoteMirrorAttempt {
-		return remoteMirrorAttempt{
-			outcome:    remoteMirrorOutcomeSkipped,
-			skipReason: reason,
-		}
+	return newRemoteMirrorAttempt(a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL))
+}
+
+// remoteMirrorEligibility chooses the site the remote mirror may serve, or
+// returns a zero target and the reason it was skipped.
+func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remoteMirrorURL string) (remoteMirrorTarget, remoteMirrorSkipReason) {
+	skip := func(reason remoteMirrorSkipReason) (remoteMirrorTarget, remoteMirrorSkipReason) {
+		return remoteMirrorTarget{}, reason
 	}
 
 	if remoteMirrorURL == "" {
@@ -176,20 +179,20 @@ func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, re
 		return skip(remoteMirrorSkipNotFirstAttempt)
 	}
 
-	attempt := remoteMirrorAttempt{url: remoteMirrorURL}
+	target := remoteMirrorTarget{url: remoteMirrorURL}
 	switch {
 	case a.GitMirrorsPath != "" && a.Repository != "" && !a.GitMirrorsSkipUpdate:
-		attempt.site = remoteMirrorSiteOnHostMirror
+		target.site = remoteMirrorSiteOnHostMirror
 	case a.checkoutAlreadyExists():
-		attempt.site = remoteMirrorSiteExistingCheckout
+		target.site = remoteMirrorSiteExistingCheckout
 	default:
-		attempt.site = remoteMirrorSiteFreshClone
+		target.site = remoteMirrorSiteFreshClone
 	}
-	if attempt.site == remoteMirrorSiteExistingCheckout && a.checkoutUsesGitFile() {
+	if target.site == remoteMirrorSiteExistingCheckout && a.checkoutUsesGitFile() {
 		// External Git dirs survive worktree cleanup, so failures cannot be quarantined.
 		return skip(remoteMirrorSkipSeparateGitDir)
 	}
-	if attempt.site == remoteMirrorSiteFreshClone {
+	if target.site == remoteMirrorSiteFreshClone {
 		if hasRecursiveSubmoduleCloneFlags(a.flags.clone) {
 			// Clone-time recursive submodules resolve URLs and worktrees while
 			// origin still points at the mirror. Keep this rough edge outside
@@ -202,7 +205,7 @@ func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, re
 			return skip(remoteMirrorSkipSeparateGitDir)
 		}
 	}
-	return attempt
+	return target, remoteMirrorSkipNone
 }
 
 func (a *gitCheckoutAttempt) checkoutAlreadyExists() bool {
