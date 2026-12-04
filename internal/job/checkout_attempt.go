@@ -11,7 +11,6 @@ import (
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/tracetools"
-	"github.com/buildkite/shellwords"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -27,6 +26,10 @@ type gitCheckoutAttempt struct {
 	// ExecutorConfig is a copy of the Executor's config. Treat it as
 	// read-only: writes to it are not seen by the Executor.
 	ExecutorConfig
+
+	// flags are the Git flag settings from ExecutorConfig, split once for
+	// the attempt and clipped so appends copy.
+	flags checkoutGitFlags
 
 	shell               *shell.Shell
 	checkoutDir         *checkoutDirectory
@@ -77,11 +80,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 
 	// Reject append before any fetch (including the base branch or mirror) can
 	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	gitFetchFlags, err := shellwords.Split(a.GitFetchFlags)
-	if err != nil {
-		return fmt.Errorf("splitting --git-fetch-flags %q: %w", a.GitFetchFlags, err)
-	}
-	if a.Commit == "HEAD" && hasAppendFetchFlags(gitFetchFlags) {
+	if a.Commit == "HEAD" && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 
@@ -125,17 +124,10 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		return err
 	}
 
-	// Split the git clone flags into an array of strings, so we can append
-	// additional flags if needed (e.g., --reference, --dissociate, --sparse, --filter=blob:none).
-	gitCloneFlags, err := shellwords.Split(a.GitCloneFlags)
-	if err != nil {
-		return fmt.Errorf("splitting --git-clone-flags %q: %w", a.GitCloneFlags, err)
-	}
-
 	// Snapshot whether the user supplied their own --filter before we
 	// potentially append one — the fetch-side decision depends on the
 	// original user-supplied state, not on flags we auto-add here.
-	userSuppliedCloneFilter := hasPartialFilterFlags(gitCloneFlags)
+	userSuppliedCloneFilter := hasPartialFilterFlags(a.flags.clone)
 
 	checkoutPath, _ := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
 	workdir := checkoutWorkdir{
@@ -148,7 +140,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		mirrorMode:     a.GitMirrorCheckoutMode,
 		tracingBackend: a.TracingBackend,
 	}
-	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, gitCloneFlags, userSuppliedCloneFilter); err != nil {
+	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, a.flags.clone, userSuppliedCloneFilter); err != nil {
 		return err
 	}
 
@@ -156,12 +148,12 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// disabled to ensure previous submodules are cleaned up
 	if err := a.traceOp(ctx, "git.clean.pre", func(ctx context.Context) error {
 		if hasGitSubmodules(a.shell) {
-			if err := gitCleanSubmodules(ctx, a.shell, a.GitCleanFlags); err != nil {
+			if err := gitCleanSubmodules(ctx, a.shell, a.flags.clean); err != nil {
 				return fmt.Errorf("cleaning git submodules: %w", err)
 			}
 		}
 
-		if err := gitClean(ctx, a.shell, a.GitCleanFlags); err != nil {
+		if err := gitClean(ctx, a.shell, a.flags.clean); err != nil {
 			return fmt.Errorf("cleaning git repository: %w", err)
 		}
 		return nil
@@ -184,7 +176,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		a.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
 		!usesOnHostReferenceMirror(mirrorDir, a.GitMirrorCheckoutMode) &&
 		!userSuppliedCloneFilter &&
-		!hasPartialFilterFlags(gitFetchFlags)
+		!hasPartialFilterFlags(a.flags.fetch)
 	if err := a.fetchSource(ctx, addBloblessFilter, &attempt); err != nil {
 		return err
 	}
@@ -218,16 +210,14 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		return err
 	}
 
-	gitCheckoutFlags := a.GitCheckoutFlags
-
 	if err := a.traceOp(ctx, "git.checkout", func(ctx context.Context) error {
 		commit := a.checkoutCommit()
 		if commit == "HEAD" {
-			if err := gitCheckout(ctx, a.shell, gitCheckoutFlags, "FETCH_HEAD"); err != nil {
+			if err := gitCheckout(ctx, a.shell, a.flags.checkout, "FETCH_HEAD"); err != nil {
 				return fmt.Errorf("checking out FETCH_HEAD: %w", err)
 			}
 		} else {
-			if err := gitCheckout(ctx, a.shell, gitCheckoutFlags, commit); err != nil {
+			if err := gitCheckout(ctx, a.shell, a.flags.checkout, commit); err != nil {
 				return fmt.Errorf("checking out commit %q: %w", commit, err)
 			}
 		}
@@ -310,12 +300,12 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	a.shell.Commentf("Cleaning again to catch any post-checkout changes")
 
 	if err := a.traceOp(ctx, "git.clean.post", func(ctx context.Context) error {
-		if err := gitClean(ctx, a.shell, a.GitCleanFlags); err != nil {
+		if err := gitClean(ctx, a.shell, a.flags.clean); err != nil {
 			return fmt.Errorf("cleaning repository post-checkout: %w", err)
 		}
 
 		if gitSubmodules {
-			if err := gitCleanSubmodules(ctx, a.shell, a.GitCleanFlags); err != nil {
+			if err := gitCleanSubmodules(ctx, a.shell, a.flags.clean); err != nil {
 				return fmt.Errorf("cleaning submodules post-checkout: %w", err)
 			}
 		}

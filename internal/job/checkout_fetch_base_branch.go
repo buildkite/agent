@@ -7,7 +7,6 @@ import (
 	"strings"
 
 	"github.com/buildkite/roko"
-	"github.com/buildkite/shellwords"
 )
 
 // How hard the checkout tries to bring refs/remotes/origin/<base> up to date.
@@ -119,7 +118,7 @@ func (a *gitCheckoutAttempt) baseBranchToFetch() (base string, buildingBase bool
 // Under strict the exhausted error is returned and the checkout's own retrier gets
 // a further go at it, classifying it exactly as it does a failure to fetch the
 // job's own source.
-func (a *gitCheckoutAttempt) fetchBaseBranch(ctx context.Context, mode, gitFetchFlags string) error {
+func (a *gitCheckoutAttempt) fetchBaseBranch(ctx context.Context, mode string, gitFetchFlags []string) error {
 	if mode == GitFetchBaseBranchOff {
 		return nil
 	}
@@ -148,11 +147,7 @@ func (a *gitCheckoutAttempt) fetchBaseBranch(ctx context.Context, mode, gitFetch
 	// cannot both be honoured, so report the conflict rather than stripping a
 	// --dry-run that explicitly asked for nothing to be written.
 	if strict {
-		flags, err := shellwords.Split(gitFetchFlags)
-		if err != nil {
-			return fmt.Errorf("parsing git fetch flags %q: %w", gitFetchFlags, err)
-		}
-		if writesNoRef := refSuppressingFetchFlags(flags); len(writesNoRef) > 0 {
+		if writesNoRef := refSuppressingFetchFlags(gitFetchFlags); len(writesNoRef) > 0 {
 			return fmt.Errorf(
 				"%w: BUILDKITE_GIT_FETCH_BASE_BRANCH=%s cannot guarantee a current base branch while BUILDKITE_GIT_FETCH_FLAGS contains %s",
 				errBaseBranchFetchWritesNoRef, GitFetchBaseBranchStrict, strings.Join(writesNoRef, " "),

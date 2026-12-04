@@ -18,7 +18,6 @@ import (
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/shell"
-	"github.com/buildkite/shellwords"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
 )
@@ -169,8 +168,7 @@ func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, re
 		// can serve. The exception is --refmap, which makes the canonical
 		// refs/pull/* fetch write durable local refs that a mirror hit would
 		// leave stale.
-		fetchFlags, err := shellwords.Split(a.GitFetchFlags)
-		if err == nil && hasRefmapFetchFlag(fetchFlags) {
+		if hasRefmapFetchFlag(a.flags.fetch) {
 			return skip(remoteMirrorSkipPullRequestRefmap)
 		}
 	}
@@ -192,48 +190,19 @@ func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, re
 		return skip(remoteMirrorSkipSeparateGitDir)
 	}
 	if attempt.site == remoteMirrorSiteFreshClone {
-		cloneFlags, err := shellwords.Split(a.GitCloneFlags)
-		if err == nil && hasRecursiveSubmoduleCloneFlags(cloneFlags) {
+		if hasRecursiveSubmoduleCloneFlags(a.flags.clone) {
 			// Clone-time recursive submodules resolve URLs and worktrees while
 			// origin still points at the mirror. Keep this rough edge outside
 			// the initial remote-mirror support rather than reconstructing it.
 			return skip(remoteMirrorSkipRecursiveSubmodules)
 		}
-		if err == nil && hasSeparateGitDirCloneFlag(cloneFlags) {
+		if hasSeparateGitDirCloneFlag(a.flags.clone) {
 			// Failed mirror cleanup only owns the checkout directory. An
 			// external Git directory would survive and block canonical fallback.
 			return skip(remoteMirrorSkipSeparateGitDir)
 		}
 	}
 	return attempt
-}
-
-func hasRefmapFetchFlag(flags []string) bool {
-	return slices.ContainsFunc(flags, func(flag string) bool {
-		// Git accepts unambiguous long-option abbreviations; on git older
-		// than 2.36, --ref abbreviates --refmap.
-		return strings.HasPrefix(flag, "--ref")
-	})
-}
-
-func hasRecursiveSubmoduleCloneFlags(flags []string) bool {
-	for _, flag := range flags {
-		// Git accepts unambiguous long-option abbreviations. Conservatively
-		// keep every positive recursive/remote-submodule spelling canonical;
-		// an unrelated invalid --rec* or --rem* flag will then fail on the
-		// canonical clone exactly as it would without remote mirrors.
-		if strings.HasPrefix(flag, "--rec") || strings.HasPrefix(flag, "--rem") {
-			return true
-		}
-	}
-	return false
-}
-
-func hasSeparateGitDirCloneFlag(flags []string) bool {
-	return slices.ContainsFunc(flags, func(flag string) bool {
-		// Git accepts unambiguous long-option abbreviations.
-		return strings.HasPrefix(flag, "--sep")
-	})
 }
 
 func (a *gitCheckoutAttempt) checkoutAlreadyExists() bool {
@@ -279,7 +248,7 @@ func fetchCommitFromRemoteMirror(
 	commit string,
 	attempt *remoteMirrorAttempt,
 	gitDir string,
-	gitFetchFlags string,
+	gitFetchFlags []string,
 	refspec string,
 ) (bool, error) {
 	if err := ctx.Err(); err != nil {
@@ -363,7 +332,7 @@ func isExistingCheckoutRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
 func (a *gitCheckoutAttempt) tryExistingCheckoutRemoteMirror(
 	ctx context.Context,
 	attempt *remoteMirrorAttempt,
-	gitFetchFlags string,
+	gitFetchFlags []string,
 ) (bool, error) {
 	if !isExistingCheckoutRemoteMirrorAttempt(attempt) {
 		return false, nil
@@ -378,7 +347,7 @@ func (a *gitCheckoutAttempt) tryExistingCheckoutRemoteMirror(
 func (a *gitCheckoutAttempt) fetchExistingCheckoutFromRemoteMirror(
 	ctx context.Context,
 	attempt *remoteMirrorAttempt,
-	gitFetchFlags string,
+	gitFetchFlags []string,
 ) (bool, error) {
 	hasURLConfig, err := a.hasRemoteMirrorURLConfig(ctx, attempt.url)
 	if err != nil {
@@ -485,29 +454,19 @@ func (a *gitCheckoutAttempt) clearRemoteMirrorPromisorMarker(ctx context.Context
 
 func (a *gitCheckoutAttempt) prepareRemoteMirrorFetch(
 	ctx context.Context,
-	gitFetchFlags string,
-) (string, error) {
-	parts, err := shellwords.Split(gitFetchFlags)
-	if err != nil {
-		return "", err
-	}
-	if hasPartialFilterFlags(parts) || hasNoPartialFilterFlag(parts) {
+	gitFetchFlags []string,
+) ([]string, error) {
+	if hasPartialFilterFlags(gitFetchFlags) || hasNoPartialFilterFlag(gitFetchFlags) {
 		return gitFetchFlags, nil
 	}
 	filter, hasFilter, err := a.localGitConfigValue(ctx, "remote.origin.partialclonefilter")
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	if !hasFilter || filter == "" {
 		return gitFetchFlags, nil
 	}
-	return strings.TrimSpace(gitFetchFlags + " " + shellwords.Quote("--filter="+filter)), nil
-}
-
-func hasNoPartialFilterFlag(flags []string) bool {
-	return slices.ContainsFunc(flags, func(flag string) bool {
-		return strings.HasPrefix(flag, "--no-fi")
-	})
+	return slices.Concat(gitFetchFlags, []string{"--filter=" + filter}), nil
 }
 
 func (a *gitCheckoutAttempt) finishRemoteMirrorPromisor(

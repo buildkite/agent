@@ -84,6 +84,8 @@ func (w checkoutWorkdir) prepare(
 		return nil
 	}
 
+	// Copy before appending: the caller's flags are shared by the attempt.
+	gitCloneFlags = slices.Clone(gitCloneFlags)
 	if mirrorDir != "" {
 		gitCloneFlags = append(gitCloneFlags, "--reference", mirrorDir)
 		if w.mirrorMode == "dissociate" {

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -99,9 +100,9 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 		attribute.String("git.fetch_base_branch", baseBranchMode),
 	)
 
-	gitFetchFlags := a.GitFetchFlags
+	gitFetchFlags := a.flags.fetch
 	if addBloblessFilter {
-		gitFetchFlags = "--filter=blob:none " + gitFetchFlags
+		gitFetchFlags = slices.Concat([]string{"--filter=blob:none"}, gitFetchFlags)
 	}
 
 	// A job that asked for the base branch wants it whether or not its own commit
@@ -361,7 +362,7 @@ func prMergeRefspecHint(isMergeRefspec bool) string {
 
 // gitFetchWithFallback runs git fetch for refspecs; when it fails for a recoverable reason, it retries by fetching
 // all heads and tags.
-func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags string, refspecs ...string) error {
+func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags []string, refspecs ...string) error {
 	if len(refspecs) == 0 {
 		return fmt.Errorf("no refspecs provided for git fetch")
 	}
@@ -394,7 +395,7 @@ func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags
 	return nil
 }
 
-func gitFetchAllHeadsAndTags(ctx context.Context, shell *shell.Shell, gitFetchFlags string) error {
+func gitFetchAllHeadsAndTags(ctx context.Context, shell *shell.Shell, gitFetchFlags []string) error {
 	// The refspecs might be something that's not possible to fetch directly
 	// (e.g. short commit hashes), so we fall back to fetching all heads and tags,
 	// hoping that the refspecs are included.
