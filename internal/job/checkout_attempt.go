@@ -70,8 +70,12 @@ func (a *gitCheckoutAttempt) traceOp(ctx context.Context, name string, fn func(c
 	return traceOp(ctx, a.TracingBackend, name, fn)
 }
 
-// run operates in the shell's prepared working directory. Results recorded
-// before an error stay on the attempt so the caller can retry or tear down.
+// run operates in the shell's prepared working directory. It runs three
+// phases in order: prepareRepository fetches the build's objects,
+// verifyAndPin verifies and pins the commit, and buildWorktree checks it out.
+// It then resolves BUILDKITE_COMMIT when an agent access token is available.
+// Results recorded before an error stay on the attempt so the caller can
+// retry or tear down.
 func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", a.TracingBackend)
 	span.SetAttributes(
@@ -107,23 +111,48 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		}()
 	}
 
-	var mirrorDir string
+	sparse, err := a.prepareRepository(ctx, speculative)
+	if err != nil {
+		return err
+	}
+	if err := a.verifyAndPin(ctx); err != nil {
+		return err
+	}
+	if err := a.buildWorktree(ctx, sparse); err != nil {
+		return err
+	}
 
+	if _, hasToken := a.shell.Env.Get("BUILDKITE_AGENT_ACCESS_TOKEN"); !hasToken {
+		a.shell.Warningf("Skipping sending Git information to Buildkite as $BUILDKITE_AGENT_ACCESS_TOKEN is missing")
+		return nil
+	}
+
+	// resolve BUILDKITE_COMMIT based on the local git repo
+	a.resolveCommit(ctx)
+
+	return nil
+}
+
+// prepareRepository updates the on-host mirror (recording mirrorUpdated and
+// mirrorDir), prepares the checkout directory, cleans it, installs the LFS
+// filter, and fetches the build's source. It leaves the checkout directory
+// holding the build's objects, with the build's commit not yet checked out,
+// and returns the resolved sparse checkout for buildWorktree.
+func (a *gitCheckoutAttempt) prepareRepository(ctx context.Context, speculative *speculativeAttempt) (sparseCheckout, error) {
 	// If we can, get a mirror of the git repository to use for reference later
 	if a.GitMirrorsPath != "" && a.Repository != "" {
-		span.SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
-
-		var err error
+		// ctx carries the repo-checkout span.
+		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
 
 		mirrorSpan, mirrorCtx := a.traceOpSpan(ctx, "git.mirror.update")
 		mirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(a.Repository)))
 
-		mirrorDir, err = a.getOrUpdateMirrorDir(mirrorCtx, a.Repository, speculative)
+		mirrorDir, err := a.getOrUpdateMirrorDir(mirrorCtx, a.Repository, speculative)
 
 		tracetools.FinishWithError(mirrorSpan, err)
 
 		if err != nil {
-			return fmt.Errorf("getting/updating git mirror: %w", err)
+			return sparseCheckout{}, fmt.Errorf("getting/updating git mirror: %w", err)
 		}
 		a.mirrorUpdated = true
 		a.mirrorDir = mirrorDir
@@ -132,7 +161,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
 	sparse, err := resolveSparseCheckout(ctx, a.shell, a.GitSparseCheckoutPaths, a.GitSparseCheckoutMode)
 	if err != nil {
-		return err
+		return sparseCheckout{}, err
 	}
 
 	// Snapshot whether the user supplied their own --filter before we
@@ -150,8 +179,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		mirrorMode:     a.GitMirrorCheckoutMode,
 		tracingBackend: a.TracingBackend,
 	}
-	if err := workdir.prepare(ctx, speculative, sparse, mirrorDir, a.flags.clone, userSuppliedCloneFilter); err != nil {
-		return err
+	if err := workdir.prepare(ctx, speculative, sparse, a.mirrorDir, a.flags.clone, userSuppliedCloneFilter); err != nil {
+		return sparseCheckout{}, err
 	}
 
 	// Git clean prior to checkout, we do this even if submodules have been
@@ -168,7 +197,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		}
 		return nil
 	}); err != nil {
-		return err
+		return sparseCheckout{}, err
 	}
 
 	// Install LFS filter before fetch so the filter is registered before any
@@ -178,19 +207,26 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		if err := a.traceOp(ctx, "git.lfs.install", func(ctx context.Context) error {
 			return a.shell.Command("git", "lfs", "install", "--local").Run(ctx)
 		}); err != nil {
-			return fmt.Errorf("installing git lfs filter: %w", err)
+			return sparseCheckout{}, fmt.Errorf("installing git lfs filter: %w", err)
 		}
 	}
 
 	addBloblessFilter := sparse.active() &&
 		a.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
-		!usesOnHostReferenceMirror(mirrorDir, a.GitMirrorCheckoutMode) &&
+		!usesOnHostReferenceMirror(a.mirrorDir, a.GitMirrorCheckoutMode) &&
 		!userSuppliedCloneFilter &&
 		!hasPartialFilterFlags(a.flags.fetch)
 	if err := a.fetchSource(ctx, addBloblessFilter, speculative); err != nil {
-		return err
+		return sparseCheckout{}, err
 	}
 
+	return sparse, nil
+}
+
+// verifyAndPin verifies the fetched commit. It records pinnedCommit even when
+// verification fails, so a retry checks out the same commit, and records
+// verified only on success.
+func (a *gitCheckoutAttempt) verifyAndPin(ctx context.Context) error {
 	verifySpan, verifyCtx := a.traceOpSpan(ctx, "git.verify_commit")
 	pinnedCommit, verified, err := a.verifyCommit(verifyCtx)
 	tracetools.FinishWithError(verifySpan, err)
@@ -201,7 +237,13 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		return err
 	}
 	a.verified = verified
+	return nil
+}
 
+// buildWorktree sets up sparse checkout, checks out the pinned commit, updates
+// submodules, checks out LFS objects, and cleans again. It leaves a clean
+// working tree at the pinned commit.
+func (a *gitCheckoutAttempt) buildWorktree(ctx context.Context, sparse sparseCheckout) error {
 	sparseSpan, sparseCtx := a.traceOpSpan(ctx, "git.sparse_checkout")
 	sparseMode := "none"
 	if sparse.active() {
@@ -280,7 +322,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 			Retry:        true,
 			FetchInclude: sparse.lfsInclude(), // cone dirs; nil when inactive or no-cone
 		}
-		if mirrorDir != "" && a.mirrorLFSCacheEnabled() {
+		if a.mirrorDir != "" && a.mirrorLFSCacheEnabled() {
 			// Reuse LFS objects prefetched into the persistent mirror (see
 			// checkout_mirror_lfs.go). Point at the mirror itself rather than
 			// mirrorDir: snapshots and dissociated clones contain Git objects
@@ -323,15 +365,6 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	}); err != nil {
 		return err
 	}
-
-	if _, hasToken := a.shell.Env.Get("BUILDKITE_AGENT_ACCESS_TOKEN"); !hasToken {
-		a.shell.Warningf("Skipping sending Git information to Buildkite as $BUILDKITE_AGENT_ACCESS_TOKEN is missing")
-		return nil
-	}
-
-	// resolve BUILDKITE_COMMIT based on the local git repo
-	a.resolveCommit(ctx)
-
 	return nil
 }
 
