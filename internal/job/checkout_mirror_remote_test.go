@@ -742,7 +742,7 @@ func TestCreateMirrorStagingFailureWithCloneKit(t *testing.T) {
 	tests := []struct {
 		name        string
 		plan        speculativePlan
-		wantResult  remoteMirrorResult // duration is checked separately
+		wantResult  remoteMirrorResult // duration is ignored
 		wantComment bool
 	}{
 		{
@@ -773,10 +773,9 @@ func TestCreateMirrorStagingFailureWithCloneKit(t *testing.T) {
 			if err != nil {
 				t.Fatalf("create() error = %v, want canonical fallback", err)
 			}
+			// No clone runs on this path, so the recorded duration can be 0
+			// on platforms with a coarse clock, such as Windows.
 			got := speculative.result
-			if gotDuration := got.duration > 0; gotDuration != tc.wantComment {
-				t.Errorf("duration = %v, want recorded = %t", got.duration, tc.wantComment)
-			}
 			got.duration = 0
 			if got != tc.wantResult {
 				t.Errorf("result = %+v, want %+v", got, tc.wantResult)
