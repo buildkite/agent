@@ -40,6 +40,7 @@ steps:
             - "/yum.buildkite.com"
 
   - name: ":octocat: :rocket: Create Github Release (if necessary)"
+    key: github-release
     command: ".buildkite/steps/github-release.sh"
     env:
       CODENAME: "stable"
@@ -55,6 +56,17 @@ steps:
           login: true
           account-ids: "445615400570"
       - docker#v5.14.0: *release_tools
+
+  - label: ":nix: Update the Nix flake"
+    key: publish-nix
+    if: build.branch == "main" && build.env("DRY_RUN") == "false"
+    depends_on: github-release
+    soft_fail: true
+    trigger: "nix-release-agent"
+    async: false
+    build:
+      branch: "main"
+      commit: "HEAD"
 
   - name: ":redhat: Publish RPM Package"
     command: ".buildkite/steps/publish-rpm-package.sh"
