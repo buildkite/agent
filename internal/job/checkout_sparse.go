@@ -93,13 +93,13 @@ func (s sparseCheckout) lfsInclude() []string {
 // working tree (index entries without the skip-worktree bit). These are safe
 // pathspecs for `git lfs checkout` when the configured sparse patterns can't be
 // reused as LFS includes.
-func (e *Executor) materializedLFSPaths(ctx context.Context) ([]string, error) {
-	skipWorktree, err := e.skipWorktreePaths(ctx)
+func (a *gitCheckoutAttempt) materializedLFSPaths(ctx context.Context) ([]string, error) {
+	skipWorktree, err := a.skipWorktreePaths(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing skip-worktree paths for sparse LFS checkout: %w", err)
 	}
 
-	lfsOutput, err := e.shell.Command("git", "lfs", "ls-files", "-n").RunAndCaptureStdout(ctx)
+	lfsOutput, err := a.shell.Command("git", "lfs", "ls-files", "-n").RunAndCaptureStdout(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("listing Git LFS files for sparse checkout: %w", err)
 	}
@@ -119,8 +119,8 @@ func (e *Executor) materializedLFSPaths(ctx context.Context) ([]string, error) {
 
 // skipWorktreePaths returns the set of index paths with the skip-worktree bit
 // set, as reported by `git ls-files -t -z`.
-func (e *Executor) skipWorktreePaths(ctx context.Context) (map[string]struct{}, error) {
-	output, err := e.shell.Command("git", "ls-files", "-t", "-z").RunAndCaptureStdout(ctx)
+func (a *gitCheckoutAttempt) skipWorktreePaths(ctx context.Context) (map[string]struct{}, error) {
+	output, err := a.shell.Command("git", "ls-files", "-t", "-z").RunAndCaptureStdout(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -143,13 +143,13 @@ func (e *Executor) skipWorktreePaths(ctx context.Context) (map[string]struct{}, 
 // requested mode. The only error is an unusable mode: that's job configuration
 // we can't interpret, and failing the checkout beats guessing which files the
 // job wanted.
-func (e *Executor) resolveSparseCheckout(ctx context.Context) (sparseCheckout, error) {
-	paths := cleanGitSparseCheckoutPaths(e.GitSparseCheckoutPaths)
+func resolveSparseCheckout(ctx context.Context, sh *shell.Shell, paths []string, configuredMode string) (sparseCheckout, error) {
+	paths = cleanGitSparseCheckoutPaths(paths)
 	if len(paths) == 0 {
 		return sparseCheckout{}, nil
 	}
 
-	mode, err := ParseSparseCheckoutMode(e.GitSparseCheckoutMode)
+	mode, err := ParseSparseCheckoutMode(configuredMode)
 	if err != nil {
 		return sparseCheckout{}, err
 	}
@@ -164,13 +164,13 @@ func (e *Executor) resolveSparseCheckout(ctx context.Context) (sparseCheckout, e
 		required, requirement = minGitSparseCheckoutMode, "Sparse checkout in no-cone mode"
 	}
 
-	version, err := gitVersion(ctx, e.shell)
+	version, err := gitVersion(ctx, sh)
 	if err != nil {
-		e.shell.Warningf("%s requires git >= %s; falling back to full checkout (%v)", requirement, required, err)
+		sh.Warningf("%s requires git >= %s; falling back to full checkout (%v)", requirement, required, err)
 		return sparseCheckout{}, nil
 	}
 	if !version.atLeast(required) {
-		e.shell.Warningf("%s requires git >= %s, got %s; falling back to full checkout", requirement, required, version)
+		sh.Warningf("%s requires git >= %s, got %s; falling back to full checkout", requirement, required, version)
 		return sparseCheckout{}, nil
 	}
 
@@ -197,18 +197,18 @@ func cleanGitSparseCheckoutPaths(paths []string) []string {
 // sparse checkout configuration. It returns true when sparse checkout is
 // applied, so callers can skip steps that need the full tree (e.g. submodule
 // init).
-func (e *Executor) setupSparseCheckout(ctx context.Context, sc sparseCheckout) (bool, error) {
+func (a *gitCheckoutAttempt) setupSparseCheckout(ctx context.Context, sc sparseCheckout) (bool, error) {
 	if !sc.active() {
-		e.disableSparseCheckoutIfConfigured(ctx)
+		a.disableSparseCheckoutIfConfigured(ctx)
 		return false, nil
 	}
 
-	e.shell.Commentf("Setting up sparse checkout (%s mode) for paths: %s", sc.mode, strings.Join(sc.paths, ","))
+	a.shell.Commentf("Setting up sparse checkout (%s mode) for paths: %s", sc.mode, strings.Join(sc.paths, ","))
 
 	args := []string{"sparse-checkout", "set"}
 	if sc.modeFlagSupported {
 		args = append(args, "--"+sc.mode.String())
-	} else if err := e.pinConeMode(ctx); err != nil {
+	} else if err := a.pinConeMode(ctx); err != nil {
 		// Old git has no --cone on `set`. resolveSparseCheckout already rejects
 		// no-cone below minGitSparseCheckoutMode, so the only live path here is
 		// cone — pin it through config before `set` runs without a mode flag.
@@ -219,7 +219,7 @@ func (e *Executor) setupSparseCheckout(ctx context.Context, sc sparseCheckout) (
 	args = append(args, "--")
 	args = append(args, sc.paths...)
 
-	if err := e.shell.Command("git", args...).Run(ctx); err != nil {
+	if err := a.shell.Command("git", args...).Run(ctx); err != nil {
 		return false, fmt.Errorf("setting sparse checkout paths: %w", err)
 	}
 
@@ -235,35 +235,35 @@ func (e *Executor) setupSparseCheckout(ctx context.Context, sc sparseCheckout) (
 // `sparse-checkout init` with no --cone, so a cone-mode request quietly gets
 // non-cone pattern matching: paths match a directory of that name at any depth,
 // and top-level files are left out of the working tree.
-func (e *Executor) pinConeMode(ctx context.Context) error {
-	e.shell.Commentf("Enabling cone mode via config: this git is older than %s and takes no mode option", minGitSparseCheckoutMode)
-	if err := e.shell.Command("git", "sparse-checkout", "init", "--"+SparseCheckoutModeCone.String()).Run(ctx); err != nil {
+func (a *gitCheckoutAttempt) pinConeMode(ctx context.Context) error {
+	a.shell.Commentf("Enabling cone mode via config: this git is older than %s and takes no mode option", minGitSparseCheckoutMode)
+	if err := a.shell.Command("git", "sparse-checkout", "init", "--"+SparseCheckoutModeCone.String()).Run(ctx); err != nil {
 		return fmt.Errorf("enabling sparse checkout cone mode: %w", err)
 	}
 	return nil
 }
 
-func (e *Executor) disableSparseCheckoutIfConfigured(ctx context.Context) {
-	if !sparseCheckoutMayBeConfigured(e.shell) {
+func (a *gitCheckoutAttempt) disableSparseCheckoutIfConfigured(ctx context.Context) {
+	if !sparseCheckoutMayBeConfigured(a.shell) {
 		return
 	}
 
-	sparseOutput, err := e.shell.Command("git", "config", "--get", "core.sparseCheckout").RunAndCaptureStdout(ctx, shell.ShowStderr(false))
+	sparseOutput, err := a.shell.Command("git", "config", "--get", "core.sparseCheckout").RunAndCaptureStdout(ctx, shell.ShowStderr(false))
 	if err != nil || strings.TrimSpace(sparseOutput) != "true" {
 		return
 	}
 
-	e.shell.Commentf("Disabling sparse checkout from previous build")
-	if err := e.shell.Command("git", "sparse-checkout", "disable").Run(ctx); err != nil {
-		e.shell.Warningf("Failed to disable sparse checkout: %v", err)
+	a.shell.Commentf("Disabling sparse checkout from previous build")
+	if err := a.shell.Command("git", "sparse-checkout", "disable").Run(ctx); err != nil {
+		a.shell.Warningf("Failed to disable sparse checkout: %v", err)
 	}
 
 	// `sparse-checkout disable` leaves extensions.worktreeConfig set, which
 	// can cause problems for subsequent git operations. Only unset it if no
 	// other worktree-scoped config remains, to avoid clobbering user config.
-	worktreeConfig, err := e.shell.Command("git", "config", "--worktree", "--list").RunAndCaptureStdout(ctx, shell.ShowStderr(false))
+	worktreeConfig, err := a.shell.Command("git", "config", "--worktree", "--list").RunAndCaptureStdout(ctx, shell.ShowStderr(false))
 	if err == nil && strings.TrimSpace(worktreeConfig) == "" {
-		_ = e.shell.Command("git", "config", "--unset", "extensions.worktreeConfig").Run(ctx)
+		_ = a.shell.Command("git", "config", "--unset", "extensions.worktreeConfig").Run(ctx)
 	}
 }
 

@@ -385,6 +385,8 @@ func (a *AgentWorker) Start(ctx context.Context, idleMon *idleMonitor) (startErr
 	}
 	loops = append(loops, actionLoop)
 
+	a.logger.Infof("Waiting for instructions...")
+
 	// Start the loops and block until they have all stopped.
 	loopErrs := make([]error, len(loops))
 	var wg sync.WaitGroup
@@ -575,7 +577,7 @@ func (a *AgentWorker) RunJob(ctx context.Context, acceptResponse *api.Job, ignor
 		JobStatusInterval:               time.Duration(a.agent.JobStatusInterval) * time.Second,
 		AgentConfiguration:              a.agentConfiguration,
 		AgentStdout:                     a.agentStdout,
-		KubernetesExec:                  a.agentConfiguration.KubernetesExec,
+		Executor:                        a.agentConfiguration.Executor,
 		KubernetesContainerStartTimeout: a.agentConfiguration.KubernetesContainerStartTimeout,
 		JobContextDir:                   a.agentConfiguration.JobContextDir,
 	})

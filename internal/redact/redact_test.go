@@ -284,6 +284,24 @@ func TestURLCredentials(t *testing.T) {
 	}
 }
 
+func TestURL(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct{ input, want string }{
+		{
+			"https://bucket.s3.us-east-1.amazonaws.com/a/b.txt?X-Amz-Credential=AKIA%2F20261201&X-Amz-Signature=deadbeef",
+			"https://bucket.s3.us-east-1.amazonaws.com/a/b.txt?[REDACTED]",
+		},
+		{"https://user:pass@example.com/a.txt?sig=secret#frag", "https://xxxxx@example.com/a.txt?[REDACTED]#frag"},
+		{"https://user:pass@example.com/a.txt", "https://xxxxx@example.com/a.txt"},
+		{"https://example.com/a%20b.txt", "https://example.com/a%20b.txt"},
+		{"https://example.com/a.txt?sig=secret\x7f", "(invalid URL)"},
+	} {
+		if got := URL(tc.input); got != tc.want {
+			t.Errorf("URL(%q) = %q, want %q", tc.input, got, tc.want)
+		}
+	}
+}
+
 func TestURLCredentialsInText(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ input, want string }{

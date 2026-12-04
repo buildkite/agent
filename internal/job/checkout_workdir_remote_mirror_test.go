@@ -30,20 +30,18 @@ func TestPrepareCheckoutWorkdirBypassedMirrorDissociatesStaleAlternate(t *testin
 	if err != nil {
 		t.Fatal(err)
 	}
-	e := newOnHostMirrorExecutor(t, canonical.RepoURL("canonical"), commit)
-	mirrorDir := expectedOnHostMirrorDir(e)
-	cloneOnHostMirrorToPath(t, e.Repository, mirrorDir)
+	w, _ := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), "", commit)
+	mirrorDir := filepath.Join(t.TempDir(), "mirror.git")
+	cloneOnHostMirrorToPath(t, w.repository, mirrorDir)
 
-	checkout := t.TempDir()
-	runGitForMirrorTest(t, "", "clone", "--reference", mirrorDir, "--", e.Repository, checkout)
+	checkout := w.checkoutPath
+	runGitForMirrorTest(t, "", "clone", "--reference", mirrorDir, "--", w.repository, checkout)
 	alternates := filepath.Join(checkout, ".git", "objects", "info", "alternates")
 	if !osutil.FileExists(alternates) {
 		t.Fatal("reference checkout has no alternates file")
 	}
-	if err := e.shell.Chdir(checkout); err != nil {
-		t.Fatal(err)
-	}
-	e.GitMirrorCheckoutMode = "reference"
+	w.mirrorsEnabled = true
+	w.mirrorMode = "reference"
 
 	// A lock timeout bypasses the mirror: mirrorDir is empty while
 	// GitMirrorsPath remains configured.
@@ -52,7 +50,7 @@ func TestPrepareCheckoutWorkdirBypassedMirrorDissociatesStaleAlternate(t *testin
 		url:     "https://127.0.0.1:1/mirror.git",
 		outcome: remoteMirrorOutcomeTimeout,
 	}
-	if err := e.prepareCheckoutWorkdir(
+	if err := w.prepare(
 		t.Context(), &attempt, sparseCheckout{}, "", nil, false,
 	); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
@@ -61,7 +59,7 @@ func TestPrepareCheckoutWorkdirBypassedMirrorDissociatesStaleAlternate(t *testin
 	if osutil.FileExists(alternates) {
 		t.Fatal("bypassed mirror remains reachable through a stale alternate")
 	}
-	if !hasGitCommit(t.Context(), e.shell, filepath.Join(checkout, ".git"), commit) {
+	if !hasGitCommit(t.Context(), w.shell, filepath.Join(checkout, ".git"), commit) {
 		t.Fatal("dissociation lost objects the checkout depends on")
 	}
 }
@@ -73,19 +71,17 @@ func TestPrepareCheckoutWorkdirRemoteMirrorHitSkipsCanonicalFetch(t *testing.T) 
 		t.Fatal(err)
 	}
 	mirror := copyOnHostMirrorHTTPRepo(t, canonical.RepoURL("canonical"), "mirror")
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 	canonical.Close()
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
 		t.Errorf("outcome = %q, want hit", attempt.outcome)
 	}
-	assertGitConfigForRemoteMirrorTest(t, e.shell.Getwd(), "remote.origin.url", e.Repository)
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
-		t.Fatalf("fetchSource() after hit error = %v", err)
-	}
+	assertGitConfigForRemoteMirrorTest(t, w.shell.Getwd(), "remote.origin.url", w.repository)
+	fetchPreparedWorkdirSource(t, w, &attempt)
 }
 
 func TestPrepareCheckoutWorkdirKeepsLaggingMirrorClone(t *testing.T) {
@@ -95,21 +91,19 @@ func TestPrepareCheckoutWorkdirKeepsLaggingMirrorClone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
 		t.Errorf("outcome = %q, want miss", attempt.outcome)
 	}
-	if _, err := os.Stat(filepath.Join(e.shell.Getwd(), ".git")); err != nil {
+	if _, err := os.Stat(filepath.Join(w.shell.Getwd(), ".git")); err != nil {
 		t.Errorf("useful lagging mirror clone was discarded: %v", err)
 	}
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
-		t.Fatalf("canonical delta fetch error = %v", err)
-	}
-	if !hasGitCommit(t.Context(), e.shell, ".git", commit) {
+	fetchPreparedWorkdirSource(t, w, &attempt)
+	if !hasGitCommit(t.Context(), w.shell, ".git", commit) {
 		t.Error("canonical delta fetch did not add requested commit")
 	}
 }
@@ -134,8 +128,8 @@ func TestPrepareCheckoutWorkdirReclonesLaggingShallowMirror(t *testing.T) {
 	runGitForMirrorTest(t, source, "push", "origin", "main")
 	commit := gitOutputForRemoteCheckoutTest(t, source, "rev-parse", "HEAD")
 
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	if err := e.prepareCheckoutWorkdir(
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	if err := w.prepare(
 		t.Context(),
 		&attempt,
 		sparseCheckout{},
@@ -148,18 +142,16 @@ func TestPrepareCheckoutWorkdirReclonesLaggingShallowMirror(t *testing.T) {
 	if attempt.outcome != remoteMirrorOutcomeMiss {
 		t.Fatalf("outcome = %q, want lag miss", attempt.outcome)
 	}
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
-		t.Fatalf("fetchSource() error = %v", err)
-	}
+	fetchPreparedWorkdirSource(t, w, &attempt)
 
 	control := filepath.Join(t.TempDir(), "canonical-control")
 	runGitForMirrorTest(t, "", "clone", "--depth=1", canonical.RepoURL("canonical"), control)
-	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(e.shell.Getwd(), ".git", "shallow"))
+	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(w.shell.Getwd(), ".git", "shallow"))
 	wantShallow := readRemoteMirrorTestFile(t, filepath.Join(control, ".git", "shallow"))
 	if gotShallow != wantShallow {
 		t.Errorf("shallow boundary = %q, want canonical boundary %q", gotShallow, wantShallow)
 	}
-	gotCount := gitOutputForRemoteCheckoutTest(t, e.shell.Getwd(), "rev-list", "--count", commit)
+	gotCount := gitOutputForRemoteCheckoutTest(t, w.shell.Getwd(), "rev-list", "--count", commit)
 	wantCount := gitOutputForRemoteCheckoutTest(t, control, "rev-list", "--count", commit)
 	if gotCount != wantCount {
 		t.Errorf("reachable commit count = %s, want canonical shallow count %s", gotCount, wantCount)
@@ -189,20 +181,18 @@ func TestPrepareCheckoutWorkdirReclonesShallowReferenceFalseHit(t *testing.T) {
 	reference := filepath.Join(t.TempDir(), "reference.git")
 	cloneOnHostMirrorToPath(t, canonical.RepoURL("canonical"), reference)
 	flags := []string{"--depth=1", "--reference", reference}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", flags, false); err != nil {
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", flags, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
 		t.Fatalf("outcome = %q, want ambiguous shallow reference treated as miss", attempt.outcome)
 	}
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
-		t.Fatalf("fetchSource() error = %v", err)
-	}
+	fetchPreparedWorkdirSource(t, w, &attempt)
 
 	control := filepath.Join(t.TempDir(), "canonical-control")
 	runGitForMirrorTest(t, "", "clone", "--depth=1", "--reference", reference, canonical.RepoURL("canonical"), control)
-	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(e.shell.Getwd(), ".git", "shallow"))
+	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(w.shell.Getwd(), ".git", "shallow"))
 	wantShallow := readRemoteMirrorTestFile(t, filepath.Join(control, ".git", "shallow"))
 	if gotShallow != wantShallow {
 		t.Errorf("shallow boundary = %q, want canonical boundary %q", gotShallow, wantShallow)
@@ -231,9 +221,9 @@ func TestPrepareCheckoutWorkdirReclonesShallowAmbientAlternateFalseHit(t *testin
 
 	reference := filepath.Join(t.TempDir(), "reference.git")
 	cloneOnHostMirrorToPath(t, canonical.RepoURL("canonical"), reference)
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	e.shell.Env.Set("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(reference, "objects"))
-	if err := e.prepareCheckoutWorkdir(
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w.shell.Env.Set("GIT_ALTERNATE_OBJECT_DIRECTORIES", filepath.Join(reference, "objects"))
+	if err := w.prepare(
 		t.Context(),
 		&attempt,
 		sparseCheckout{},
@@ -246,13 +236,11 @@ func TestPrepareCheckoutWorkdirReclonesShallowAmbientAlternateFalseHit(t *testin
 	if attempt.outcome != remoteMirrorOutcomeMiss {
 		t.Fatalf("outcome = %q, want ambient alternate shallow hit treated as miss", attempt.outcome)
 	}
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
-		t.Fatalf("fetchSource() error = %v", err)
-	}
+	fetchPreparedWorkdirSource(t, w, &attempt)
 
 	control := filepath.Join(t.TempDir(), "canonical-control")
 	runGitForMirrorTest(t, "", "clone", "--depth=1", canonical.RepoURL("canonical"), control)
-	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(e.shell.Getwd(), ".git", "shallow"))
+	gotShallow := readRemoteMirrorTestFile(t, filepath.Join(w.shell.Getwd(), ".git", "shallow"))
 	wantShallow := readRemoteMirrorTestFile(t, filepath.Join(control, ".git", "shallow"))
 	if gotShallow != wantShallow {
 		t.Errorf("shallow boundary = %q, want canonical boundary %q", gotShallow, wantShallow)
@@ -265,16 +253,19 @@ func TestPrepareCheckoutWorkdirRecursiveSubmodulesUseCanonical(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, _ := newFreshCloneRemoteMirrorExecutor(
-		t,
-		canonical.RepoURL("canonical"),
-		"https://mirror.example/repo.git",
-		commit,
-	)
-	e.GitCloneFlags = "--recurse-submodules"
-	attempt := e.resolveRemoteMirrorAttempt(0)
+	mirrorURL := "https://mirror.example/repo.git"
+	w, _ := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirrorURL, commit)
+	e := New(ExecutorConfig{
+		Repository:    w.repository,
+		Commit:        commit,
+		Branch:        "feature-branch",
+		PullRequest:   "false",
+		GitCloneFlags: "--recurse-submodules",
+	})
+	e.shell = w.shell
+	attempt := mustNewGitCheckoutAttempt(t, e).resolveRemoteMirrorAttempt(0, mirrorURL)
 
-	if err := e.prepareCheckoutWorkdir(
+	if err := w.prepare(
 		t.Context(),
 		&attempt,
 		sparseCheckout{},
@@ -287,7 +278,7 @@ func TestPrepareCheckoutWorkdirRecursiveSubmodulesUseCanonical(t *testing.T) {
 	if attempt.outcome != remoteMirrorOutcomeSkipped || attempt.skipReason != remoteMirrorSkipRecursiveSubmodules {
 		t.Errorf("attempt = (%q, %q), want skipped recursive-submodules", attempt.outcome, attempt.skipReason)
 	}
-	assertGitConfigForRemoteMirrorTest(t, e.shell.Getwd(), "remote.origin.url", e.Repository)
+	assertGitConfigForRemoteMirrorTest(t, w.shell.Getwd(), "remote.origin.url", w.repository)
 }
 
 func TestPrepareCheckoutWorkdirHidesRemoteURLPromptInDebug(t *testing.T) {
@@ -297,22 +288,22 @@ func TestPrepareCheckoutWorkdirHidesRemoteURLPromptInDebug(t *testing.T) {
 		t.Fatal(err)
 	}
 	mirror := copyOnHostMirrorHTTPRepo(t, canonical.RepoURL("canonical"), "mirror")
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 	logs := &bytes.Buffer{}
 	commandOutput := &process.Buffer{}
 	debugShell, err := shell.New(
 		shell.WithDebug(true),
-		shell.WithEnv(e.shell.Env),
+		shell.WithEnv(w.shell.Env),
 		shell.WithLogger(shell.NewWriterLogger(logs, false, nil)),
 		shell.WithStdout(commandOutput),
-		shell.WithWD(e.shell.Getwd()),
+		shell.WithWD(w.shell.Getwd()),
 	)
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.shell = debugShell
+	w.shell = debugShell
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", nil, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", nil, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if strings.Contains(logs.String(), attempt.url) {
@@ -326,16 +317,16 @@ func TestPrepareCheckoutWorkdirRemoteMirrorFailureFallsBack(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), "http://127.0.0.1:1/mirror.git", commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), "http://127.0.0.1:1/mirror.git", commit)
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeError {
 		t.Errorf("outcome = %q, want error", attempt.outcome)
 	}
-	assertGitConfigForRemoteMirrorTest(t, e.shell.Getwd(), "remote.origin.url", e.Repository)
-	if !hasGitCommit(t.Context(), e.shell, ".git", commit) {
+	assertGitConfigForRemoteMirrorTest(t, w.shell.Getwd(), "remote.origin.url", w.repository)
+	if !hasGitCommit(t.Context(), w.shell, ".git", commit) {
 		t.Error("canonical fallback clone does not contain requested commit")
 	}
 }
@@ -354,15 +345,15 @@ func TestPrepareCheckoutWorkdirRemoteMirrorTimeoutFallsBack(t *testing.T) {
 		<-req.Context().Done()
 	}))
 	t.Cleanup(stalled.Close)
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), stalled.URL+"/mirror.git", commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), stalled.URL+"/mirror.git", commit)
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeTimeout {
 		t.Errorf("outcome = %q, want timeout", attempt.outcome)
 	}
-	assertGitConfigForRemoteMirrorTest(t, e.shell.Getwd(), "remote.origin.url", e.Repository)
+	assertGitConfigForRemoteMirrorTest(t, w.shell.Getwd(), "remote.origin.url", w.repository)
 }
 
 func TestPrepareCheckoutWorkdirAllowsDelayedFirstByteBelowStallGuard(t *testing.T) {
@@ -386,9 +377,9 @@ func TestPrepareCheckoutWorkdirAllowsDelayedFirstByteBelowStallGuard(t *testing.
 		proxy.ServeHTTP(rw, req)
 	}))
 	t.Cleanup(delayed.Close)
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), delayed.URL+"/mirror.git", commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), delayed.URL+"/mirror.git", commit)
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -409,7 +400,7 @@ func TestPrepareCheckoutWorkdirRemoteMirrorCancellationDoesNotFallback(t *testin
 		<-req.Context().Done()
 	}))
 	t.Cleanup(hung.Close)
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), hung.URL+"/mirror.git", commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), hung.URL+"/mirror.git", commit)
 
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
@@ -420,14 +411,14 @@ func TestPrepareCheckoutWorkdirRemoteMirrorCancellationDoesNotFallback(t *testin
 		case <-ctx.Done():
 		}
 	}()
-	err = e.prepareCheckoutWorkdir(ctx, &attempt, sparseCheckout{}, "", []string{"-v"}, false)
+	err = w.prepare(ctx, &attempt, sparseCheckout{}, "", []string{"-v"}, false)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v, want context.Canceled", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeNotReached {
 		t.Errorf("outcome = %q, want not reached", attempt.outcome)
 	}
-	if _, err := os.Stat(filepath.Join(e.shell.Getwd(), ".git")); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(w.shell.Getwd(), ".git")); !os.IsNotExist(err) {
 		t.Error("cancelled mirror clone started canonical fallback")
 	}
 }
@@ -448,9 +439,9 @@ func TestPrepareCheckoutWorkdirPartialCloneUsesCanonicalAfterMirrorRemoval(t *te
 	if err := mirror.ConfigureRepository("mirror", "uploadpack.allowFilter", "true"); err != nil {
 		t.Fatal(err)
 	}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 
-	if err := e.prepareCheckoutWorkdir(
+	if err := w.prepare(
 		t.Context(),
 		&attempt,
 		sparseCheckout{},
@@ -461,8 +452,8 @@ func TestPrepareCheckoutWorkdirPartialCloneUsesCanonicalAfterMirrorRemoval(t *te
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	mirror.Close()
-	runGitForMirrorTest(t, e.shell.Getwd(), "checkout", "--force", commit)
-	if got := readRemoteMirrorTestFile(t, filepath.Join(e.shell.Getwd(), "newfile.txt")); got != "This is a new file." {
+	runGitForMirrorTest(t, w.shell.Getwd(), "checkout", "--force", commit)
+	if got := readRemoteMirrorTestFile(t, filepath.Join(w.shell.Getwd(), "newfile.txt")); got != "This is a new file." {
 		t.Errorf("materialised file = %q, want canonical lazy fetch", got)
 	}
 }
@@ -477,10 +468,10 @@ func TestPrepareCheckoutWorkdirSparseCloneKeepsBloblessShape(t *testing.T) {
 	if err := mirror.ConfigureRepository("mirror", "uploadpack.allowFilter", "true"); err != nil {
 		t.Fatal(err)
 	}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 	sparse := sparseCheckout{paths: []string{"src/"}, mode: SparseCheckoutModeCone}
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparse, "", []string{"-v"}, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparse, "", []string{"-v"}, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -494,7 +485,7 @@ func TestPrepareCheckoutWorkdirSparseCloneKeepsBloblessShape(t *testing.T) {
 		"core.sparseCheckoutCone",
 		"remote.origin.partialclonefilter",
 	} {
-		got := gitConfigForRemoteMirrorTest(t, e.shell.Getwd(), key)
+		got := gitConfigForRemoteMirrorTest(t, w.shell.Getwd(), key)
 		want := gitConfigForRemoteMirrorTest(t, control, key)
 		if got != want {
 			t.Errorf("%s = %q, want canonical sparse clone value %q", key, got, want)
@@ -509,9 +500,9 @@ func TestPrepareCheckoutWorkdirUnsupportedFilterSilentlyTransfersAllObjects(t *t
 		t.Fatal(err)
 	}
 	mirror := copyOnHostMirrorHTTPRepo(t, canonical.RepoURL("canonical"), "mirror")
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 
-	if err := e.prepareCheckoutWorkdir(
+	if err := w.prepare(
 		t.Context(),
 		&attempt,
 		sparseCheckout{},
@@ -524,7 +515,7 @@ func TestPrepareCheckoutWorkdirUnsupportedFilterSilentlyTransfersAllObjects(t *t
 	if attempt.outcome != remoteMirrorOutcomeHit {
 		t.Fatalf("outcome = %q, want hit despite unsupported filter", attempt.outcome)
 	}
-	missing := gitOutputForRemoteCheckoutTest(t, e.shell.Getwd(), "rev-list", "--objects", "--all", "--missing=print")
+	missing := gitOutputForRemoteCheckoutTest(t, w.shell.Getwd(), "rev-list", "--objects", "--all", "--missing=print")
 	for _, line := range strings.Split(missing, "\n") {
 		if strings.HasPrefix(line, "?") {
 			t.Fatalf("unsupported filter left a missing object %q; want silent full transfer", line)
@@ -532,34 +523,40 @@ func TestPrepareCheckoutWorkdirUnsupportedFilterSilentlyTransfersAllObjects(t *t
 	}
 }
 
-func newFreshCloneRemoteMirrorExecutor(
+func newFreshCloneRemoteMirrorWorkdir(
 	t *testing.T,
 	canonicalURL, mirrorURL, commit string,
-) (*Executor, remoteMirrorAttempt) {
+) (checkoutWorkdir, remoteMirrorAttempt) {
 	t.Helper()
-	checkout := t.TempDir()
-	e := New(ExecutorConfig{
-		Repository:         canonicalURL,
-		GitRemoteMirrorURL: mirrorURL,
-		Commit:             commit,
-		Branch:             "feature-branch",
-		PullRequest:        "false",
-		GitFetchFlags:      "-v --prune",
-	})
-	e.shell = shell.NewTestShell(t, shell.WithSignalGracePeriod(10*time.Millisecond))
-	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
-	if err := e.createCheckoutDir(); err != nil {
+	w := checkoutWorkdir{
+		shell:        shell.NewTestShell(t, shell.WithSignalGracePeriod(10*time.Millisecond)),
+		directory:    new(checkoutDirectory),
+		checkoutPath: t.TempDir(),
+		repository:   canonicalURL,
+		commit:       commit,
+	}
+	if err := w.directory.create(w.shell, w.checkoutPath); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
-			e.checkoutRoot = nil
-		}
-	})
-	return e, remoteMirrorAttempt{
+	t.Cleanup(func() { _ = w.directory.closeRoot() })
+	return w, remoteMirrorAttempt{
 		site: remoteMirrorSiteFreshClone,
 		url:  mirrorURL,
+	}
+}
+
+func fetchPreparedWorkdirSource(t *testing.T, w checkoutWorkdir, attempt *remoteMirrorAttempt) {
+	t.Helper()
+	e := New(ExecutorConfig{
+		Repository:    w.repository,
+		Commit:        w.commit,
+		Branch:        "feature-branch",
+		PullRequest:   "false",
+		GitFetchFlags: "-v --prune",
+	})
+	e.shell = w.shell
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, attempt); err != nil {
+		t.Fatalf("fetchSource() after worktree preparation: %v", err)
 	}
 }
 
@@ -591,15 +588,15 @@ func TestPrepareCheckoutWorkdirPreservesCloneConfig(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-			e.GitMirrorCheckoutMode = tc.mirrorMode
-			if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, tc.referenceDir, tc.flags, hasPartialFilterFlags(tc.flags)); err != nil {
+			w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+			w.mirrorMode = tc.mirrorMode
+			if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, tc.referenceDir, tc.flags, hasPartialFilterFlags(tc.flags)); err != nil {
 				t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 			}
 			if attempt.outcome != remoteMirrorOutcomeHit && attempt.outcome != remoteMirrorOutcomeMiss {
 				t.Fatalf("outcome = %q, want successful mirror clone (hit or lag miss)", attempt.outcome)
 			}
-			if got := gitConfigForRemoteMirrorTest(t, e.shell.Getwd(), "remote.origin.url"); got != canonical.RepoURL("canonical") {
+			if got := gitConfigForRemoteMirrorTest(t, w.shell.Getwd(), "remote.origin.url"); got != canonical.RepoURL("canonical") {
 				t.Errorf("origin = %q, want canonical", got)
 			}
 
@@ -619,18 +616,18 @@ func TestPrepareCheckoutWorkdirPreservesCloneConfig(t *testing.T) {
 				"remote.origin.promisor",
 				"remote.origin.partialclonefilter",
 			} {
-				got := gitConfigForRemoteMirrorTest(t, e.shell.Getwd(), key)
+				got := gitConfigForRemoteMirrorTest(t, w.shell.Getwd(), key)
 				want := gitConfigForRemoteMirrorTest(t, control, key)
 				if got != want {
 					t.Errorf("%s = %q, want canonical clone value %q", key, got, want)
 				}
 			}
-			gotShallow := gitOutputForRemoteCheckoutTest(t, e.shell.Getwd(), "rev-parse", "--is-shallow-repository")
+			gotShallow := gitOutputForRemoteCheckoutTest(t, w.shell.Getwd(), "rev-parse", "--is-shallow-repository")
 			wantShallow := gitOutputForRemoteCheckoutTest(t, control, "rev-parse", "--is-shallow-repository")
 			if gotShallow != wantShallow {
 				t.Errorf("shallow repository = %q, want canonical clone value %q", gotShallow, wantShallow)
 			}
-			gotAlternates := osutil.FileExists(filepath.Join(e.shell.Getwd(), ".git", "objects", "info", "alternates"))
+			gotAlternates := osutil.FileExists(filepath.Join(w.shell.Getwd(), ".git", "objects", "info", "alternates"))
 			wantAlternates := osutil.FileExists(filepath.Join(control, ".git", "objects", "info", "alternates"))
 			if gotAlternates != wantAlternates {
 				t.Errorf("alternates present = %t, want canonical clone value %t", gotAlternates, wantAlternates)
@@ -666,20 +663,20 @@ func TestPrepareCheckoutWorkdirRequiredSmudgeFailureFallsBackToCanonical(t *test
 	if err := os.WriteFile(script, []byte(body), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
+	w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 	flags := []string{
 		"--branch=main",
 		"--config", "filter.testfilter.smudge=" + script,
 		"--config", "filter.testfilter.required=true",
 	}
 
-	if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", flags, false); err != nil {
+	if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", flags, false); err != nil {
 		t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeError {
 		t.Errorf("outcome = %q, want mirror clone error", attempt.outcome)
 	}
-	if got := readRemoteMirrorTestFile(t, filepath.Join(e.shell.Getwd(), "asset.bin")); got != "pointer-content" {
+	if got := readRemoteMirrorTestFile(t, filepath.Join(w.shell.Getwd(), "asset.bin")); got != "pointer-content" {
 		t.Errorf("asset content = %q, want canonical fallback to materialise it", got)
 	}
 }
@@ -732,38 +729,37 @@ func TestPrepareCheckoutWorkdirGitLFSBehavior(t *testing.T) {
 
 	for _, enabled := range []bool{false, true} {
 		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
-			e, attempt := newFreshCloneRemoteMirrorExecutor(t, canonical, mirror.RepoURL("mirror"), commit)
-			e.GitLFSEnabled = enabled
-			e.shell.Env.Set("HOME", home)
-			e.shell.Env.Set("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
-			e.shell.Env.Set("GIT_CONFIG_COUNT", "3")
-			e.shell.Env.Set("GIT_CONFIG_KEY_0", "filter.lfs.smudge")
-			e.shell.Env.Set("GIT_CONFIG_VALUE_0", "git-lfs smudge -- %f")
-			e.shell.Env.Set("GIT_CONFIG_KEY_1", "filter.lfs.process")
-			e.shell.Env.Set("GIT_CONFIG_VALUE_1", "git-lfs filter-process")
-			e.shell.Env.Set("GIT_CONFIG_KEY_2", "filter.lfs.required")
-			e.shell.Env.Set("GIT_CONFIG_VALUE_2", "true")
+			w, attempt := newFreshCloneRemoteMirrorWorkdir(t, canonical, mirror.RepoURL("mirror"), commit)
+			w.shell.Env.Set("HOME", home)
+			w.shell.Env.Set("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+			w.shell.Env.Set("GIT_CONFIG_COUNT", "3")
+			w.shell.Env.Set("GIT_CONFIG_KEY_0", "filter.lfs.smudge")
+			w.shell.Env.Set("GIT_CONFIG_VALUE_0", "git-lfs smudge -- %f")
+			w.shell.Env.Set("GIT_CONFIG_KEY_1", "filter.lfs.process")
+			w.shell.Env.Set("GIT_CONFIG_VALUE_1", "git-lfs filter-process")
+			w.shell.Env.Set("GIT_CONFIG_KEY_2", "filter.lfs.required")
+			w.shell.Env.Set("GIT_CONFIG_VALUE_2", "true")
 			if enabled {
 				// This is existing executor behavior, not a mirror-specific
 				// workaround. The later LFS phase materialises from canonical.
-				e.shell.Env.Set("GIT_LFS_SKIP_SMUDGE", "1")
+				w.shell.Env.Set("GIT_LFS_SKIP_SMUDGE", "1")
 			}
 
-			if err := e.prepareCheckoutWorkdir(t.Context(), &attempt, sparseCheckout{}, "", nil, false); err != nil {
+			if err := w.prepare(t.Context(), &attempt, sparseCheckout{}, "", nil, false); err != nil {
 				t.Fatalf("prepareCheckoutWorkdir() error = %v", err)
 			}
 			if enabled {
 				if attempt.outcome != remoteMirrorOutcomeHit {
 					t.Errorf("outcome = %q, want hit with existing skip-smudge behavior", attempt.outcome)
 				}
-				if err := gitLFSFetchCheckout(t.Context(), gitLFSFetchCheckoutArgs{Shell: e.shell}); err != nil {
+				if err := gitLFSFetchCheckout(t.Context(), gitLFSFetchCheckoutArgs{Shell: w.shell}); err != nil {
 					t.Fatalf("gitLFSFetchCheckout() error = %v", err)
 				}
 			} else if attempt.outcome != remoteMirrorOutcomeError {
 				t.Errorf("outcome = %q, want loud mirror LFS error and canonical fallback", attempt.outcome)
 			}
 
-			info, err := os.Stat(filepath.Join(e.shell.Getwd(), "asset.bin"))
+			info, err := os.Stat(filepath.Join(w.shell.Getwd(), "asset.bin"))
 			if err != nil {
 				t.Fatal(err)
 			}

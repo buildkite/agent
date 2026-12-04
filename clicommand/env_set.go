@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/buildkite/agent/v4/env"
@@ -107,6 +108,20 @@ func envSetAction(ctx context.Context, c *cli.Command) error {
 	for _, arg := range c.Args().Slice() {
 		if arg == "-" {
 			// TODO: replace with c.App.Reader (or something like that) when we upgrade to urfave/cli v3
+			if cfg.InputFormat == "json" {
+				dec := json.NewDecoder(os.Stdin)
+				for {
+					err := dec.Decode(&req.Env)
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						return fmt.Errorf("couldn't parse input JSON: %w", err)
+					}
+				}
+				continue
+			}
+
 			sc := bufio.NewScanner(os.Stdin)
 			line := 1
 			for sc.Scan() {
@@ -124,6 +139,12 @@ func envSetAction(ctx context.Context, c *cli.Command) error {
 		if err := parse(arg); err != nil {
 			return fmt.Errorf("couldn't parse the command-line argument %q: %w", arg, err)
 		}
+	}
+
+	switch cfg.OutputFormat {
+	case "quiet", "plain", "json", "json-pretty":
+	default:
+		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
 	}
 
 	resp, err := client.EnvUpdate(ctx, req)
@@ -161,9 +182,6 @@ func envSetAction(ctx context.Context, c *cli.Command) error {
 		if err := enc.Encode(resp); err != nil {
 			return fmt.Errorf("error marshalling JSON: %w", err)
 		}
-
-	default:
-		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
 	}
 
 	return nil

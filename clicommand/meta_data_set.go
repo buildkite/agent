@@ -31,11 +31,16 @@ script output.
 The value must be a non-empty string, and strings containing only whitespace
 characters are not allowed.
 
+A value that starts with "-" is parsed as a flag. To set such a value, put it
+after "--" (with any options before the "--"), or pipe it in.
+
 Example:
 
     $ buildkite-agent meta-data set "foo" "bar"
     $ buildkite-agent meta-data set "foo" < ./tmp/meta-data-value
-    $ ./script/meta-data-generator | buildkite-agent meta-data set "foo"`
+    $ ./script/meta-data-generator | buildkite-agent meta-data set "foo"
+    $ buildkite-agent meta-data set "foo" -- "-c"
+    $ printf '%s' "-c" | buildkite-agent meta-data set "foo"`
 
 type MetaDataSetConfig struct {
 	GlobalConfig

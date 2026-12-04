@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 
 	"github.com/buildkite/agent/v4/jobapi"
@@ -87,17 +88,40 @@ func envUnsetAction(ctx context.Context, c *cli.Command) error {
 
 	case "json":
 		parse = func(input string) error {
-			return json.Unmarshal([]byte(input), &del)
+			// Unmarshal into a fresh slice, because unmarshalling into del
+			// would replace the keys collected so far.
+			var keys []string
+			if err := json.Unmarshal([]byte(input), &keys); err != nil {
+				return err
+			}
+			del = append(del, keys...)
+			return nil
 		}
 
 	default:
-		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Invalid input format %q\n", c.String("input-format"))
+		return fmt.Errorf("invalid input format %q", cfg.InputFormat)
 	}
 
 	// Inspect each arg, which could either be "-" for stdin, or "KEY"
 	for _, arg := range c.Args().Slice() {
 		if arg == "-" {
 			// Parse standard input
+			if cfg.InputFormat == "json" {
+				dec := json.NewDecoder(os.Stdin)
+				for {
+					var keys []string
+					err := dec.Decode(&keys)
+					if err == io.EOF {
+						break
+					}
+					if err != nil {
+						return fmt.Errorf("couldn't parse input JSON: %w", err)
+					}
+					del = append(del, keys...)
+				}
+				continue
+			}
+
 			sc := bufio.NewScanner(os.Stdin)
 			line := 1
 			for sc.Scan() {

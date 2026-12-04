@@ -239,7 +239,7 @@ func TestResolveRemoteMirrorAttempt(t *testing.T) {
 				tc.mutate(e)
 			}
 
-			got := e.resolveRemoteMirrorAttempt(tc.previousAttempts)
+			got := mustNewGitCheckoutAttempt(t, e).resolveRemoteMirrorAttempt(tc.previousAttempts, e.GitRemoteMirrorURL)
 			if got.site != tc.wantSite {
 				t.Errorf("site = %q, want %q", got.site, tc.wantSite)
 			}
@@ -376,7 +376,7 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			var logs bytes.Buffer
 			e.shell = shell.NewTestShell(t, shell.WithLogger(shell.NewWriterLogger(&logs, false, nil)))
 
-			e.emitRemoteMirrorTelemetry(span, tc.attempt)
+			mustNewGitCheckoutAttempt(t, e).emitRemoteMirrorTelemetry(span, tc.attempt)
 
 			span.End()
 
@@ -526,7 +526,7 @@ func TestFetchCommitFromRemoteMirrorOutcomes(t *testing.T) {
 			var reports gitErrorReports
 			ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
 
-			got, err := e.fetchCommitFromRemoteMirror(ctx, &attempt, ".git", "", commit)
+			got, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", nil, commit)
 			if err != nil {
 				t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 			}
@@ -570,7 +570,7 @@ func TestFetchCommitFromRemoteMirrorHidesURLPromptInDebug(t *testing.T) {
 		url:  "https://token:secret@mirror.example/acme/widgets.git",
 	}
 
-	hit, err := e.fetchCommitFromRemoteMirror(t.Context(), &attempt, ".git", "", commit)
+	hit, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, commit, &attempt, ".git", nil, commit)
 	if err != nil {
 		t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 	}
@@ -604,7 +604,7 @@ func TestFetchCommitFromRemoteMirrorTimeout(t *testing.T) {
 				url:  "https://mirror.example/acme/widgets.git",
 			}
 
-			hit, err := e.fetchCommitFromRemoteMirror(ctx, &attempt, ".git", "", commit)
+			hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", nil, commit)
 			if err != nil {
 				t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 			}
@@ -655,7 +655,7 @@ func TestFetchCommitFromRemoteMirrorPropagatesCancellationDuringConfirmation(t *
 		}
 	}()
 
-	hit, err := e.fetchCommitFromRemoteMirror(ctx, &attempt, ".git", "", commit)
+	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", nil, commit)
 	if hit {
 		t.Error("hit = true after cancellation")
 	}
@@ -681,7 +681,7 @@ func TestFetchCommitFromRemoteMirrorPassesURLAfterOptionTerminator(t *testing.T)
 		url:  "https://mirror.example/--upload-pack=evil.git",
 	}
 
-	_, err := e.fetchCommitFromRemoteMirror(t.Context(), &attempt, ".git", "", e.Commit)
+	_, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, e.Commit, &attempt, ".git", nil, e.Commit)
 	if err != nil {
 		t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 	}
@@ -713,7 +713,7 @@ func TestFetchCommitFromRemoteMirrorDoesNotFailOpenAfterCancellation(t *testing.
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	hit, err := e.fetchCommitFromRemoteMirror(ctx, &attempt, ".git", "", e.Commit)
+	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, e.Commit, &attempt, ".git", nil, e.Commit)
 	if hit {
 		t.Error("fetchCommitFromRemoteMirror() hit = true after cancellation")
 	}
