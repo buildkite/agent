@@ -363,8 +363,11 @@ func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(contex
 }
 
 func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) error {
-	attempt := e.newGitCheckoutAttempt()
-	err := attempt.run(ctx, previousAttempts, remoteMirrorURL)
+	attempt, err := e.newGitCheckoutAttempt()
+	if err != nil {
+		return err
+	}
+	err = attempt.run(ctx, previousAttempts, remoteMirrorURL)
 	// Apply partial results even on failure: retries must use the same pin,
 	// and job teardown owns snapshots from every attempt.
 	if attempt.pinnedCommit != "" {
@@ -375,12 +378,18 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	return err
 }
 
-func (e *Executor) newGitCheckoutAttempt() *gitCheckoutAttempt {
+// newGitCheckoutAttempt fails if the Git flag settings can't be split.
+func (e *Executor) newGitCheckoutAttempt() (*gitCheckoutAttempt, error) {
+	flags, err := parseCheckoutGitFlags(&e.ExecutorConfig)
+	if err != nil {
+		return nil, err
+	}
 	return &gitCheckoutAttempt{
 		ExecutorConfig:      e.ExecutorConfig,
+		flags:               flags,
 		shell:               e.shell,
 		checkoutDir:         &e.checkoutDir,
 		canonicalRepository: e.canonicalRepository,
 		snapshotMirrors:     e.CleanCheckout && e.includePhase("command"),
-	}
+	}, nil
 }

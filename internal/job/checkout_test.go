@@ -21,6 +21,17 @@ import (
 	"github.com/buildkite/agent/v4/internal/shell"
 )
 
+// mustNewGitCheckoutAttempt returns e.newGitCheckoutAttempt(), failing the
+// test if the executor's Git flag settings can't be split.
+func mustNewGitCheckoutAttempt(t testing.TB, e *Executor) *gitCheckoutAttempt {
+	t.Helper()
+	attempt, err := e.newGitCheckoutAttempt()
+	if err != nil {
+		t.Fatalf("e.newGitCheckoutAttempt() error = %v", err)
+	}
+	return attempt
+}
+
 // setupCheckoutTestRepo prepares a githttptest server hosting a freshly
 // initialised repository named projectName with a pushed "feature-branch". It
 // configures a git identity (so no global git config is needed or created),
@@ -334,9 +345,9 @@ func TestPRHeadFetchRecoveryErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				if mirrors {
-					_, err = e.newGitCheckoutAttempt().getOrUpdateMirrorDir(ctx, e.Repository, nil)
+					_, err = mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, nil)
 				} else {
-					err = e.newGitCheckoutAttempt().fetchSource(ctx, false, nil)
+					err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, false, nil)
 				}
 				if err == nil {
 					t.Fatal("fetch succeeded, want failure preserved")
@@ -723,7 +734,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 	t.Run("no key configured", func(t *testing.T) {
 		executor := &Executor{shell: sh}
 
-		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -749,7 +760,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -814,7 +825,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.newGitCheckoutAttempt().prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}

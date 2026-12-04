@@ -8,7 +8,6 @@ import (
 
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/roko"
-	"github.com/buildkite/shellwords"
 )
 
 // ErrCommitVerificationFailed indicates that the requested revision cannot be
@@ -119,11 +118,7 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 	// transport flags but strip the depth-limiting ones everywhere.
 	const branchTipRef = "refs/buildkite-agent/commit-verification-branch-tip"
 	branchRefspec := "+refs/heads/" + a.Branch + ":" + branchTipRef
-	fetchFlags, err := shellwords.Split(a.GitFetchFlags)
-	if err != nil {
-		return pinnedCommit, fmt.Errorf("%w: unable to parse git-fetch-flags %q: %w", ErrCommitVerificationUnavailable, a.GitFetchFlags, err)
-	}
-	fetchFlags = stripShallowFetchFlags(stripRefSuppressingFetchFlags(fetchFlags))
+	fetchFlags := stripShallowFetchFlags(stripRefSuppressingFetchFlags(a.flags.fetch))
 	fetchBranch := func(extraFlags ...string) error {
 		args := append([]string{"fetch"}, fetchFlags...)
 		args = append(args, extraFlags...)
@@ -203,104 +198,6 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 // object ID (SHA-1 or SHA-256), which git accepts with at least 4 hex digits.
 func looksLikeObjectID(rev string) bool {
 	return len(rev) >= 4 && len(rev) <= 64 && strings.Trim(rev, "0123456789abcdefABCDEF") == ""
-}
-
-// stripShallowFetchFlags removes depth-limiting options from a git-fetch flag
-// list. git treats --depth, --deepen, --shallow-since and --shallow-exclude as
-// mutually exclusive with the --deepen/--unshallow fetches checkCommitOnBranch
-// issues, so those fetches must not inherit them from BUILDKITE_GIT_FETCH_FLAGS.
-//
-// Both the "--flag=value" and "--flag value" spellings are handled (the latter
-// also drops the following value token), as are the unambiguous abbreviations
-// git accepts (--dept for --depth, --deep for --deepen, --unsh for --unshallow):
-// a token is dropped when one of the mode names begins with it. The exact-name
-// check this replaced let --dept=1 slip through and re-break the deepen fetch.
-func stripShallowFetchFlags(flags []string) []string {
-	valueModes := []string{"depth", "deepen", "shallow-since", "shallow-exclude"}
-	out := make([]string, 0, len(flags))
-	for i := 0; i < len(flags); i++ {
-		name, isLong := strings.CutPrefix(flags[i], "--")
-		name, _, hasValue := strings.Cut(name, "=")
-		if !isLong || name == "" {
-			out = append(out, flags[i])
-			continue
-		}
-		if strings.HasPrefix("unshallow", name) {
-			continue // boolean, no value token to drop
-		}
-		isValueMode := false
-		for _, m := range valueModes {
-			if strings.HasPrefix(m, name) {
-				isValueMode = true
-				break
-			}
-		}
-		if isValueMode {
-			if !hasValue {
-				i++ // skip the separate value token in the "--flag value" form
-			}
-			continue
-		}
-		out = append(out, flags[i])
-	}
-	return out
-}
-
-// stripRefSuppressingFetchFlags removes the git-fetch modes that would leave the
-// branch-tip ref unwritten, so rev-parse fails and the check degrades to
-// "unavailable" (a pass under strict). None of them belong in the verification
-// probe.
-func stripRefSuppressingFetchFlags(flags []string) []string {
-	out := make([]string, 0, len(flags))
-	for _, f := range flags {
-		if isRefSuppressingFetchFlag(f) {
-			continue
-		}
-		out = append(out, f)
-	}
-	return out
-}
-
-// refSuppressingFetchFlags returns the flags isRefSuppressingFetchFlag matches,
-// for callers that report the conflict rather than resolving it.
-func refSuppressingFetchFlags(flags []string) []string {
-	var out []string
-	for _, f := range flags {
-		if isRefSuppressingFetchFlag(f) {
-			out = append(out, f)
-		}
-	}
-	return out
-}
-
-// isRefSuppressingFetchFlag reports whether a git-fetch flag makes the fetch
-// skip or redirect the remote-tracking ref update: --dry-run performs no fetch
-// and writes no ref, --prefetch rewrites the destination under refs/prefetch/,
-// and --negotiate-only fetches no packfile. git still exits zero for all three,
-// so a fetch configured with any of them succeeds without the ref landing.
-//
-// Unambiguous prefixes match too: git accepts --dry for --dry-run and --prefe
-// for --prefetch, so a token matches when one of the mode names begins with it.
-// Matching tokens keeps callers version-safe, unlike appending the --no-* forms:
-// --prefetch (git 2.29) and --negotiate-only (2.32) postdate the oldest git the
-// agent runs on, so --no-prefetch/--no-negotiate-only would break fetches there.
-// Legitimate flags like --prune and --negotiation-tip are not prefixes of these
-// names, so they do not match.
-func isRefSuppressingFetchFlag(flag string) bool {
-	name, isLong := strings.CutPrefix(flag, "--")
-	if !isLong {
-		return false
-	}
-	name, _, _ = strings.Cut(name, "=")
-	if name == "" {
-		return false
-	}
-	for _, mode := range []string{"dry-run", "prefetch", "negotiate-only"} {
-		if strings.HasPrefix(mode, name) {
-			return true
-		}
-	}
-	return false
 }
 
 // verifyCommit returns the pinned commit ID independently of whether its

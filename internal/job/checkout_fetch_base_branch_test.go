@@ -125,7 +125,7 @@ func TestFetchSourceBaseBranch(t *testing.T) {
 				e.shell.Env.Set(k, v)
 			}
 
-			if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+			if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 				t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 			}
 
@@ -176,7 +176,7 @@ func TestFetchSourceBaseBranchStrictFailures(t *testing.T) {
 			}
 
 			start := time.Now()
-			err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil)
+			err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil)
 			if err == nil {
 				t.Fatal("e.fetchSource(ctx, false, nil) error = nil, want an error")
 			}
@@ -220,7 +220,7 @@ func TestFetchSourceBaseBranchRetriesWhileTheRemoteIsUnavailable(t *testing.T) {
 
 			f.server.FailNextRequests(tt.failRequests)
 
-			if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+			if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 				t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 			}
 			if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/remotes/origin/main"); got != f.currentMain {
@@ -245,8 +245,9 @@ func TestFetchSourceBaseBranchOptimisticGivesUpQuickly(t *testing.T) {
 	// fetch, and the budget is what's under test.
 	f.server.FailNextRequests(100)
 
+	attempt := mustNewGitCheckoutAttempt(t, e)
 	start := time.Now()
-	if err := e.newGitCheckoutAttempt().fetchBaseBranch(t.Context(), GitFetchBaseBranchOptimistic, e.GitFetchFlags); err != nil {
+	if err := attempt.fetchBaseBranch(t.Context(), GitFetchBaseBranchOptimistic, attempt.flags.fetch); err != nil {
 		t.Fatalf("e.fetchBaseBranch(ctx, optimistic, flags) error = %v, want nil", err)
 	}
 	if elapsed := time.Since(start); elapsed > 20*time.Second {
@@ -267,7 +268,7 @@ func TestFetchSourceBaseBranchRejectsInvalidMode(t *testing.T) {
 	e.GitFetchBaseBranch = "yes-please"
 	e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "main")
 
-	err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil)
+	err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil)
 	if err == nil || !strings.Contains(err.Error(), "invalid git fetch base branch mode") {
 		t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want an invalid mode error", err)
 	}
@@ -284,7 +285,7 @@ func TestFetchSourceBaseBranchMissingIsNotFatalWhenOptimistic(t *testing.T) {
 	e.GitFetchBaseBranch = GitFetchBaseBranchOptimistic
 	e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "deleted-branch")
 
-	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 	}
 	if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/remotes/origin/deleted-branch"); got != "" {
@@ -307,7 +308,7 @@ func TestFetchSourceBaseBranchUpdatesRefWithoutRefmapAndAfterForcePush(t *testin
 	e.GitFetchBaseBranch = GitFetchBaseBranchOptimistic
 	e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "main")
 
-	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 	}
 	if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/remotes/origin/main"); got != f.currentMain {
@@ -319,7 +320,7 @@ func TestFetchSourceBaseBranchUpdatesRefWithoutRefmapAndAfterForcePush(t *testin
 		t.Fatalf("s.CreateRef(refs/heads/main) error = %v, output: %s", err, string(out))
 	}
 
-	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("e.fetchSource(ctx, false, nil) after force-push error = %v, want nil", err)
 	}
 	if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/remotes/origin/main"); got != f.staleMain {
@@ -488,7 +489,7 @@ func TestFetchSourceBaseBranchStrictRejectsFetchFlagsThatWriteNoRef(t *testing.T
 			e.GitFetchFlags = flags
 			e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "main")
 
-			err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil)
+			err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil)
 			if !errors.Is(err, errBaseBranchFetchWritesNoRef) {
 				t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want it to wrap %v", err, errBaseBranchFetchWritesNoRef)
 			}
@@ -516,7 +517,8 @@ func TestFetchSourceBaseBranchOptimisticKeepsFetchFlagsThatWriteNoRef(t *testing
 
 	// fetchBaseBranch rather than fetchSource: these flags also stop the job's own
 	// fetch from bringing the commit, and this is about the base branch fetch.
-	if err := e.newGitCheckoutAttempt().fetchBaseBranch(t.Context(), GitFetchBaseBranchOptimistic, e.GitFetchFlags); err != nil {
+	attempt := mustNewGitCheckoutAttempt(t, e)
+	if err := attempt.fetchBaseBranch(t.Context(), GitFetchBaseBranchOptimistic, attempt.flags.fetch); err != nil {
 		t.Fatalf("e.fetchBaseBranch(ctx, optimistic, %q) error = %v, want nil", e.GitFetchFlags, err)
 	}
 	if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/prefetch/remotes/origin/main"); got != f.currentMain {
@@ -549,7 +551,7 @@ func TestFetchSourceBaseBranchLeavesFetchHeadOnTheJobsOwnCommit(t *testing.T) {
 	e.GitFetchBaseBranch = GitFetchBaseBranchStrict
 	e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", "other-base")
 
-	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 	}
 	// The base branch really was fetched, so FETCH_HEAD had the chance to end up
@@ -587,7 +589,7 @@ func TestFetchSourceBaseBranchFetchesABranchNameNeedingQuoting(t *testing.T) {
 	e.GitFetchBaseBranch = GitFetchBaseBranchStrict
 	e.shell.Env.Set("BUILDKITE_PULL_REQUEST_BASE_BRANCH", quoted)
 
-	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("e.fetchSource(ctx, false, nil) error = %v, want nil", err)
 	}
 	if got := gitRevParseForBaseBranchTest(t, f.checkout, "refs/remotes/origin/"+quoted); got != quotedTip {

@@ -242,7 +242,7 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 				req.commit,
 				req.accelerator,
 				mirrorDir,
-				"--no-tags",
+				[]string{"--no-tags"},
 				remoteMirrorOnHostRefspec(req.commit, req.branch),
 			)
 			if err != nil {

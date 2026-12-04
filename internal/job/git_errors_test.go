@@ -179,13 +179,13 @@ func TestGitErrorCapture(t *testing.T) {
 				case "fetch":
 					err = gitFetch(ctx, gitFetchArgs{Shell: sh, Repository: "secret-url", RefSpecs: []string{"secret-ref"}})
 				case "checkout":
-					err = gitCheckout(ctx, sh, "-f", "secret-ref")
+					err = gitCheckout(ctx, sh, []string{"-f"}, "secret-ref")
 				case "clone":
 					err = gitClone(ctx, sh, nil, nil, "secret-url", "secret-path")
 				case "clean":
-					err = gitClean(ctx, sh, "-ffxd")
+					err = gitClean(ctx, sh, []string{"-ffxd"})
 				case "submodules":
-					err = gitCleanSubmodules(ctx, sh, "-ffxd")
+					err = gitCleanSubmodules(ctx, sh, []string{"-ffxd"})
 				case "repack":
 					err = gitRepack(ctx, sh, "-a", "-d")
 				case "lfs", "lfs-checkout":
@@ -459,7 +459,7 @@ exit 0
 			}
 			e.shell.Env.Set("PATH", dir)
 			e.shell.Env.Set("FAIL_COMMAND", tc.command)
-			err := e.newGitCheckoutAttempt().updateGitSubmodules(ctx)
+			err := mustNewGitCheckoutAttempt(t, e).updateGitSubmodules(ctx)
 			if err == nil || err.Error() != tc.wantError || shell.ExitCode(err) != 128 {
 				t.Fatalf("submodule error = %v, want %q with exit 128", err, tc.wantError)
 			}
