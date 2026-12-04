@@ -12,10 +12,7 @@ import (
 func TestFetchRefDerivation(t *testing.T) {
 	t.Parallel()
 
-	const (
-		repo = "https://github.com/buildkite/agent.git"
-		sha  = "4f9c1d2e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d"
-	)
+	const sha = "4f9c1d2e8a7b6c5d4e3f2a1b0c9d8e7f6a5b4c3d"
 
 	tests := []struct {
 		name   string
@@ -184,9 +181,7 @@ func TestFetchRefDerivation(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			test.config.Repository = repo
 			a := &gitCheckoutAttempt{ExecutorConfig: test.config}
-
 			a.pinnedCommit = test.pinnedCommit
 			plan := a.planFetch()
 

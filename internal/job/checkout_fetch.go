@@ -33,13 +33,10 @@ const (
 )
 
 // fetchPlan is what the main repository's checkout fetches, derived from the
-// build's config. It omits the commit: the workspace fetches the configured
-// commit, while the mirror is asked for the checkout commit, which commit
-// verification may have pinned to a SHA. kind still follows the configured
-// commit, so a pinned Commit=HEAD build plans a branch fetch; sites that care
-// whether the commit is known check the commit they were given.
+// build's config. It holds no commit, because each site passes its own.
 type fetchPlan struct {
-	// kind classifies how to fetch the build's source.
+	// kind classifies how to fetch the build's source, not which revision the
+	// workspace ultimately checks out.
 	kind refspecKind
 
 	// ref is the custom refspec for refspecCustom, or the GitHub pull request
@@ -54,38 +51,18 @@ type fetchPlan struct {
 
 // planFetch derives what the main repository's checkout fetches.
 func (a *gitCheckoutAttempt) planFetch() fetchPlan {
-	plan := fetchPlan{kind: a.refspecKind()}
-	switch plan.kind {
-	case refspecCustom:
-		plan.ref = a.RefSpec
-	case refspecGithubPRMerge, refspecGithubPRHead:
-		// The ref for a build classified as a GitHub PR.
-		ref := "head"
-		if plan.kind == refspecGithubPRMerge {
-			ref = "merge"
-		}
-		plan.ref = fmt.Sprintf("refs/pull/%s/%s", a.PullRequest, ref)
-	default:
-		plan.headRefs = a.headBuildRefs()
-	}
-	return plan
-}
-
-// refspecKind classifies how to fetch the build's source, not which revision
-// the workspace ultimately checks out. Only planFetch calls it.
-func (a *gitCheckoutAttempt) refspecKind() refspecKind {
 	switch {
 	case a.RefSpec != "":
-		return refspecCustom
+		return fetchPlan{kind: refspecCustom, ref: a.RefSpec}
 	case a.PullRequest != "false" && strings.Contains(a.PipelineProvider, "github"):
 		if a.PullRequestUsingMergeRefspec {
-			return refspecGithubPRMerge
+			return fetchPlan{kind: refspecGithubPRMerge, ref: fmt.Sprintf("refs/pull/%s/merge", a.PullRequest)}
 		}
-		return refspecGithubPRHead
+		return fetchPlan{kind: refspecGithubPRHead, ref: fmt.Sprintf("refs/pull/%s/head", a.PullRequest)}
 	case a.Commit == "HEAD":
-		return refspecBranch
+		return fetchPlan{kind: refspecBranch, headRefs: a.headBuildRefs()}
 	default:
-		return refspecCommit
+		return fetchPlan{kind: refspecCommit, headRefs: a.headBuildRefs()}
 	}
 }
 
@@ -93,6 +70,11 @@ func (a *gitCheckoutAttempt) refspecKind() refspecKind {
 // no job-specific FETCH_HEAD. HEAD means the requested build ref, not the
 // mirror's default branch. Existing mirrors use the fresh fetch result instead.
 // The first of the returned refs that resolves names the revision.
+//
+// commit is the checkout commit, which commit verification may have pinned to
+// a SHA even though the plan's kind follows the configured commit (a pinned
+// Commit=HEAD build plans a branch fetch), so commit, not kind, decides
+// whether the revision is known.
 func (p fetchPlan) revisionRefs(commit string) []string {
 	if commit != "HEAD" {
 		return []string{commit}
@@ -112,7 +94,7 @@ func (p fetchPlan) revisionRefs(commit string) []string {
 }
 
 // failureHint returns a suffix for fetch errors, explaining likely causes of
-// a failed refs/pull/N/merge fetch.
+// a failed refs/pull/N/merge fetch. It is empty for every other kind.
 func (p fetchPlan) failureHint() string {
 	return prMergeRefspecHint(p.kind == refspecGithubPRMerge)
 }
