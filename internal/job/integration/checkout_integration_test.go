@@ -1502,6 +1502,46 @@ func TestMalformedGitFlagsKeepExistingCheckout(t *testing.T) {
 	}
 }
 
+func TestCheckoutRetryRecreatesMissingDirectory(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("an open checkout root prevents removing the directory on Windows")
+	}
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	var removed atomic.Bool
+	git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+		if slices.Contains(i.Args, "checkout") && removed.CompareAndSwap(false, true) {
+			// Fail without a cleanup-triggering error after the directory is
+			// gone, so only the next attempt can recreate it.
+			if err := os.RemoveAll(tester.CheckoutDir()); err != nil {
+				return fmt.Errorf("removing checkout: %w", err)
+			}
+			return errors.New("checkout directory removed")
+		}
+		return nil
+	})
+	git.Expect().AtLeastOnce().WithAnyArguments()
+
+	tester.RunAndCheck(t, "BUILDKITE_CHECKOUT_ATTEMPTS=2")
+	if !removed.Load() {
+		t.Fatal("test did not remove the checkout before the retry")
+	}
+	checkout := &gitRepository{Path: tester.CheckoutDir()}
+	want, err := tester.Repo.RevParse("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+		t.Errorf("recreated checkout HEAD = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestCheckingOutGitHubPullRequestAtHead(t *testing.T) {
 	t.Parallel()
 
