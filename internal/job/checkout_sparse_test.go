@@ -71,7 +71,7 @@ func TestSetupSparseCheckout_Enable(t *testing.T) {
 	sc := sparseCheckout{paths: []string{".buildkite/", "src/"}, mode: SparseCheckoutModeCone, modeFlagSupported: true}
 	git.Expect("sparse-checkout", "set", "--cone", "--", ".buildkite/", "src/").AndExitWith(0)
 
-	active, err := executor.setupSparseCheckout(t.Context(), sc)
+	active, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sc)
 	if err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
@@ -92,7 +92,7 @@ func TestSetupSparseCheckout_NoCone(t *testing.T) {
 	sc := sparseCheckout{paths: []string{"/*", "!/docs/"}, mode: SparseCheckoutModeNoCone, modeFlagSupported: true}
 	git.Expect("sparse-checkout", "set", "--no-cone", "--", "/*", "!/docs/").AndExitWith(0)
 
-	active, err := executor.setupSparseCheckout(t.Context(), sc)
+	active, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sc)
 	if err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
@@ -120,7 +120,7 @@ func TestSetupSparseCheckout_PinsModeWithoutModeFlag(t *testing.T) {
 	git.Expect("sparse-checkout", "init", "--cone").AndExitWith(0)
 	git.Expect("sparse-checkout", "set", "--", "src/").AndExitWith(0)
 
-	if _, err := executor.setupSparseCheckout(t.Context(), sc); err != nil {
+	if _, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sc); err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
 	if got, want := out.String(), "Enabling cone mode via config: this git is older than 2.35 and takes no mode option"; !strings.Contains(got, want) {
@@ -139,7 +139,7 @@ func TestSetupSparseCheckout_PinModeFailureIsFatal(t *testing.T) {
 	// Continuing would apply the paths under an unknown interpretation.
 	git.Expect("sparse-checkout", "set").WithAnyArguments().NotCalled()
 
-	active, err := executor.setupSparseCheckout(t.Context(), sc)
+	active, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sc)
 	if err == nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = nil, want non-nil")
 	}
@@ -223,7 +223,7 @@ func TestResolveSparseCheckout_Modes(t *testing.T) {
 			git.Expect("--version").AndWriteToStdout(tt.gitVersion).AndExitWith(tt.gitVersionExit)
 			git.Expect("sparse-checkout").WithAnyArguments().NotCalled()
 
-			sc, err := executor.resolveSparseCheckout(t.Context())
+			sc, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode)
 			if err != nil {
 				t.Fatalf("executor.resolveSparseCheckout(ctx) error = %v, want nil", err)
 			}
@@ -300,7 +300,7 @@ func TestResolveSparseCheckout_InvalidMode(t *testing.T) {
 	git.Expect("--version").WithAnyArguments().NotCalled()
 	git.Expect("sparse-checkout").WithAnyArguments().NotCalled()
 
-	if _, err := executor.resolveSparseCheckout(t.Context()); err == nil {
+	if _, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode); err == nil {
 		t.Fatalf("executor.resolveSparseCheckout(ctx) error = nil, want non-nil")
 	}
 
@@ -317,7 +317,7 @@ func TestSetupSparseCheckout_DisableWithPriorSparseConfig(t *testing.T) {
 	git.Expect("config", "--worktree", "--list").AndWriteToStdout("").AndExitWith(0)
 	git.Expect("config", "--unset", "extensions.worktreeConfig").AndExitWith(0)
 
-	active, err := executor.setupSparseCheckout(t.Context(), sparseCheckout{})
+	active, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sparseCheckout{})
 	if err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
@@ -341,7 +341,7 @@ func TestSetupSparseCheckout_DisablePreservesOtherWorktreeConfig(t *testing.T) {
 	git.Expect("config", "--worktree", "--list").AndWriteToStdout("user.something=value\n").AndExitWith(0)
 	git.Expect("config", "--unset", "extensions.worktreeConfig").NotCalled()
 
-	if _, err := executor.setupSparseCheckout(t.Context(), sparseCheckout{}); err != nil {
+	if _, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sparseCheckout{}); err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
 
@@ -355,7 +355,7 @@ func TestSetupSparseCheckout_DisableWithoutPriorSparseConfig(t *testing.T) {
 	git.Expect("config").WithAnyArguments().NotCalled()
 	git.Expect("sparse-checkout").WithAnyArguments().NotCalled()
 
-	if _, err := executor.setupSparseCheckout(t.Context(), sparseCheckout{}); err != nil {
+	if _, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sparseCheckout{}); err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
 
@@ -376,7 +376,7 @@ func TestSetupSparseCheckout_VersionFallbackDisablesPriorSparseConfig(t *testing
 	git.Expect("config", "--worktree", "--list").AndWriteToStdout("").AndExitWith(0)
 	git.Expect("config", "--unset", "extensions.worktreeConfig").AndExitWith(0)
 
-	sc, err := executor.resolveSparseCheckout(t.Context())
+	sc, err := resolveSparseCheckout(t.Context(), executor.shell, executor.GitSparseCheckoutPaths, executor.GitSparseCheckoutMode)
 	if err != nil {
 		t.Fatalf("executor.resolveSparseCheckout(ctx) error = %v, want nil", err)
 	}
@@ -384,7 +384,7 @@ func TestSetupSparseCheckout_VersionFallbackDisablesPriorSparseConfig(t *testing
 		t.Fatalf("sparseCheckout.active() = true, want false (fallback to full checkout)")
 	}
 
-	active, err := executor.setupSparseCheckout(t.Context(), sc)
+	active, err := mustNewGitCheckoutAttempt(t, executor).setupSparseCheckout(t.Context(), sc)
 	if err != nil {
 		t.Fatalf("executor.setupSparseCheckout(ctx, sc) error = %v, want nil", err)
 	}
@@ -412,7 +412,7 @@ func TestMaterializedLFSPaths(t *testing.T) {
 		AndWriteToStdout("src/keep.bin\ndocs/skip.bin\nlib/also.bin\n").
 		AndExitWith(0)
 
-	got, err := executor.materializedLFSPaths(t.Context())
+	got, err := mustNewGitCheckoutAttempt(t, executor).materializedLFSPaths(t.Context())
 	if err != nil {
 		t.Fatalf("executor.materializedLFSPaths(ctx) error = %v, want nil", err)
 	}
@@ -435,7 +435,7 @@ func TestMaterializedLFSPaths_NoneInSparseTree(t *testing.T) {
 		AndWriteToStdout("docs/skip.bin\n").
 		AndExitWith(0)
 
-	got, err := executor.materializedLFSPaths(t.Context())
+	got, err := mustNewGitCheckoutAttempt(t, executor).materializedLFSPaths(t.Context())
 	if err != nil {
 		t.Fatalf("executor.materializedLFSPaths(ctx) error = %v, want nil", err)
 	}

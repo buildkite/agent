@@ -15,8 +15,8 @@ import (
 	"strings"
 
 	vault "github.com/hashicorp/vault/api"
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 // Signer signs with a pinned Vault Transit key version.
@@ -103,7 +103,7 @@ func New(ctx context.Context, ref string) (*Signer, error) {
 	if !ok || public.Curve != elliptic.P256() {
 		return nil, fmt.Errorf("expected an ECDSA P-256 key for Vault Transit key %q version %d", keyPath, version)
 	}
-	key, err := jwk.Import(public)
+	key, err := jwk.Import[jwk.Key](public)
 	if err != nil {
 		return nil, fmt.Errorf("importing Vault Transit public key as JWK: %w", err)
 	}

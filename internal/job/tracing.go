@@ -367,15 +367,9 @@ func toOpenTelemetryAttributes(extras map[string]any) ([]attribute.KeyValue, map
 	return attrs, unknownAttrTypes
 }
 
-// traceOpSpan starts a child span named `name` and returns it alongside the
-// derived context. The caller is responsible for calling FinishWithError.
-func (e *Executor) traceOpSpan(ctx context.Context, name string) (trace.Span, context.Context) {
-	return tracetools.StartSpanFromContext(ctx, name, e.TracingBackend)
-}
-
 // traceOp runs fn in a child span named `name`, finishing it with fn's error.
-func (e *Executor) traceOp(ctx context.Context, name string, fn func(context.Context) error) (err error) {
-	span, ctx := tracetools.StartSpanFromContext(ctx, name, e.TracingBackend)
+func traceOp(ctx context.Context, backend, name string, fn func(context.Context) error) (err error) {
+	span, ctx := tracetools.StartSpanFromContext(ctx, name, backend)
 	defer func() { tracetools.FinishWithError(span, err) }()
 	return fn(ctx)
 }

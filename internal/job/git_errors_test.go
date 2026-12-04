@@ -179,13 +179,13 @@ func TestGitErrorCapture(t *testing.T) {
 				case "fetch":
 					err = gitFetch(ctx, gitFetchArgs{Shell: sh, Repository: "secret-url", RefSpecs: []string{"secret-ref"}})
 				case "checkout":
-					err = gitCheckout(ctx, sh, "-f", "secret-ref")
+					err = gitCheckout(ctx, sh, []string{"-f"}, "secret-ref")
 				case "clone":
 					err = gitClone(ctx, sh, nil, nil, "secret-url", "secret-path")
 				case "clean":
-					err = gitClean(ctx, sh, "-ffxd")
+					err = gitClean(ctx, sh, []string{"-ffxd"})
 				case "submodules":
-					err = gitCleanSubmodules(ctx, sh, "-ffxd")
+					err = gitCleanSubmodules(ctx, sh, []string{"-ffxd"})
 				case "repack":
 					err = gitRepack(ctx, sh, "-a", "-d")
 				case "lfs", "lfs-checkout":
@@ -196,7 +196,7 @@ func TestGitErrorCapture(t *testing.T) {
 				}
 				if tc.errorType >= 0 {
 					var gitErr *gitError
-					if !errors.As(err, &gitErr) || gitErr.Type != tc.errorType || gitErr.WasRetried {
+					if !errors.As(err, &gitErr) || gitErr.Type != tc.errorType || gitErr.stopCheckoutRetry {
 						t.Fatalf("error classification changed: %v", err)
 					}
 					captureCheckoutError(ctx, sh, fmt.Errorf("secret-wrapper: %w", err))
@@ -273,7 +273,7 @@ fi
 			} else {
 				err = gitLFSFetchCheckout(attemptCtx, gitLFSFetchCheckoutArgs{Shell: e.shell, Retry: true})
 				var gitErr *gitError
-				if !errors.As(err, &gitErr) || gitErr.Type != gitErrorLFS || !gitErr.WasRetried || shell.ExitCode(err) != 128 {
+				if !errors.As(err, &gitErr) || gitErr.Type != gitErrorLFS || !gitErr.stopCheckoutRetry || shell.ExitCode(err) != 128 {
 					t.Fatalf("LFS terminal error changed: %v", err)
 				}
 			}
@@ -342,7 +342,7 @@ esac
 	e.shell.Env.Set("PATH", dir)
 	err := gitFetch(attemptCtx, gitFetchArgs{Shell: e.shell, Repository: "secret-url", Retry: true})
 	var gitErr *gitError
-	if !errors.As(err, &gitErr) || gitErr.Type != gitErrorFetchRetryClean || gitErr.WasRetried || shell.ExitCode(err) != 128 {
+	if !errors.As(err, &gitErr) || gitErr.Type != gitErrorFetchRetryClean || gitErr.stopCheckoutRetry || shell.ExitCode(err) != 128 {
 		t.Fatalf("fetch recovery classification changed: %v", err)
 	}
 	pending.deliver(ctx, e.shell)
@@ -414,11 +414,11 @@ func TestCheckoutErrorCaptureFromExecutor(t *testing.T) {
 	e.CheckoutAttempts = 1
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
-	if err := e.checkout(ctx, e.defaultCheckoutPhase); err == nil || !strings.Contains(err.Error(), "splitting --git-clone-flags") {
+	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL)); err == nil || !strings.Contains(err.Error(), "splitting --git-clone-flags") {
 		t.Fatalf("checkout error = %v, want invalid clone flags", err)
 	}
 	if len(reports) != 1 {
@@ -459,7 +459,7 @@ exit 0
 			}
 			e.shell.Env.Set("PATH", dir)
 			e.shell.Env.Set("FAIL_COMMAND", tc.command)
-			err := e.updateGitSubmodules(ctx)
+			err := mustNewGitCheckoutAttempt(t, e).updateGitSubmodules(ctx)
 			if err == nil || err.Error() != tc.wantError || shell.ExitCode(err) != 128 {
 				t.Fatalf("submodule error = %v, want %q with exit 128", err, tc.wantError)
 			}
@@ -512,7 +512,7 @@ func TestCheckoutPreflightErrorCapture(t *testing.T) {
 				}
 				e.shell.Env.Set("PATH", dir)
 			}
-			if err := e.checkout(ctx, e.defaultCheckoutPhase); err == nil || err.Error() != tc.wantError {
+			if err := e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL)); err == nil || err.Error() != tc.wantError {
 				t.Fatalf("checkout error = %v, want %q", err, tc.wantError)
 			}
 			if len(reports) != 1 {
@@ -550,7 +550,7 @@ func TestCheckoutErrorCapture(t *testing.T) {
 			}
 			captureCheckoutError(ctx, e.shell, tc.err)
 			if gitErr, ok := tc.err.(*gitError); ok {
-				if gitErr.Type != before.Type || gitErr.WasRetried != before.WasRetried || gitErr.error != before.error {
+				if gitErr.Type != before.Type || gitErr.stopCheckoutRetry != before.stopCheckoutRetry || gitErr.error != before.error {
 					t.Fatal("capture changed the original error or retry behavior")
 				}
 				// Outer handling must not resubmit the same observation.
@@ -624,13 +624,13 @@ func TestCheckoutErrorCaptureDeliveryDoesNotCauseTimeout(t *testing.T) {
 	e.PullRequestUsingMergeRefspec = true
 	setupCheckoutTestRepo(t, e, "capture-missing-merge-ref")
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
 	start := time.Now()
-	err := e.runDefaultCheckoutAttempt(ctx, 0, e.defaultCheckoutPhase)
+	err := e.runDefaultCheckoutAttempt(ctx, 0, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL))
 	if errors.Is(err, errCheckoutAttemptTimedOut) {
 		t.Fatalf("reporting turned a completed fetch failure into a checkout timeout: %v", err)
 	}
@@ -660,14 +660,18 @@ func TestCheckoutErrorCaptureGenuineTimeout(t *testing.T) {
 	t.Cleanup(remote.Close)
 	e.Repository = remote.URL
 	e.GitCheckoutTimeout = 1
-	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
+	checkoutPath := filepath.Join(t.TempDir(), "checkout")
+	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutPath)
+	if err := e.checkoutDir.create(e.shell, checkoutPath); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
-	err := e.runDefaultCheckoutAttempt(ctx, 0, e.defaultCheckoutPhase)
+	err := e.runDefaultCheckoutAttempt(ctx, 0, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL))
 	if !errors.Is(err, errCheckoutAttemptTimedOut) {
 		t.Fatalf("checkout error = %v, want checkout timeout", err)
 	}
@@ -778,8 +782,8 @@ func TestGitErrorCaptureThroughCheckoutPhase(t *testing.T) {
 	// Delivering inside the attempt would outlast this timeout.
 	e.GitCheckoutTimeout = 2
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
@@ -828,8 +832,8 @@ func TestCheckoutPhaseReportsInvalidCheckoutSettings(t *testing.T) {
 			e.Repository = "https://example.com/repo.git"
 			e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", t.TempDir())
 			t.Cleanup(func() {
-				if e.checkoutRoot != nil {
-					_ = e.checkoutRoot.Close()
+				if e.checkoutDir.root != nil {
+					_ = e.checkoutDir.root.Close()
 				}
 			})
 			e.GitSparseCheckoutMode = tc.sparse

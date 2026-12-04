@@ -10,8 +10,10 @@ import (
 	"github.com/buildkite/agent/v4/internal/dockerexec"
 	"github.com/buildkite/bintest/v3"
 	"github.com/buildkite/go-pipeline"
+	"github.com/buildkite/go-pipeline/jwkutil"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 const (
@@ -355,6 +357,9 @@ func TestJobVerification(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 
+	mldsaSigningKey, mldsaVerificationJWKS := mldsaKeyPair(t, "ml-dsa")
+	otherMLDSASigningKey, _ := mldsaKeyPair(t, "ml-dsa")
+
 	cases := []struct {
 		name                     string
 		agentConf                agent.AgentConfiguration
@@ -422,6 +427,29 @@ func TestJobVerification(t *testing.T) {
 			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().Once().AndExitWith(0) },
 			expectedExitStatus:       "0",
 			expectedSignalReason:     "",
+		},
+		{
+			name:                     "when job signature is valid with an ML-DSA key, it runs the job",
+			agentConf:                agent.AgentConfiguration{VerificationFailureBehaviour: agent.VerificationBehaviourBlock},
+			job:                      job,
+			repositoryURL:            defaultRepositoryURL,
+			signingKey:               mldsaSigningKey,
+			verificationJWKS:         mldsaVerificationJWKS,
+			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().Once().AndExitWith(0) },
+			expectedExitStatus:       "0",
+			expectedSignalReason:     "",
+		},
+		{
+			name:                     "when job signature is from a different ML-DSA key, it refuses the job",
+			agentConf:                agent.AgentConfiguration{VerificationFailureBehaviour: agent.VerificationBehaviourBlock},
+			job:                      job,
+			repositoryURL:            defaultRepositoryURL,
+			signingKey:               otherMLDSASigningKey,
+			verificationJWKS:         mldsaVerificationJWKS,
+			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().NotCalled() },
+			expectedExitStatus:       "-1",
+			expectedSignalReason:     agent.SignalReasonSignatureRejected,
+			expectLogsContain:        []string{"+++ ⛔"},
 		},
 		{
 			name:                     "when job signature is missing, and JobVerificationFailureBehaviour is block, it refuses the job",
@@ -774,7 +802,7 @@ func stepWithMatrix() pipeline.CommandStep {
 func symmetricJWKFor(t *testing.T, payload string) jwk.Key {
 	t.Helper()
 
-	key, err := jwk.Import([]byte(payload)) // calling FromRaw on a []byte will always yield a symmetric key
+	key, err := jwk.Import[jwk.Key]([]byte(payload)) // calling FromRaw on a []byte will always yield a symmetric key
 	if err != nil {
 		t.Fatalf("creating jwk: %v", err)
 	}
@@ -790,6 +818,22 @@ func symmetricJWKFor(t *testing.T, payload string) jwk.Key {
 	}
 
 	return key
+}
+
+func mldsaKeyPair(t *testing.T, keyID string) (jwk.Key, jwk.Set) {
+	t.Helper()
+
+	priv, pub, err := jwkutil.NewKeyPair(keyID, jwa.MLDSA87())
+	if err != nil {
+		t.Fatalf("jwkutil.NewKeyPair(%q, ML-DSA-87) error = %v", keyID, err)
+	}
+
+	key, ok := priv.Key(0)
+	if !ok {
+		t.Fatalf("private ML-DSA keyset is empty")
+	}
+
+	return key, pub
 }
 
 func jwksFromKeys(t *testing.T, jwkes ...jwk.Key) jwk.Set {

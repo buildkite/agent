@@ -19,8 +19,8 @@ import (
 	vaultsigner "github.com/buildkite/agent/v4/internal/cryptosigner/vault"
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 func TestValidateKeyReference(t *testing.T) {
@@ -119,7 +119,7 @@ func TestTransitSignerVerifiesWithPublicJWKS(t *testing.T) {
 	if err := signature.SignSteps(t.Context(), pipeline.Steps{step}, signer, repo); err != nil {
 		t.Fatal(err)
 	}
-	public, err := jwk.Import(&key.PublicKey)
+	public, err := jwk.Import[jwk.Key](&key.PublicKey)
 	if err != nil {
 		t.Fatal(err)
 	}

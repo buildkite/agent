@@ -213,7 +213,7 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 			if shared {
 				// Populate the cache during the initial mirror update, before
 				// any workspace exists. Neither later checkout can use remote LFS.
-				if _, err := e.getOrUpdateMirrorDir(t.Context(), canonical, nil); err != nil {
+				if _, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(t.Context(), canonical, nil); err != nil {
 					t.Fatal(err)
 				}
 				if got, err := os.ReadFile(objectPath(mirror, asset)); err != nil || !bytes.Equal(got, asset) {
@@ -244,7 +244,10 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 				}
 				checkout := filepath.Join(root, fmt.Sprintf("checkout-%d", attempt))
 				e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
-				if err := e.defaultCheckoutPhase(t.Context(), 0); err != nil {
+				if err := e.checkoutDir.create(e.shell, checkout); err != nil {
+					t.Fatal(err)
+				}
+				if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
 					t.Fatalf("checkout %d: %v", attempt, err)
 				}
 				got, err := os.ReadFile(filepath.Join(checkout, "included", "asset.bin"))

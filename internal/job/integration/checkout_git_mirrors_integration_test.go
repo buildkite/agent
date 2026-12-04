@@ -105,6 +105,49 @@ func TestCheckingOutLocalGitProject_WithGitMirrors(t *testing.T) {
 	tester.RunAndCheck(t, env...)
 }
 
+func TestCheckoutRecreatesDirectoryAfterMirrorClone(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("an open checkout root prevents removing the directory on Windows")
+	}
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+	if err := tester.EnableGitMirrors(); err != nil {
+		t.Fatal(err)
+	}
+
+	var removed atomic.Bool
+	git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+		if len(i.Args) >= 2 && i.Args[0] == "clone" && i.Args[1] == "--mirror" {
+			// Remove only an empty checkout, as a workspace cleanup job could
+			// while the agent is busy creating a mirror in another directory.
+			if err := os.Remove(tester.CheckoutDir()); err != nil {
+				return fmt.Errorf("removing empty checkout: %w", err)
+			}
+			removed.Store(true)
+		}
+		return nil
+	})
+	git.Expect().AtLeastOnce().WithAnyArguments()
+
+	tester.RunAndCheck(t, "BUILDKITE_CHECKOUT_ATTEMPTS=1")
+	if !removed.Load() {
+		t.Fatal("test did not remove the checkout during mirror creation")
+	}
+	checkout := &gitRepository{Path: tester.CheckoutDir()}
+	want, err := tester.Repo.RevParse("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+		t.Errorf("recreated checkout HEAD = %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestCheckingOutLocalGitProjectWithSparseCheckoutInKubernetesWithGitMirrors(t *testing.T) {
 	t.Parallel()
 	skipIfGitSparseCheckoutUnsupported(t)

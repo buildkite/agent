@@ -1180,8 +1180,8 @@ func TestCheckingOutLocalGitProjectWithShortCommitHash(t *testing.T) {
 		PassthroughToLocalCommand()
 
 	// Git should attempt to fetch the shortHash, but fail. Then fallback to fetching
-	// all the heads and tags, verify the commit against main, and check out the
-	// short commit hash.
+	// all the heads and tags, resolve the short hash to the full commit ID,
+	// verify that commit against main, and check it out.
 	const branchTipRef = "refs/buildkite-agent/commit-verification-branch-tip"
 	git.ExpectAll([][]any{
 		{"config", "--get-all", "remote.origin.url"},
@@ -1189,14 +1189,15 @@ func TestCheckingOutLocalGitProjectWithShortCommitHash(t *testing.T) {
 		{"fetch", "-v", "--prune", "--", "origin", shortCommitHash},
 		{"config", "remote.origin.fetch"},
 		{"fetch", "-v", "--prune", "--", "origin", "+refs/heads/*:refs/remotes/origin/*", "+refs/tags/*:refs/tags/*"},
+		{"rev-parse", "--verify", "--end-of-options", shortCommitHash + "^{commit}"},
 		{"fetch", "-v", "--prune", "--", "origin", "+refs/heads/main:" + branchTipRef},
 		{"rev-parse", branchTipRef},
-		{"merge-base", "--is-ancestor", shortCommitHash, branchTip},
+		{"merge-base", "--is-ancestor", branchTip, branchTip},
 		{"update-ref", "-d", branchTipRef},
-		{"-c", "advice.detachedHead=false", "checkout", "-f", shortCommitHash},
+		{"-c", "advice.detachedHead=false", "checkout", "-f", branchTip},
 		{"clean", "-ffxdq"},
-		{"rev-parse", shortCommitHash},
-		{"--no-pager", "log", "-1", shortCommitHash, "-s", "--no-color", gitShowFormatArg},
+		{"rev-parse", branchTip},
+		{"--no-pager", "log", "-1", branchTip, "-s", "--no-color", gitShowFormatArg},
 	})
 
 	// Mock out the meta-data calls to the agent after checkout
@@ -1459,6 +1460,85 @@ func TestCheckoutHeadRejectsAppendFetchFlags(t *testing.T) {
 				t.Fatalf("pinned checkout HEAD = %q, %v; want %q", got, err, want)
 			}
 		})
+	}
+}
+
+func TestMalformedGitFlagsKeepExistingCheckout(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	tester.MockAgent(t).Expect("meta-data", "exists", job.CommitMetadataKey).
+		Min(0).Max(bintest.InfiniteTimes).AndExitWith(0)
+	tester.RunAndCheck(t)
+	checkout := &gitRepository{Path: tester.CheckoutDir()}
+	want, err := checkout.RevParse("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Even when HEAD and --append also conflict, report the syntax error
+	// first, without retrying or discarding the reused checkout.
+	if err := tester.Run(t,
+		"BUILDKITE_COMMIT=HEAD",
+		"BUILDKITE_GIT_FETCH_FLAGS=--append",
+		"BUILDKITE_GIT_CHECKOUT_FLAGS=--option='",
+		"BUILDKITE_CHECKOUT_ATTEMPTS=2",
+	); err == nil {
+		t.Fatal("checkout succeeded with malformed flags")
+	}
+	if !strings.Contains(tester.Output, "splitting --git-checkout-flags") {
+		t.Errorf("missing flag syntax error in output:\n%s", tester.Output)
+	}
+	if got := strings.Count(tester.Output, "Checkout failed!"); got != 1 {
+		t.Errorf("checkout failures = %d, want 1 (no retry)", got)
+	}
+	if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+		t.Errorf("rejected checkout changed HEAD: got %q, %v; want %q", got, err, want)
+	}
+}
+
+func TestCheckoutRetryRecreatesMissingDirectory(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("an open checkout root prevents removing the directory on Windows")
+	}
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	var removed atomic.Bool
+	git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+		if slices.Contains(i.Args, "checkout") && removed.CompareAndSwap(false, true) {
+			// Fail without a cleanup-triggering error after the directory is
+			// gone, so only the next attempt can recreate it.
+			if err := os.RemoveAll(tester.CheckoutDir()); err != nil {
+				return fmt.Errorf("removing checkout: %w", err)
+			}
+			return errors.New("checkout directory removed")
+		}
+		return nil
+	})
+	git.Expect().AtLeastOnce().WithAnyArguments()
+
+	tester.RunAndCheck(t, "BUILDKITE_CHECKOUT_ATTEMPTS=2")
+	if !removed.Load() {
+		t.Fatal("test did not remove the checkout before the retry")
+	}
+	checkout := &gitRepository{Path: tester.CheckoutDir()}
+	want, err := tester.Repo.RevParse("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+		t.Errorf("recreated checkout HEAD = %q, %v; want %q", got, err, want)
 	}
 }
 
@@ -2368,7 +2448,8 @@ func TestCommitVerificationWithValidCommit(t *testing.T) {
 		PassthroughToLocalCommand()
 
 	// Expect the normal checkout flow with commit verification inserted between
-	// fetch and checkout: fetch the branch tip into a dedicated ref (source
+	// fetch and checkout: resolve the commit to its ID, fetch the branch tip into
+	// a dedicated ref (source
 	// refs/heads/main, so a same-named tag can't win the ref lookup) rather than
 	// reading FETCH_HEAD, resolve that ref, then merge-base --is-ancestor against
 	// the SHA. Here the branch (main) tip is the build commit itself, so both
@@ -2380,6 +2461,7 @@ func TestCommitVerificationWithValidCommit(t *testing.T) {
 		{"clone", "-v", "--", tester.Repo.Path, "."},
 		{"clean", "-fdq"},
 		{"fetch", "-v", "--", "origin", commitHash},
+		{"rev-parse", "--verify", "--end-of-options", commitHash + "^{commit}"},
 		{"fetch", "-v", "--", "origin", "+refs/heads/main:" + branchTipRef},
 		{"rev-parse", branchTipRef},
 		{"merge-base", "--is-ancestor", commitHash, commitHash},
@@ -2504,6 +2586,100 @@ func TestCommitVerificationFailsWithInvalidCommit(t *testing.T) {
 	// attempts). checkCommitOnBranch logs "Verifying commit" once per attempt.
 	if got := strings.Count(tester.Output, "Verifying commit"); got != 1 {
 		t.Errorf("commit verification ran %d times, want 1 (fast-break should prevent retries)", got)
+	}
+}
+
+// TestCommitVerificationRejectsRefThatChangesAfterVerification covers a
+// BUILDKITE_COMMIT name that git resolves to the temporary branch-tip ref while
+// verification runs, and to a different commit once that ref is deleted.
+// Verification must check the commit the name resolves to at checkout.
+func TestCommitVerificationRejectsRefThatChangesAfterVerification(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatalf("NewExecutorTester() error = %v", err)
+	}
+	defer tester.Close()
+
+	// A tag with the same name as the temporary ref, pointing at a commit
+	// that isn't on main.
+	const revision = "buildkite-agent/commit-verification-branch-tip"
+	offBranch, err := tester.Repo.RevParse("update-test-txt")
+	if err != nil {
+		t.Fatalf("RevParse(update-test-txt) error = %v", err)
+	}
+	if _, err := tester.Repo.Execute("tag", revision, strings.TrimSpace(offBranch)); err != nil {
+		t.Fatalf("git tag error = %v", err)
+	}
+
+	agent := tester.MockAgent(t)
+	agent.IgnoreUnexpectedInvocations()
+
+	err = tester.Run(t,
+		"BUILDKITE_GIT_COMMIT_VERIFICATION=strict",
+		"BUILDKITE_PULL_REQUEST=false",
+		"BUILDKITE_COMMIT="+revision,
+	)
+	if err == nil || !strings.Contains(tester.Output, "is not on branch") {
+		t.Fatalf("off-branch revision was not rejected: error = %v, output:\n%s", err, tester.Output)
+	}
+}
+
+// A BUILDKITE_COMMIT that names a branch with no local branch is checked out
+// from origin's remote-tracking branch, so verification must check that commit
+// rather than reporting itself unavailable for a name it can't resolve.
+func TestCommitVerificationResolvesBranchNameLikeCheckout(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name, branch string
+		wantErr      bool
+	}{
+		// update-test-txt isn't on main, so this must be rejected.
+		{name: "off branch", branch: "main", wantErr: true},
+		// Its own branch contains it, so this must still build.
+		{name: "on branch", branch: "update-test-txt"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatalf("NewExecutorTester() error = %v", err)
+			}
+			defer tester.Close()
+
+			agent := tester.MockAgent(t)
+			agent.IgnoreUnexpectedInvocations()
+
+			err = tester.Run(t,
+				"BUILDKITE_GIT_COMMIT_VERIFICATION=strict",
+				"BUILDKITE_PULL_REQUEST=false",
+				"BUILDKITE_BRANCH="+tc.branch,
+				"BUILDKITE_COMMIT=update-test-txt",
+			)
+			if tc.wantErr {
+				if err == nil || !strings.Contains(tester.Output, "is not on branch") {
+					t.Fatalf("off-branch branch name was not rejected: error = %v, output:\n%s", err, tester.Output)
+				}
+				return
+			}
+			if err != nil || strings.Contains(tester.Output, "verification unavailable") {
+				t.Fatalf("on-branch branch name was not verified: error = %v, output:\n%s", err, tester.Output)
+			}
+			want, err := tester.Repo.RevParse("update-test-txt")
+			if err != nil {
+				t.Fatalf("RevParse(update-test-txt) error = %v", err)
+			}
+			got, err := (&gitRepository{Path: tester.CheckoutDir()}).RevParse("HEAD")
+			if err != nil {
+				t.Fatalf("checkout RevParse(HEAD) error = %v", err)
+			}
+			if got != want {
+				t.Errorf("checked out %q, want update-test-txt tip %q", got, want)
+			}
+		})
 	}
 }
 

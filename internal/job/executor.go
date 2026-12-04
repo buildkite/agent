@@ -66,8 +66,7 @@ type Executor struct {
 	// still match.
 	canonicalRepository string
 
-	// The checkout directory root
-	checkoutRoot *os.Root
+	checkoutDir checkoutDirectory
 
 	// Only a successful ancestry check sets this, not a skipped or unavailable check.
 	commitVerified bool
@@ -326,13 +325,8 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 		if exists {
 			_ = e.shell.Chdir(checkoutDir)
 		}
-		root, err := os.OpenRoot(e.shell.Getwd())
-		if err != nil {
+		if err := e.checkoutDir.replaceRoot(e.shell, e.shell.Getwd()); err != nil {
 			phaseErr = cmp.Or(phaseErr, err)
-		}
-		if root != nil {
-			e.checkoutRoot = root
-			runtime.AddCleanup(e, func(r *os.Root) { _ = r.Close() }, root)
 		}
 	}
 
@@ -973,14 +967,15 @@ func (e *Executor) executeGlobalHook(ctx context.Context, name string) error {
 // Returns the absolute path to a local hook, or os.ErrNotExist if none is found
 func (e *Executor) localHookPath(name string) (string, error) {
 	// A job can fail before checkout and still attempt pre-exit hooks.
-	if e.checkoutRoot == nil {
+	root := e.checkoutDir.root
+	if root == nil {
 		return "", os.ErrNotExist
 	}
 
 	// Prefer hooks in the working directory, but the original checkout remains
 	// their boundary even if a hook changes BUILDKITE_BUILD_CHECKOUT_PATH.
 	// Resolve both paths so symlink aliases (e.g. after cd -P) compare equally.
-	checkoutPath, err := filepath.EvalSymlinks(e.checkoutRoot.Name())
+	checkoutPath, err := filepath.EvalSymlinks(root.Name())
 	if err != nil {
 		return "", os.ErrNotExist
 	}
@@ -999,13 +994,13 @@ func (e *Executor) localHookPath(name string) (string, error) {
 	}
 	dir := filepath.Join(rel, ".buildkite", "hooks")
 	// Keep lookup rooted so symlinks cannot escape the checkout.
-	hookPath, err := hook.Find(e.checkoutRoot, dir, name)
+	hookPath, err := hook.Find(root, dir, name)
 	if !errors.Is(err, os.ErrNotExist) || rel == "." {
 		return hookPath, err
 	}
 
 	// Preserve shared root hooks when the working directory has no matching hook.
-	return hook.Find(e.checkoutRoot, filepath.Join(".buildkite", "hooks"), name)
+	return hook.Find(root, filepath.Join(".buildkite", "hooks"), name)
 }
 
 func (e *Executor) hasLocalHook(name string) bool {
