@@ -421,9 +421,9 @@ func TestGitCheckoutValidatesRef(t *testing.T) {
 	t.Parallel()
 	ctx := t.Context()
 	sh := shell.NewTestShell(t, shell.WithDryRun(true))
-	err := gitCheckout(ctx, sh, "", "--nope")
+	err := gitCheckout(ctx, sh, nil, "--nope")
 	if got, want := err.Error(), `"--nope" is not a valid git ref format`; got != want {
-		t.Errorf(`gitCheckout(ctx, sh, "", "--nope") error = %q, want %q`, got, want)
+		t.Errorf(`gitCheckout(ctx, sh, nil, "--nope") error = %q, want %q`, got, want)
 	}
 }
 
@@ -439,8 +439,8 @@ func TestGitCheckout(t *testing.T) {
 		t.Fatalf("sh.AbsolutePath(git) = %v", err)
 	}
 
-	if err := gitCheckout(ctx, sh, "-f -q", "main"); err != nil {
-		t.Fatalf(`gitCheckout(ctx, sh, "-f -q", "main") = %v`, err)
+	if err := gitCheckout(ctx, sh, []string{"-f", "-q"}, "main"); err != nil {
+		t.Fatalf(`gitCheckout(ctx, sh, []string{"-f", "-q"}, "main") = %v`, err)
 	}
 
 	wantLog := [][]string{{absoluteGit, "-c", "advice.detachedHead=false", "checkout", "-f", "-q", "main"}}
@@ -454,9 +454,9 @@ func TestGitCheckoutSketchyArgs(t *testing.T) {
 	ctx := t.Context()
 
 	sh := shell.NewTestShell(t, shell.WithDryRun(true))
-	err := gitCheckout(ctx, sh, "-f -q", "  --hello")
+	err := gitCheckout(ctx, sh, []string{"-f", "-q"}, "  --hello")
 	if got, want := err.Error(), `"  --hello" is not a valid git ref format`; got != want {
-		t.Errorf(`gitCheckout(ctx, sh, "-f -q", "  --hello") error = %q, want %q`, got, want)
+		t.Errorf(`gitCheckout(ctx, sh, []string{"-f", "-q"}, "  --hello") error = %q, want %q`, got, want)
 	}
 }
 
@@ -555,8 +555,8 @@ func TestGitClean(t *testing.T) {
 		t.Fatalf("sh.AbsolutePath(git) = %v", err)
 	}
 
-	if err := gitClean(ctx, sh, "--foo --bar"); err != nil {
-		t.Fatalf(`gitClean(ctx, sh, "--foo --bar") = %v`, err)
+	if err := gitClean(ctx, sh, []string{"--foo", "--bar"}); err != nil {
+		t.Fatalf(`gitClean(ctx, sh, []string{"--foo", "--bar"}) = %v`, err)
 	}
 
 	wantLog := [][]string{{absoluteGit, "clean", "--foo", "--bar"}}
@@ -577,8 +577,8 @@ func TestGitCleanSubmodules(t *testing.T) {
 		t.Fatalf("sh.AbsolutePath(git) = %v", err)
 	}
 
-	if err := gitCleanSubmodules(ctx, sh, "--foo --bar"); err != nil {
-		t.Fatalf(`gitCleanSubmodules(ctx, sh, "--foo --bar") = %v`, err)
+	if err := gitCleanSubmodules(ctx, sh, []string{"--foo", "--bar"}); err != nil {
+		t.Fatalf(`gitCleanSubmodules(ctx, sh, []string{"--foo", "--bar"}) = %v`, err)
 	}
 
 	wantLog := [][]string{{absoluteGit, "submodule", "foreach", "--recursive", "git clean --foo --bar"}}
@@ -602,7 +602,7 @@ func TestGitFetch(t *testing.T) {
 	if err := gitFetch(ctx, gitFetchArgs{
 		Shell:         sh,
 		GitFlags:      []string{"-c", "credential.helper=/path with spaces/helper"},
-		GitFetchFlags: "--foo --bar",
+		GitFetchFlags: []string{"--foo", "--bar"},
 		Repository:    "repo",
 		RefSpecs:      []string{"ref1", "ref2"},
 		// Passed through unsplit; an empty entry adds no argument, as it would
@@ -687,7 +687,7 @@ func TestGitFetchClassifiesRemoteMissingObjectWithoutRetrying(t *testing.T) {
 			if err := os.WriteFile(attempts, nil, 0o600); err != nil {
 				t.Fatal(err)
 			}
-			err = gitFetchWithFallback(t.Context(), sh, "", strings.Repeat("a", 40))
+			err = gitFetchWithFallback(t.Context(), sh, nil, strings.Repeat("a", 40))
 			if err == nil {
 				t.Fatal("gitFetchWithFallback() error = nil, want remote-missing error")
 			}

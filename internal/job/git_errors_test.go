@@ -179,13 +179,13 @@ func TestGitErrorCapture(t *testing.T) {
 				case "fetch":
 					err = gitFetch(ctx, gitFetchArgs{Shell: sh, Repository: "secret-url", RefSpecs: []string{"secret-ref"}})
 				case "checkout":
-					err = gitCheckout(ctx, sh, "-f", "secret-ref")
+					err = gitCheckout(ctx, sh, []string{"-f"}, "secret-ref")
 				case "clone":
 					err = gitClone(ctx, sh, nil, nil, "secret-url", "secret-path")
 				case "clean":
-					err = gitClean(ctx, sh, "-ffxd")
+					err = gitClean(ctx, sh, []string{"-ffxd"})
 				case "submodules":
-					err = gitCleanSubmodules(ctx, sh, "-ffxd")
+					err = gitCleanSubmodules(ctx, sh, []string{"-ffxd"})
 				case "repack":
 					err = gitRepack(ctx, sh, "-a", "-d")
 				case "lfs", "lfs-checkout":
@@ -414,8 +414,8 @@ func TestCheckoutErrorCaptureFromExecutor(t *testing.T) {
 	e.CheckoutAttempts = 1
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL)); err == nil || !strings.Contains(err.Error(), "splitting --git-clone-flags") {
@@ -459,7 +459,7 @@ exit 0
 			}
 			e.shell.Env.Set("PATH", dir)
 			e.shell.Env.Set("FAIL_COMMAND", tc.command)
-			err := e.updateGitSubmodules(ctx)
+			err := mustNewGitCheckoutAttempt(t, e).updateGitSubmodules(ctx)
 			if err == nil || err.Error() != tc.wantError || shell.ExitCode(err) != 128 {
 				t.Fatalf("submodule error = %v, want %q with exit 128", err, tc.wantError)
 			}
@@ -624,8 +624,8 @@ func TestCheckoutErrorCaptureDeliveryDoesNotCauseTimeout(t *testing.T) {
 	e.PullRequestUsingMergeRefspec = true
 	setupCheckoutTestRepo(t, e, "capture-missing-merge-ref")
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
@@ -660,13 +660,14 @@ func TestCheckoutErrorCaptureGenuineTimeout(t *testing.T) {
 	t.Cleanup(remote.Close)
 	e.Repository = remote.URL
 	e.GitCheckoutTimeout = 1
-	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
-	if err := e.createCheckoutDir(); err != nil {
+	checkoutPath := filepath.Join(t.TempDir(), "checkout")
+	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutPath)
+	if err := e.checkoutDir.create(e.shell, checkoutPath); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
@@ -781,8 +782,8 @@ func TestGitErrorCaptureThroughCheckoutPhase(t *testing.T) {
 	// Delivering inside the attempt would outlast this timeout.
 	e.GitCheckoutTimeout = 2
 	t.Cleanup(func() {
-		if e.checkoutRoot != nil {
-			_ = e.checkoutRoot.Close()
+		if e.checkoutDir.root != nil {
+			_ = e.checkoutDir.root.Close()
 		}
 	})
 
@@ -831,8 +832,8 @@ func TestCheckoutPhaseReportsInvalidCheckoutSettings(t *testing.T) {
 			e.Repository = "https://example.com/repo.git"
 			e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", t.TempDir())
 			t.Cleanup(func() {
-				if e.checkoutRoot != nil {
-					_ = e.checkoutRoot.Close()
+				if e.checkoutDir.root != nil {
+					_ = e.checkoutDir.root.Close()
 				}
 			})
 			e.GitSparseCheckoutMode = tc.sparse

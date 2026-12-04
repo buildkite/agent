@@ -45,7 +45,7 @@ import (
 	"github.com/buildkite/agent/v4/status"
 	"github.com/buildkite/agent/v4/version"
 	"github.com/buildkite/shellwords"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/urfave/cli/v3"
 )
 

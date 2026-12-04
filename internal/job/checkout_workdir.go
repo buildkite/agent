@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -15,12 +16,24 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// prepareCheckoutWorkdir reconciles an existing checkout or clones a fresh one.
-// It intentionally owns the complete existing-vs-fresh decision so checkout.go
-// remains orchestration rather than accumulating another cross-cutting branch.
-func (e *Executor) prepareCheckoutWorkdir(
+// checkoutWorkdir prepares a Git clone for one checkout attempt. Git commands
+// run in the prepared shell's working directory; clone fallback replaces the
+// configured checkout path and refreshes the shared directory root.
+type checkoutWorkdir struct {
+	shell          *shell.Shell
+	directory      *checkoutDirectory
+	checkoutPath   string
+	repository     string
+	commit         string
+	mirrorsEnabled bool
+	mirrorMode     string
+	tracingBackend string
+}
+
+// prepare reconciles an existing checkout or clones a fresh one.
+func (w checkoutWorkdir) prepare(
 	ctx context.Context,
-	attempt *remoteMirrorAttempt,
+	speculative *speculativeAttempt,
 	sparse sparseCheckout,
 	mirrorDir string,
 	gitCloneFlags []string,
@@ -41,29 +54,29 @@ func (e *Executor) prepareCheckoutWorkdir(
 	// is important even when CleanCheckout is enabled, because auto-maintenance
 	// can happen on the mirror at any time!
 
-	existingGitDir := filepath.Join(e.shell.Getwd(), ".git")
+	existingGitDir := filepath.Join(w.shell.Getwd(), ".git")
 	if osutil.FileExists(existingGitDir) {
-		if _, err := updateRemoteURL(ctx, e.shell, "", e.Repository); err != nil {
+		if _, err := updateRemoteURL(ctx, w.shell, "", w.repository); err != nil {
 			return fmt.Errorf("setting origin: %w", err)
 		}
 
-		if mirrorDir == "" && e.GitMirrorsPath != "" {
+		if mirrorDir == "" && w.mirrorsEnabled {
 			// A bypassed mirror must not remain reachable through a stale alternate.
-			if err := e.traceOp(ctx, "git.dissociate", func(ctx context.Context) error {
-				return e.dissociateIfNeeded(ctx, existingGitDir)
+			if err := traceOp(ctx, w.tracingBackend, "git.dissociate", func(ctx context.Context) error {
+				return w.dissociateIfNeeded(ctx, existingGitDir)
 			}); err != nil {
 				return fmt.Errorf("dissociating bypassed mirror: %w", err)
 			}
 		} else if mirrorDir != "" {
-			switch e.GitMirrorCheckoutMode {
+			switch w.mirrorMode {
 			case "dissociate":
-				if err := e.traceOp(ctx, "git.dissociate", func(ctx context.Context) error {
-					return e.dissociateIfNeeded(ctx, existingGitDir)
+				if err := traceOp(ctx, w.tracingBackend, "git.dissociate", func(ctx context.Context) error {
+					return w.dissociateIfNeeded(ctx, existingGitDir)
 				}); err != nil {
 					return fmt.Errorf("dissociating existing reference clone: %w", err)
 				}
 			case "reference":
-				if err := e.reassociateIfNeeded(ctx, existingGitDir, mirrorDir); err != nil {
+				if err := w.reassociateIfNeeded(existingGitDir, mirrorDir); err != nil {
 					return fmt.Errorf("reassociating existing clone: %w", err)
 				}
 			}
@@ -71,23 +84,25 @@ func (e *Executor) prepareCheckoutWorkdir(
 		return nil
 	}
 
+	// Copy before appending: the caller's flags are shared by the attempt.
+	gitCloneFlags = slices.Clone(gitCloneFlags)
 	if mirrorDir != "" {
 		gitCloneFlags = append(gitCloneFlags, "--reference", mirrorDir)
-		if e.GitMirrorCheckoutMode == "dissociate" {
+		if w.mirrorMode == "dissociate" {
 			gitCloneFlags = append(gitCloneFlags, "--dissociate")
 		}
 	}
 
 	if sparse.active() {
 		if slices.Contains(gitCloneFlags, "--sparse") {
-			e.shell.Commentf("Sparse checkout is configured and BUILDKITE_GIT_CLONE_FLAGS already contains a --sparse flag (preserving user-supplied sparse checkout).")
+			w.shell.Commentf("Sparse checkout is configured and BUILDKITE_GIT_CLONE_FLAGS already contains a --sparse flag (preserving user-supplied sparse checkout).")
 		} else {
 			gitCloneFlags = append(gitCloneFlags, "--sparse")
 		}
 		if userSuppliedCloneFilter {
-			e.shell.Commentf("Sparse checkout is configured and BUILDKITE_GIT_CLONE_FLAGS already contains a --filter (preserving user-supplied filter).")
-		} else if e.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
-			!e.usesOnHostReferenceMirror(mirrorDir) {
+			w.shell.Commentf("Sparse checkout is configured and BUILDKITE_GIT_CLONE_FLAGS already contains a --filter (preserving user-supplied filter).")
+		} else if w.shell.Env.GetString("BUILDKITE_KUBERNETES_EXEC", "") != "true" &&
+			!usesOnHostReferenceMirror(mirrorDir, w.mirrorMode) {
 			// Kubernetes checkout and command phases can run in separate
 			// containers, with Git credentials available only during checkout.
 			// Avoid creating a promisor clone that may try to fetch missing
@@ -100,10 +115,10 @@ func (e *Executor) prepareCheckoutWorkdir(
 		}
 	}
 
-	cloneSpan, cloneCtx := e.traceOpSpan(ctx, "git.clone")
+	cloneSpan, cloneCtx := tracetools.StartSpanFromContext(ctx, "git.clone", w.tracingBackend)
 	mirrorMode := "none"
 	if mirrorDir != "" {
-		mirrorMode = e.GitMirrorCheckoutMode
+		mirrorMode = w.mirrorMode
 	}
 	cloneSpan.SetAttributes(
 		attribute.String("git.mirror_mode", mirrorMode),
@@ -117,9 +132,10 @@ func (e *Executor) prepareCheckoutWorkdir(
 		repository string,
 		runOpts ...shell.RunCommandOpt,
 	) error {
-		return gitClone(cloneCtx, e.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
+		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
-	if isFreshCloneRemoteMirrorAttempt(attempt) {
+	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {
+		target, result := speculative.plan.remoteMirror, &speculative.result
 		started := time.Now()
 		// A mirror that cannot serve --filter (no uploadpack.allowFilter) only
 		// warns, exits 0 and transfers every object, so a sparse checkout can
@@ -128,7 +144,7 @@ func (e *Executor) prepareCheckoutWorkdir(
 		// rather than reconstructing clone capability negotiation.
 		cloneErr := cloneCheckout(
 			remoteMirrorBulkGitFlags(ctx),
-			attempt.url,
+			target.url,
 			shell.AlwaysHidePrompt(),
 		)
 		if cloneErr == nil {
@@ -136,13 +152,13 @@ func (e *Executor) prepareCheckoutWorkdir(
 			// canonical; the built commit is still the backend's exact object
 			// ID. Durable origin is canonical. If the job is killed before this
 			// set-url, the next checkout's remote URL reconciliation repairs it.
-			cloneErr = e.shell.Command(
-				"git", "remote", "set-url", "origin", e.Repository,
+			cloneErr = w.shell.Command(
+				"git", "remote", "set-url", "origin", w.repository,
 			).Run(ctx)
 		}
 		shallowClone := false
 		if cloneErr == nil {
-			shallow, err := e.shell.Command(
+			shallow, err := w.shell.Command(
 				"git", "rev-parse", "--is-shallow-repository",
 			).RunAndCaptureStdout(ctx)
 			if err != nil {
@@ -153,29 +169,29 @@ func (e *Executor) prepareCheckoutWorkdir(
 		}
 		hasCommit := false
 		if cloneErr == nil {
-			hasCommit = hasGitCommit(ctx, e.shell, ".git", e.Commit)
+			hasCommit = hasGitCommit(ctx, w.shell, ".git", w.commit)
 		}
-		attempt.duration = time.Since(started)
+		result.duration = time.Since(started)
 		if ctxErr := ctx.Err(); ctxErr != nil {
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(ctxErr, cleanupErr)
 			}
 			return ctxErr
 		}
 		if cloneErr == nil {
-			ambientAlternates, _ := e.shell.Env.Get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
+			ambientAlternates, _ := w.shell.Env.Get("GIT_ALTERNATE_OBJECT_DIRECTORIES")
 			alternateObjects := ambientAlternates != "" ||
-				osutil.FileExists(filepath.Join(e.shell.Getwd(), ".git", "objects", "info", "alternates"))
+				osutil.FileExists(filepath.Join(w.shell.Getwd(), ".git", "objects", "info", "alternates"))
 			if hasCommit && (!shallowClone || !alternateObjects) {
 				// A shallow hit keeps the mirror snapshot's shallow boundary even
 				// if canonical has advanced, so the build commit's parents may be
 				// unavailable where a canonical clone would have them. Re-cloning
 				// every hit would discard the optimization for the shallow
 				// workloads it targets.
-				attempt.outcome = remoteMirrorOutcomeHit
+				result.outcome = remoteMirrorOutcomeHit
 				return nil
 			}
-			attempt.outcome = remoteMirrorOutcomeMiss
+			result.outcome = remoteMirrorOutcomeMiss
 			if !shallowClone {
 				// Keep the useful mirror clone. fetchSource will fetch only
 				// the missing immutable commit from canonical. Fork PR head
@@ -189,42 +205,72 @@ func (e *Executor) prepareCheckoutWorkdir(
 			// mirror's old shallow boundary and can expose extra history.
 			// Alternates can also make a missing mirror commit look present.
 			// Re-clone so canonical owns the shallow boundary in both cases.
-			e.shell.Commentf("Remote Git mirror is lagging for a shallow clone; cloning from canonical repository")
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			w.shell.Commentf("Remote Git mirror is lagging for a shallow clone; cloning from canonical repository")
+			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return cleanupErr
 			}
-			if err := e.createCheckoutDir(); err != nil {
+			if err := w.directory.create(w.shell, w.checkoutPath); err != nil {
 				return err
 			}
 		} else {
-			var gitErr *gitError
-			if errors.As(cloneErr, &gitErr) && gitErr.Type == gitErrorCloneTimeout {
-				attempt.outcome = remoteMirrorOutcomeTimeout
-			} else {
-				attempt.outcome = remoteMirrorOutcomeError
-			}
-			if cleanupErr := e.removeCheckoutDir(); cleanupErr != nil {
+			result.outcome = classifyRemoteMirrorCloneError(cloneErr)
+			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(cloneErr, cleanupErr)
 			}
-			if err := e.createCheckoutDir(); err != nil {
+			if err := w.directory.create(w.shell, w.checkoutPath); err != nil {
 				return errors.Join(cloneErr, err)
 			}
-			e.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
+			w.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 		}
 	}
 
-	if err := cloneCheckout(nil, e.Repository); err != nil {
+	if err := cloneCheckout(nil, w.repository); err != nil {
 		return fmt.Errorf("cloning git repository: %w", err)
 	}
 	return nil
 }
 
-func (e *Executor) usesOnHostReferenceMirror(mirrorDir string) bool {
-	return mirrorDir != "" && e.GitMirrorCheckoutMode == "reference"
+func usesOnHostReferenceMirror(mirrorDir, mirrorMode string) bool {
+	return mirrorDir != "" && mirrorMode == "reference"
 }
 
-func isFreshCloneRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
-	return attempt != nil &&
-		attempt.site == remoteMirrorSiteFreshClone &&
-		attempt.outcome == remoteMirrorOutcomeNotReached
+// This is the same thing that git does at the end of clone when it is
+// passed --dissociate:
+// https://github.com/git/git/blob/6e8d538aab8fe4dd07ba9fb87b5c7edcfa5706ad/builtin/clone.c#L843-L859
+// This kind of git surgery is acceptable, because it's how one would dissociate
+// a reference clone prior to Git 2.3.
+func (w checkoutWorkdir) dissociateIfNeeded(ctx context.Context, gitDir string) error {
+	alternates := filepath.Join(gitDir, "objects", "info", "alternates")
+	if !osutil.FileExists(alternates) {
+		return nil
+	}
+	w.shell.Commentf("Dissociating existing reference clone because git mirror checkout mode is %q", w.mirrorMode)
+	if err := gitRepack(ctx, w.shell, "-a", "-d"); err != nil {
+		return fmt.Errorf("cleaning up reference clone: %w", err)
+	}
+	if err := os.Remove(alternates); err != nil {
+		return fmt.Errorf("removing alternates file: %w", err)
+	}
+	return nil
+}
+
+// reassociateIfNeeded writes a new alternates file into gitDir/objects/info,
+// referring to mirrorDir/objects. This allows the repo in gitDir to reuse
+// objects from mirrorDir, but at the risk of those objects becoming unavailable
+// later on.
+func (w checkoutWorkdir) reassociateIfNeeded(gitDir, mirrorDir string) error {
+	alternates := filepath.Join(gitDir, "objects", "info", "alternates")
+	if osutil.FileExists(alternates) {
+		return nil
+	}
+	w.shell.Commentf("Re-associating existing clone because git mirror checkout mode is %q", w.mirrorMode)
+	objects := filepath.Join(mirrorDir, "objects")
+	if !osutil.FileExists(objects) {
+		return fmt.Errorf("objects directory missing from mirror directory %s", mirrorDir)
+	}
+	objects += "\n"
+	if err := os.WriteFile(alternates, []byte(objects), 0o644); err != nil {
+		return fmt.Errorf("writing alternates file: %w", err)
+	}
+	return nil
 }

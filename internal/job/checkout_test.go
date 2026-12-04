@@ -21,6 +21,17 @@ import (
 	"github.com/buildkite/agent/v4/internal/shell"
 )
 
+// mustNewGitCheckoutAttempt returns e.newGitCheckoutAttempt(), failing the
+// test if the executor's Git flag settings can't be split.
+func mustNewGitCheckoutAttempt(t testing.TB, e *Executor) *gitCheckoutAttempt {
+	t.Helper()
+	attempt, err := e.newGitCheckoutAttempt()
+	if err != nil {
+		t.Fatalf("e.newGitCheckoutAttempt() error = %v", err)
+	}
+	return attempt
+}
+
 // setupCheckoutTestRepo prepares a githttptest server hosting a freshly
 // initialised repository named projectName with a pushed "feature-branch". It
 // configures a git identity (so no global git config is needed or created),
@@ -80,6 +91,34 @@ func setupCheckoutTestRepo(t *testing.T, e *Executor, projectName string) (*gith
 	}
 
 	return s, commit
+}
+
+func TestDefaultCheckoutPhaseKeepsResultsOnCheckoutFailure(t *testing.T) {
+	sh := shell.NewTestShell(t)
+	e := &Executor{shell: sh, ExecutorConfig: ExecutorConfig{
+		Branch:                "feature-branch",
+		PullRequest:           "false",
+		GitCommitVerification: GitCommitVerificationFailClosed,
+		GitCheckoutFlags:      "--not-a-checkout-option",
+		GitCleanFlags:         "-fdx",
+		CleanCheckout:         true,
+		GitMirrorsPath:        shortTempDir(t),
+		GitMirrorsLockTimeout: 30,
+	}}
+	_, commit := setupCheckoutTestRepo(t, e, "checkout-partial-results")
+	e.Commit = commit[:12]
+
+	err := e.defaultCheckoutPhase(t.Context(), 0, "")
+	if err == nil || !strings.Contains(err.Error(), "checking out commit") {
+		t.Fatalf("defaultCheckoutPhase() = %v, want a failure after verification", err)
+	}
+	if e.Commit != commit || !e.commitVerified {
+		t.Errorf("commit after failure = %q (verified=%t), want %q verified", e.Commit, e.commitVerified, commit)
+	}
+	snapshot, _ := sh.Env.Get("BUILDKITE_REPO_MIRROR")
+	if snapshot == "" || snapshot == expectedOnHostMirrorDir(e) || len(e.cleanupDirs) != 1 || e.cleanupDirs[0] != snapshot {
+		t.Errorf("cleanup directories = %v, want only the attempt's mirror snapshot (mirror used: %q)", e.cleanupDirs, snapshot)
+	}
 }
 
 // A missing PR head must not prevent fetching the build commit, including when
@@ -306,9 +345,9 @@ func TestPRHeadFetchRecoveryErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				if mirrors {
-					_, err = e.getOrUpdateMirrorDir(ctx, e.Repository, nil)
+					_, err = mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, nil)
 				} else {
-					err = e.fetchSource(ctx, false, nil)
+					err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, false, nil)
 				}
 				if err == nil {
 					t.Fatal("fetch succeeded, want failure preserved")
@@ -695,7 +734,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 	t.Run("no key configured", func(t *testing.T) {
 		executor := &Executor{shell: sh}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -721,7 +760,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -786,7 +825,7 @@ func TestPrepareGitSSHKey(t *testing.T) {
 			},
 		}
 
-		sshKeyPath, cleanup, err := executor.prepareGitSSHKey()
+		sshKeyPath, cleanup, err := mustNewGitCheckoutAttempt(t, executor).prepareGitSSHKey()
 		if err != nil {
 			t.Fatalf("executor.prepareGitSSHKey() error = %v, want nil", err)
 		}
@@ -882,13 +921,13 @@ func TestDefaultCheckoutPhase_CleansUpGitSSHKeyOnError(t *testing.T) {
 		},
 	}
 	t.Cleanup(func() {
-		if executor.checkoutRoot != nil {
-			_ = executor.checkoutRoot.Close()
-			executor.checkoutRoot = nil
+		if executor.checkoutDir.root != nil {
+			_ = executor.checkoutDir.root.Close()
+			executor.checkoutDir.root = nil
 		}
 	})
 
-	if err := executor.createCheckoutDir(); err != nil {
+	if err := executor.checkoutDir.create(sh, checkoutPath); err != nil {
 		t.Fatal(err)
 	}
 	if err := executor.defaultCheckoutPhase(t.Context(), 1, ""); err == nil {
@@ -1022,7 +1061,8 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 	t.Parallel()
 	synctest.Test(t, func(t *testing.T) {
 		sh := shell.NewTestShell(t)
-		sh.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(t.TempDir(), "checkout"))
+		checkoutPath := filepath.Join(t.TempDir(), "checkout")
+		sh.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkoutPath)
 		sh.Env.Set("BUILDKITE_CAPTURE_GIT_ERRORS", "true")
 		sh.Env.Set("BUILDKITE_AGENT_JOB_API_CAPTURE_ERROR", "true")
 		e := &Executor{
@@ -1037,18 +1077,18 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 			},
 		}
 		defer func() {
-			if e.checkoutRoot != nil {
-				_ = e.checkoutRoot.Close()
+			if e.checkoutDir.root != nil {
+				_ = e.checkoutDir.root.Close()
 			}
 		}()
 		var reports gitErrorReports
 		ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
-		partialCheckout := filepath.Join(sh.Env.GetString("BUILDKITE_BUILD_CHECKOUT_PATH", ""), "partial")
+		partialCheckout := filepath.Join(checkoutPath, "partial")
 		attempts := 0
 		err := e.checkout(ctx, func(ctx context.Context, previousAttempts int) error {
 			attempts++
 			if previousAttempts == 0 {
-				if err := e.createCheckoutDir(); err != nil {
+				if err := e.checkoutDir.create(sh, checkoutPath); err != nil {
 					t.Fatal(err)
 				}
 				if err := os.WriteFile(partialCheckout, nil, 0o600); err != nil {
@@ -1079,6 +1119,28 @@ func TestCommitVerificationFailClosedRetriesCheckoutTimeout(t *testing.T) {
 			t.Fatalf("captured errors = %v, want one checkout timeout", reports)
 		}
 	})
+}
+
+func TestCheckoutDirectoryFailedReplacementClearsRoot(t *testing.T) {
+	t.Parallel()
+	sh := shell.NewTestShell(t)
+	dir := t.TempDir()
+	var checkout checkoutDirectory
+	if err := checkout.replaceRoot(sh, dir); err != nil {
+		t.Fatal(err)
+	}
+	previous := checkout.root
+	t.Cleanup(func() { _ = previous.Close() })
+
+	if err := checkout.replaceRoot(sh, filepath.Join(dir, "missing")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("replaceRoot error = %v, want os.ErrNotExist", err)
+	}
+	if checkout.root != nil {
+		t.Error("failed replacement left a checkout root installed")
+	}
+	if _, err := previous.Stat("."); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("stat using previous root error = %v, want os.ErrClosed", err)
+	}
 }
 
 func TestSkipCheckout(t *testing.T) {

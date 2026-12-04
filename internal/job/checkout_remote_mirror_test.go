@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
 
-func TestResolveRemoteMirrorAttempt(t *testing.T) {
+func TestRemoteMirrorEligibility(t *testing.T) {
 	t.Parallel()
 
 	commit := strings.Repeat("a", 40)
@@ -239,15 +240,17 @@ func TestResolveRemoteMirrorAttempt(t *testing.T) {
 				tc.mutate(e)
 			}
 
-			got := e.resolveRemoteMirrorAttempt(tc.previousAttempts, e.GitRemoteMirrorURL)
-			if got.site != tc.wantSite {
-				t.Errorf("site = %q, want %q", got.site, tc.wantSite)
+			a := mustNewGitCheckoutAttempt(t, e)
+			target, skipReason := a.remoteMirrorEligibility(tc.previousAttempts, e.GitRemoteMirrorURL, a.checkoutAlreadyExists())
+			got := newSpeculativeAttempt(speculativePlan{remoteMirror: target, skipReason: skipReason})
+			if target.site != tc.wantSite {
+				t.Errorf("site = %q, want %q", target.site, tc.wantSite)
 			}
-			if got.outcome != tc.wantOutcome {
-				t.Errorf("outcome = %q, want %q", got.outcome, tc.wantOutcome)
+			if got.result.outcome != tc.wantOutcome {
+				t.Errorf("outcome = %q, want %q", got.result.outcome, tc.wantOutcome)
 			}
-			if got.skipReason != tc.wantSkipReason {
-				t.Errorf("skipReason = %q, want %q", got.skipReason, tc.wantSkipReason)
+			if got.skipReason() != tc.wantSkipReason {
+				t.Errorf("skipReason = %q, want %q", got.skipReason(), tc.wantSkipReason)
 			}
 		})
 	}
@@ -300,22 +303,44 @@ func TestRemoteMirrorOutcomeNotReachedIsZeroValue(t *testing.T) {
 	}
 }
 
+func TestClassifyRemoteMirrorCloneError(t *testing.T) {
+	t.Parallel()
+
+	var timeout error = &gitError{error: errors.New("timed out"), Type: gitErrorCloneTimeout}
+	tests := []struct {
+		err  error
+		want remoteMirrorOutcome
+	}{
+		{err: timeout, want: remoteMirrorOutcomeTimeout},
+		{err: fmt.Errorf("clone: %w", timeout), want: remoteMirrorOutcomeTimeout},
+		{err: &gitError{error: errors.New("failed"), Type: gitErrorClone}, want: remoteMirrorOutcomeError},
+		{err: errors.New("boom"), want: remoteMirrorOutcomeError},
+	}
+	for _, tc := range tests {
+		if got := classifyRemoteMirrorCloneError(tc.err); got != tc.want {
+			t.Errorf("classifyRemoteMirrorCloneError(%v) = %q, want %q", tc.err, got, tc.want)
+		}
+	}
+}
+
 func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
 		name            string
-		attempt         remoteMirrorAttempt
+		plan            speculativePlan
+		result          remoteMirrorResult
 		wantAttrs       map[string]string
 		wantLogContains []string
+		wantLogExcludes []string
 	}{
 		{
 			name: "not reached",
-			attempt: remoteMirrorAttempt{
-				site:    remoteMirrorSiteFreshClone,
-				url:     "https://token:secret@mirror.example/acme/widgets.git",
-				outcome: remoteMirrorOutcomeNotReached,
-			},
+			plan: speculativePlan{remoteMirror: remoteMirrorTarget{
+				site: remoteMirrorSiteFreshClone,
+				url:  "https://token:secret@mirror.example/acme/widgets.git",
+			}},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeNotReached},
 			wantAttrs: map[string]string{
 				"git.remote_mirror.outcome": "notReached",
 				"git.remote_mirror.site":    "fresh-clone",
@@ -324,11 +349,11 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 		},
 		{
 			name: "username-only credential",
-			attempt: remoteMirrorAttempt{
-				site:    remoteMirrorSiteFreshClone,
-				url:     "https://test-secret@mirror.example/acme/widgets.git",
-				outcome: remoteMirrorOutcomeNotReached,
-			},
+			plan: speculativePlan{remoteMirror: remoteMirrorTarget{
+				site: remoteMirrorSiteFreshClone,
+				url:  "https://test-secret@mirror.example/acme/widgets.git",
+			}},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeNotReached},
 			wantAttrs: map[string]string{
 				"git.remote_mirror.outcome": "notReached",
 				"git.remote_mirror.site":    "fresh-clone",
@@ -337,10 +362,9 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 		},
 		{
 			name: "skipped",
-			attempt: remoteMirrorAttempt{
-				outcome:    remoteMirrorOutcomeSkipped,
-				skipReason: remoteMirrorSkipNoURL,
-			},
+			// The plan's reason is reported when no site recorded one.
+			plan:   speculativePlan{skipReason: remoteMirrorSkipNoURL},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped},
 			wantAttrs: map[string]string{
 				"git.remote_mirror.outcome":     "skipped",
 				"git.remote_mirror.site":        "none",
@@ -349,10 +373,48 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			wantLogContains: []string{"outcome=skipped site=none skip_reason=no-url"},
 		},
 		{
+			// A site's reason replaces the plan's, as when CloneKit seeds the
+			// mirror without a remote mirror URL.
+			name:   "CloneKit skip without remote mirror target",
+			plan:   speculativePlan{skipReason: remoteMirrorSkipNoURL},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped, skipReason: remoteMirrorSkipCloneKit},
+			wantAttrs: map[string]string{
+				"git.remote_mirror.outcome":     "skipped",
+				"git.remote_mirror.site":        "none",
+				"git.remote_mirror.skip_reason": "origin-clonekit",
+			},
+			wantLogContains: []string{"outcome=skipped site=none skip_reason=origin-clonekit"},
+			wantLogExcludes: []string{"url="},
+		},
+		{
+			// CloneKit replaces the on-host remote mirror clone, but the
+			// plan's site and URL still describe the eligible remote mirror.
+			name: "CloneKit skip at on-host target",
+			plan: speculativePlan{
+				remoteMirror: remoteMirrorTarget{
+					site: remoteMirrorSiteOnHostMirror,
+					url:  "https://mirror.example/acme/widgets.git",
+				},
+				cloneKit: cloneKitSource{url: "https://mirror.example/acme/widgets.git", kind: "remote-mirror"},
+			},
+			result: remoteMirrorResult{
+				outcome:    remoteMirrorOutcomeSkipped,
+				skipReason: remoteMirrorSkipCloneKit,
+			},
+			wantAttrs: map[string]string{
+				"git.remote_mirror.outcome":     "skipped",
+				"git.remote_mirror.site":        "on-host-mirror",
+				"git.remote_mirror.skip_reason": "origin-clonekit",
+			},
+			wantLogContains: []string{"outcome=skipped site=on-host-mirror skip_reason=origin-clonekit url=https://mirror.example/acme/widgets.git"},
+		},
+		{
 			name: "hit with duration",
-			attempt: remoteMirrorAttempt{
-				site:     remoteMirrorSiteExistingCheckout,
-				url:      "https://mirror.example/acme/widgets.git",
+			plan: speculativePlan{remoteMirror: remoteMirrorTarget{
+				site: remoteMirrorSiteExistingCheckout,
+				url:  "https://mirror.example/acme/widgets.git",
+			}},
+			result: remoteMirrorResult{
 				outcome:  remoteMirrorOutcomeHit,
 				duration: 1500 * time.Millisecond,
 			},
@@ -376,7 +438,7 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			var logs bytes.Buffer
 			e.shell = shell.NewTestShell(t, shell.WithLogger(shell.NewWriterLogger(&logs, false, nil)))
 
-			e.emitRemoteMirrorTelemetry(span, tc.attempt)
+			mustNewGitCheckoutAttempt(t, e).emitRemoteMirrorTelemetry(span, &speculativeAttempt{plan: tc.plan, result: tc.result})
 
 			span.End()
 
@@ -406,6 +468,11 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			for _, want := range tc.wantLogContains {
 				if got := logs.String(); !strings.Contains(got, want) {
 					t.Errorf("job log = %q, want substring %q", got, want)
+				}
+			}
+			for _, unwanted := range tc.wantLogExcludes {
+				if got := logs.String(); strings.Contains(got, unwanted) {
+					t.Errorf("job log = %q, want no substring %q", got, unwanted)
 				}
 			}
 			if strings.Contains(logs.String(), "secret") {
@@ -515,10 +582,8 @@ func TestFetchCommitFromRemoteMirrorOutcomes(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := newRemoteMirrorShimExecutor(t, commit, tc.mode)
-			attempt := remoteMirrorAttempt{
-				site: remoteMirrorSiteExistingCheckout,
-				url:  "https://mirror.example/acme/widgets.git",
-			}
+			plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://mirror.example/acme/widgets.git"}}
+			var result remoteMirrorResult
 			// The canonical fallback reports a real failure, so the probe's own
 			// miss or error is not reported, even when the job reports Git errors.
 			e.shell.Env.Set("BUILDKITE_CAPTURE_GIT_ERRORS", "true")
@@ -526,7 +591,7 @@ func TestFetchCommitFromRemoteMirrorOutcomes(t *testing.T) {
 			var reports gitErrorReports
 			ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
 
-			got, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", "", commit)
+			got, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, plan.remoteMirror, &result, ".git", nil, commit)
 			if err != nil {
 				t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 			}
@@ -536,11 +601,11 @@ func TestFetchCommitFromRemoteMirrorOutcomes(t *testing.T) {
 			if got != tc.wantHit {
 				t.Errorf("hit = %t, want %t", got, tc.wantHit)
 			}
-			if attempt.outcome != tc.wantOutcome {
-				t.Errorf("outcome = %q, want %q", attempt.outcome, tc.wantOutcome)
+			if result.outcome != tc.wantOutcome {
+				t.Errorf("outcome = %q, want %q", result.outcome, tc.wantOutcome)
 			}
-			if attempt.duration <= 0 {
-				t.Errorf("duration = %s, want positive", attempt.duration)
+			if result.duration <= 0 {
+				t.Errorf("duration = %s, want positive", result.duration)
 			}
 		})
 	}
@@ -565,19 +630,17 @@ func TestFetchCommitFromRemoteMirrorHidesURLPromptInDebug(t *testing.T) {
 		t.Fatal(err)
 	}
 	e.shell = sh
-	attempt := remoteMirrorAttempt{
-		site: remoteMirrorSiteExistingCheckout,
-		url:  "https://token:secret@mirror.example/acme/widgets.git",
-	}
+	plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://token:secret@mirror.example/acme/widgets.git"}}
+	var result remoteMirrorResult
 
-	hit, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, commit, &attempt, ".git", "", commit)
+	hit, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, commit, plan.remoteMirror, &result, ".git", nil, commit)
 	if err != nil {
 		t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 	}
 	if !hit {
 		t.Fatal("fetchCommitFromRemoteMirror() hit = false, want true")
 	}
-	if strings.Contains(logs.String(), attempt.url) || strings.Contains(logs.String(), "secret") {
+	if strings.Contains(logs.String(), plan.remoteMirror.url) || strings.Contains(logs.String(), "secret") {
 		t.Errorf("debug job log leaks mirror URL credentials: %q", logs.String())
 	}
 }
@@ -599,20 +662,18 @@ func TestFetchCommitFromRemoteMirrorTimeout(t *testing.T) {
 			e.shell.Env.Set("BUILDKITE_AGENT_JOB_API_CAPTURE_ERROR", "true")
 			var reports gitErrorReports
 			ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
-			attempt := remoteMirrorAttempt{
-				site: remoteMirrorSiteExistingCheckout,
-				url:  "https://mirror.example/acme/widgets.git",
-			}
+			plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://mirror.example/acme/widgets.git"}}
+			var result remoteMirrorResult
 
-			hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", "", commit)
+			hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, plan.remoteMirror, &result, ".git", nil, commit)
 			if err != nil {
 				t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 			}
 			if hit {
 				t.Error("hit = true, want false")
 			}
-			if attempt.outcome != remoteMirrorOutcomeTimeout {
-				t.Errorf("outcome = %q, want timeout", attempt.outcome)
+			if result.outcome != remoteMirrorOutcomeTimeout {
+				t.Errorf("outcome = %q, want timeout", result.outcome)
 			}
 			if err := ctx.Err(); err != nil {
 				t.Fatalf("checkout context expired: %v", err)
@@ -637,10 +698,8 @@ func TestFetchCommitFromRemoteMirrorPropagatesCancellationDuringConfirmation(t *
 	e.shell.Env.Set("BUILDKITE_CAPTURE_GIT_ERRORS", "true")
 	e.shell.Env.Set("BUILDKITE_AGENT_JOB_API_CAPTURE_ERROR", "true")
 	revStarted, _ := e.shell.Env.Get("REV_STARTED")
-	attempt := remoteMirrorAttempt{
-		site: remoteMirrorSiteExistingCheckout,
-		url:  "https://mirror.example/acme/widgets.git",
-	}
+	plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://mirror.example/acme/widgets.git"}}
+	var result remoteMirrorResult
 	var reports gitErrorReports
 	ctx := context.WithValue(t.Context(), gitErrorReportsKey{}, &reports)
 	ctx, cancel := context.WithCancel(ctx)
@@ -655,15 +714,15 @@ func TestFetchCommitFromRemoteMirrorPropagatesCancellationDuringConfirmation(t *
 		}
 	}()
 
-	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, &attempt, ".git", "", commit)
+	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, commit, plan.remoteMirror, &result, ".git", nil, commit)
 	if hit {
 		t.Error("hit = true after cancellation")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("error = %v, want context.Canceled", err)
 	}
-	if attempt.outcome != remoteMirrorOutcomeNotReached {
-		t.Errorf("outcome = %q, want not reached", attempt.outcome)
+	if result.outcome != remoteMirrorOutcomeNotReached {
+		t.Errorf("outcome = %q, want not reached", result.outcome)
 	}
 	if len(reports) != 0 {
 		t.Errorf("reports = %v, want none after cancellation", reports)
@@ -676,12 +735,10 @@ func TestFetchCommitFromRemoteMirrorPassesURLAfterOptionTerminator(t *testing.T)
 	var gotLog [][]string
 	e := New(ExecutorConfig{Commit: strings.Repeat("a", 40)})
 	e.shell = shell.NewTestShell(t, shell.WithDryRun(true), shell.WithCommandLog(&gotLog))
-	attempt := remoteMirrorAttempt{
-		site: remoteMirrorSiteExistingCheckout,
-		url:  "https://mirror.example/--upload-pack=evil.git",
-	}
+	plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://mirror.example/--upload-pack=evil.git"}}
+	var result remoteMirrorResult
 
-	_, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, e.Commit, &attempt, ".git", "", e.Commit)
+	_, err := fetchCommitFromRemoteMirror(t.Context(), e.shell, e.Commit, plan.remoteMirror, &result, ".git", nil, e.Commit)
 	if err != nil {
 		t.Fatalf("fetchCommitFromRemoteMirror() error = %v", err)
 	}
@@ -695,7 +752,7 @@ func TestFetchCommitFromRemoteMirrorPassesURLAfterOptionTerminator(t *testing.T)
 	}
 	wantFetch := []string{absoluteGit, "--git-dir", ".git"}
 	wantFetch = append(wantFetch, remoteMirrorGitFlags(t.Context())...)
-	wantFetch = append(wantFetch, "fetch", "--", attempt.url, e.Commit)
+	wantFetch = append(wantFetch, "fetch", "--", plan.remoteMirror.url, e.Commit)
 	if !slices.Equal(gotLog[0], wantFetch) {
 		t.Errorf("git fetch args = %q, want %q", gotLog[0], wantFetch)
 	}
@@ -706,22 +763,20 @@ func TestFetchCommitFromRemoteMirrorDoesNotFailOpenAfterCancellation(t *testing.
 
 	e := New(ExecutorConfig{Commit: strings.Repeat("a", 40)})
 	e.shell = shell.NewTestShell(t, shell.WithDryRun(true))
-	attempt := remoteMirrorAttempt{
-		site: remoteMirrorSiteExistingCheckout,
-		url:  "https://mirror.example/acme/widgets.git",
-	}
+	plan := speculativePlan{remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteExistingCheckout, url: "https://mirror.example/acme/widgets.git"}}
+	var result remoteMirrorResult
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 
-	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, e.Commit, &attempt, ".git", "", e.Commit)
+	hit, err := fetchCommitFromRemoteMirror(ctx, e.shell, e.Commit, plan.remoteMirror, &result, ".git", nil, e.Commit)
 	if hit {
 		t.Error("fetchCommitFromRemoteMirror() hit = true after cancellation")
 	}
 	if !errors.Is(err, context.Canceled) {
 		t.Errorf("fetchCommitFromRemoteMirror() error = %v, want context.Canceled", err)
 	}
-	if attempt.outcome != remoteMirrorOutcomeNotReached {
-		t.Errorf("outcome = %q, want not reached after cancellation", attempt.outcome)
+	if result.outcome != remoteMirrorOutcomeNotReached {
+		t.Errorf("outcome = %q, want not reached after cancellation", result.outcome)
 	}
 }
 

@@ -42,30 +42,8 @@ import (
 // mirrorLFSCacheEnabled reports whether LFS objects should be cached in and
 // reused from the Git mirror. Both the LFS checkout and the mirror cache must
 // be enabled; the caller checks that a mirror is actually in use.
-func (e *Executor) mirrorLFSCacheEnabled() bool {
-	return e.GitLFSEnabled && e.GitMirrorsLFSCache
-}
-
-// lfsRefs selects the job revision in a freshly cloned mirror, which has
-// no job-specific FETCH_HEAD. HEAD means the requested build ref, not the
-// mirror's default branch. Existing mirrors use the fresh fetch result instead.
-// The first of the returned refs that resolves names the revision.
-func (req mirrorRequest) lfsRefs() []string {
-	if req.commit != "HEAD" {
-		return []string{req.commit}
-	}
-	switch req.refKind {
-	case refspecCustom:
-		// Only the source side names an object in a fresh mirror.
-		ref, _, _ := strings.Cut(strings.TrimPrefix(req.refspec, "+"), ":")
-		return []string{ref}
-	case refspecGithubPRMerge, refspecGithubPRHead:
-		return []string{req.refspec}
-	default:
-		// A fresh mirror has every remote ref, so resolving these in order
-		// picks the ref the workspace fetch will.
-		return req.headRefs
-	}
+func (a *gitCheckoutAttempt) mirrorLFSCacheEnabled() bool {
+	return a.GitLFSEnabled && a.GitMirrorsLFSCache
 }
 
 func (m mirrorStore) prefetchLFS(ctx context.Context, sh *shell.Shell, req mirrorRequest, mirrorDir string, refs []string) error {

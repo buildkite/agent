@@ -39,20 +39,21 @@ type cloneKitSource struct {
 	kind string // telemetry: canonical or remote-mirror
 }
 
-func (e *Executor) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string) cloneKitSource {
+// checkoutExists is checkoutAlreadyExists, resolved once per attempt.
+func (a *gitCheckoutAttempt) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string, checkoutExists bool) cloneKitSource {
 	if !experiments.IsEnabled(ctx, experiments.OriginCloneKit) || previousAttempts != 0 ||
-		e.GitMirrorsPath == "" || e.GitMirrorsSkipUpdate ||
-		e.Repository != e.canonicalRepository || e.checkoutAlreadyExists() {
+		a.GitMirrorsPath == "" || a.GitMirrorsSkipUpdate ||
+		a.Repository != a.canonicalRepository || checkoutExists {
 		return cloneKitSource{}
 	}
 	// The CLI defaults to -v; it changes output, not the mirror's contents.
 	// Other custom flags may change repository semantics and remain ineligible.
-	if e.GitCloneMirrorFlags != "" && e.GitCloneMirrorFlags != "-v" {
+	if a.GitCloneMirrorFlags != "" && a.GitCloneMirrorFlags != "-v" {
 		return cloneKitSource{}
 	}
 	source := cloneKitSource{url: remoteMirrorURL, kind: "remote-mirror"}
 	if remoteMirrorURL == "" {
-		source = cloneKitSource{url: e.Repository, kind: "canonical"}
+		source = cloneKitSource{url: a.Repository, kind: "canonical"}
 	}
 	u, err := url.Parse(source.url)
 	if err != nil || u.Scheme != "https" || u.Host != "origin.cursor.com" || u.User != nil ||
