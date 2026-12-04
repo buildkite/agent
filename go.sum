@@ -114,8 +114,8 @@ github.com/buildkite/bintest/v3 v3.3.0 h1:RTWcSaJRlOT6t/K311ejPf+0J3LE/QEODzVG3v
 github.com/buildkite/bintest/v3 v3.3.0/go.mod h1:btqpTsVODiJcb0NMdkkmtMQ6xoFc2W/nY5yy+3I0zcs=
 github.com/buildkite/go-buildkite/v4 v4.23.0 h1:GlLgPzGz/+B/4Fc5CphIxynoQn00SdSu6QQp4PlAI3M=
 github.com/buildkite/go-buildkite/v4 v4.23.0/go.mod h1:t/M4DUcs7qyebtzm3nkyZ1zUB/svWnKtR+uRU2Ca8tQ=
-github.com/buildkite/go-pipeline v0.20.0 h1:VgpxlY37gze1OEFHZSlhLcmtOR5AXBtC4svgkLJmzSo=
-github.com/buildkite/go-pipeline v0.20.0/go.mod h1:zjop/ZHXw8II9d9ij20UctBOp0HW/dzn/SpQyoQD+bM=
+github.com/buildkite/go-pipeline v0.20.1-0.20261204043332-91dfed84cbaf h1:wFrxwWjvGvFb9ax8moSZjjnxoFlV9ulFJRa6p7hTeJM=
+github.com/buildkite/go-pipeline v0.20.1-0.20261204043332-91dfed84cbaf/go.mod h1:zjop/ZHXw8II9d9ij20UctBOp0HW/dzn/SpQyoQD+bM=
 github.com/buildkite/interpolate v0.1.5 h1:v2Ji3voik69UZlbfoqzx+qfcsOKLA61nHdU79VV+tPU=
 github.com/buildkite/interpolate v0.1.5/go.mod h1:dHnrwHew5O8VNOAgMDpwRlFnhL5VSN6M1bHVmRZ9Ccc=
 github.com/buildkite/osc7501 v0.4.0 h1:WYi5T40hI8eOF6kdbl1LYTV2Qxtwq60GmtZiJRzjjH4=

@@ -214,6 +214,8 @@ Signing a pipeline from a file:
 
 		}
 
+		warnIfSigningKeyWeakened(l, key)
+
 		sign := signWithGraphQL
 		if cfg.GraphQLToken == "" {
 			sign = signOffline

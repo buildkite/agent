@@ -1078,6 +1078,8 @@ var AgentStartCommand = &cli.Command{
 			}
 		}
 
+		warnIfVerificationKeysWeakened(l, verificationJWKS)
+
 		if cfg.SigningJWKSFile != "" {
 			// The actual JWKS itself doesn't get used until `buildkite-agent pipeline upload` is called, but validate it here anyway
 			_, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
