@@ -94,7 +94,8 @@ func TestOriginCloneKitSource(t *testing.T) {
 		e := newExecutor()
 		e.GitCloneMirrorFlags = flags
 		e.GitRemoteMirrorURL = "https://origin.cursor.com/acme/disallowed.git"
-		if got, want := mustNewGitCheckoutAttempt(t, e).originCloneKitSource(ctx, 0, ""), (cloneKitSource{url: canonical, kind: "canonical"}); got != want {
+		a := mustNewGitCheckoutAttempt(t, e)
+		if got, want := a.originCloneKitSource(ctx, 0, "", a.checkoutAlreadyExists()), (cloneKitSource{url: canonical, kind: "canonical"}); got != want {
 			t.Fatalf("eligible source with flags %q = %+v, want %+v", flags, got, want)
 		}
 	}
@@ -135,7 +136,8 @@ func TestOriginCloneKitSource(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			e := newExecutor()
 			gotCtx, attempt := alter(e)
-			if got := mustNewGitCheckoutAttempt(t, e).originCloneKitSource(gotCtx, attempt, ""); got.url != "" {
+			a := mustNewGitCheckoutAttempt(t, e)
+			if got := a.originCloneKitSource(gotCtx, attempt, "", a.checkoutAlreadyExists()); got.url != "" {
 				t.Errorf("source = %+v, want empty", got)
 			}
 		})
@@ -145,7 +147,8 @@ func TestOriginCloneKitSource(t *testing.T) {
 	e.Repository, e.canonicalRepository = "git@github.com:acme/repo.git", "git@github.com:acme/repo.git"
 	for _, path := range []string{"acme/repo.git", "git/acme/repo.git"} {
 		mirrorURL := "https://origin.cursor.com/" + path
-		if got, want := mustNewGitCheckoutAttempt(t, e).originCloneKitSource(ctx, 0, mirrorURL), (cloneKitSource{url: mirrorURL, kind: "remote-mirror"}); got != want {
+		a := mustNewGitCheckoutAttempt(t, e)
+		if got, want := a.originCloneKitSource(ctx, 0, mirrorURL, a.checkoutAlreadyExists()), (cloneKitSource{url: mirrorURL, kind: "remote-mirror"}); got != want {
 			t.Errorf("SSH canonical with HTTPS mirror = %+v, want %+v", got, want)
 		}
 	}
@@ -159,7 +162,8 @@ func TestOriginCloneKitSource(t *testing.T) {
 		"https://user@origin.cursor.com/git/acme/repo.git",
 		"https://origin.cursor.com:443/git/acme/repo.git",
 	} {
-		if got := mustNewGitCheckoutAttempt(t, e).originCloneKitSource(ctx, 0, source); got.url != "" {
+		a := mustNewGitCheckoutAttempt(t, e)
+		if got := a.originCloneKitSource(ctx, 0, source, a.checkoutAlreadyExists()); got.url != "" {
 			t.Errorf("source %q admitted as %+v", source, got)
 		}
 	}

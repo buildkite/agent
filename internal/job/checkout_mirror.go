@@ -29,14 +29,15 @@ type mirrorStore struct {
 }
 
 type mirrorRequest struct {
-	repository  string
-	mainRepo    bool
-	commit      string
-	branch      string
-	refKind     refspecKind
-	refspec     string // custom or GitHub pull request refspec
-	headRefs    []string
-	accelerator *remoteMirrorAttempt
+	repository string
+	mainRepo   bool
+	commit     string
+	branch     string
+	refKind    refspecKind
+	refspec    string // custom or GitHub pull request refspec
+	headRefs   []string
+	// speculative is nil for submodule mirrors, which never speculate.
+	speculative *speculativeAttempt
 	snapshot    bool
 	cacheLFS    bool
 	sparsePaths []string
@@ -51,12 +52,6 @@ type mirrorReference struct {
 func remoteMirrorOnHostRefspec(commit, branch string) string {
 	branchComponent := badCharsRE.ReplaceAllString(branch, "-")
 	return "+" + commit + ":refs/buildkite-agent/remote-mirror/" + branchComponent
-}
-
-func isOnHostRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
-	return attempt != nil &&
-		attempt.site == remoteMirrorSiteOnHostMirror &&
-		attempt.outcome == remoteMirrorOutcomeNotReached
 }
 
 func remoteMirrorStagingDir(mirrorDir string) string {
@@ -93,11 +88,11 @@ func (m mirrorStore) getOrUpdate(ctx context.Context, req mirrorRequest) (mirror
 
 	ref, err := m.update(ctx, req)
 	var lockErr ErrTimedOutAcquiringLock
-	if isOnHostRemoteMirrorAttempt(req.accelerator) && errors.As(err, &lockErr) {
+	if req.speculative.lockTimeoutFailsOpen() && errors.As(err, &lockErr) {
 		// The remote mirror is optional. A speculative clone/update holding the
 		// shared lock must not make another job fail when canonical checkout can
 		// proceed without an on-host reference.
-		req.accelerator.outcome = remoteMirrorOutcomeTimeout
+		req.speculative.result.outcome = remoteMirrorOutcomeTimeout
 		m.shell.Commentf("Timed out waiting for on-host Git mirror; using canonical repository without it")
 		return mirrorReference{}, nil
 	}
@@ -235,12 +230,13 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 
 	remoteMirrorHit := false
 	if req.mainRepo && !commitAlreadyPresent {
-		if isOnHostRemoteMirrorAttempt(req.accelerator) {
+		if req.speculative.source(speculativePathWarmMirror) == speculativeSourceRemoteMirror {
 			hit, err := fetchCommitFromRemoteMirror(
 				ctx,
 				sh,
 				req.commit,
-				req.accelerator,
+				req.speculative.plan.remoteMirror,
+				&req.speculative.result,
 				mirrorDir,
 				[]string{"--no-tags"},
 				remoteMirrorOnHostRefspec(req.commit, req.branch),
@@ -376,17 +372,30 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 		return nil
 	}
 
-	attempt := req.accelerator
-	if attempt != nil && attempt.cloneKit.url != "" && stagingCleanupErr == nil {
-		// Only one speculative accelerator: a failed CloneKit attempt goes
-		// straight to canonical Git, not a second remote-mirror clone.
-		attempt.outcome = remoteMirrorOutcomeSkipped
-		attempt.skipReason = remoteMirrorSkipCloneKit
-		hit, err := m.tryCloneKitMirror(ctx, sh, attempt.cloneKit, req.repository, stagingDir, mirrorDir)
-		if err != nil || hit {
-			return err
+	useRemoteMirror := false
+	switch req.speculative.source(speculativePathColdMirror) {
+	case speculativeSourceCloneKit:
+		if stagingCleanupErr == nil {
+			// Only one speculative accelerator: a failed CloneKit attempt goes
+			// straight to canonical Git, not a second remote-mirror clone.
+			req.speculative.result.outcome = remoteMirrorOutcomeSkipped
+			req.speculative.result.skipReason = remoteMirrorSkipCloneKit
+			hit, err := m.tryCloneKitMirror(ctx, sh, req.speculative.plan.cloneKit, req.repository, stagingDir, mirrorDir)
+			if err != nil || hit {
+				return err
+			}
+			break
 		}
-	} else if isOnHostRemoteMirrorAttempt(attempt) {
+		// CloneKit needs clean staging, so it is not tried. An eligible
+		// on-host remote mirror instead reports the staging failure, as it
+		// would had it been chosen. This is the existing reported outcome,
+		// not a temporary state.
+		useRemoteMirror = req.speculative.plan.remoteMirror.site == remoteMirrorSiteOnHostMirror
+	case speculativeSourceRemoteMirror:
+		useRemoteMirror = true
+	}
+	if useRemoteMirror {
+		target, result := req.speculative.plan.remoteMirror, &req.speculative.result
 		started := time.Now()
 		err := stagingCleanupErr
 		if err == nil {
@@ -398,7 +407,7 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 			err = cloneMirror(
 				ctx,
 				remoteMirrorBulkGitFlags(ctx),
-				attempt.url,
+				target.url,
 				stagingDir,
 				shell.AlwaysHidePrompt(),
 			)
@@ -424,14 +433,14 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 			}
 			err = os.Rename(stagingDir, mirrorDir)
 		}
-		attempt.duration = time.Since(started)
+		result.duration = time.Since(started)
 		if err == nil {
 			if hasCommit {
-				attempt.outcome = remoteMirrorOutcomeHit
+				result.outcome = remoteMirrorOutcomeHit
 			} else {
 				// A lagging clone is still useful: the checkout's canonical
 				// --reference clone transfers only the missing delta.
-				attempt.outcome = remoteMirrorOutcomeMiss
+				result.outcome = remoteMirrorOutcomeMiss
 			}
 			return nil
 		}
@@ -447,12 +456,7 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		var cloneErr *gitError
-		if errors.As(err, &cloneErr) && cloneErr.Type == gitErrorCloneTimeout {
-			attempt.outcome = remoteMirrorOutcomeTimeout
-		} else {
-			attempt.outcome = remoteMirrorOutcomeError
-		}
+		result.outcome = classifyRemoteMirrorCloneError(err)
 		m.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 	}
 

@@ -39,10 +39,11 @@ type cloneKitSource struct {
 	kind string // telemetry: canonical or remote-mirror
 }
 
-func (a *gitCheckoutAttempt) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string) cloneKitSource {
+// checkoutExists is checkoutAlreadyExists, resolved once per attempt.
+func (a *gitCheckoutAttempt) originCloneKitSource(ctx context.Context, previousAttempts int, remoteMirrorURL string, checkoutExists bool) cloneKitSource {
 	if !experiments.IsEnabled(ctx, experiments.OriginCloneKit) || previousAttempts != 0 ||
 		a.GitMirrorsPath == "" || a.GitMirrorsSkipUpdate ||
-		a.Repository != a.canonicalRepository || a.checkoutAlreadyExists() {
+		a.Repository != a.canonicalRepository || checkoutExists {
 		return cloneKitSource{}
 	}
 	// The CLI defaults to -v; it changes output, not the mirror's contents.

@@ -71,9 +71,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	attempt := a.resolveRemoteMirrorAttempt(previousAttempts, remoteMirrorURL)
-	attempt.cloneKit = a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL)
-	defer func() { a.emitRemoteMirrorTelemetry(span, attempt) }()
+	speculative := newSpeculativeAttempt(a.resolveSpeculativePlan(ctx, previousAttempts, remoteMirrorURL))
+	defer func() { a.emitRemoteMirrorTelemetry(span, speculative) }()
 
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.
 	ctx = spanCtx
@@ -108,7 +107,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		mirrorSpan, mirrorCtx := a.traceOpSpan(ctx, "git.mirror.update")
 		mirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(a.Repository)))
 
-		mirrorDir, err = a.getOrUpdateMirrorDir(mirrorCtx, a.Repository, &attempt)
+		mirrorDir, err = a.getOrUpdateMirrorDir(mirrorCtx, a.Repository, speculative)
 
 		tracetools.FinishWithError(mirrorSpan, err)
 
@@ -140,7 +139,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		mirrorMode:     a.GitMirrorCheckoutMode,
 		tracingBackend: a.TracingBackend,
 	}
-	if err := workdir.prepare(ctx, &attempt, sparse, mirrorDir, a.flags.clone, userSuppliedCloneFilter); err != nil {
+	if err := workdir.prepare(ctx, speculative, sparse, mirrorDir, a.flags.clone, userSuppliedCloneFilter); err != nil {
 		return err
 	}
 
@@ -177,7 +176,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		!usesOnHostReferenceMirror(mirrorDir, a.GitMirrorCheckoutMode) &&
 		!userSuppliedCloneFilter &&
 		!hasPartialFilterFlags(a.flags.fetch)
-	if err := a.fetchSource(ctx, addBloblessFilter, &attempt); err != nil {
+	if err := a.fetchSource(ctx, addBloblessFilter, speculative); err != nil {
 		return err
 	}
 
@@ -325,7 +324,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	return nil
 }
 
-func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repository string, attempt *remoteMirrorAttempt) (string, error) {
+func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repository string, speculative *speculativeAttempt) (string, error) {
 	store := mirrorStore{
 		shell:          a.shell,
 		path:           a.GitMirrorsPath,
@@ -339,7 +338,7 @@ func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repositor
 		repository:  repository,
 		mainRepo:    repository == a.Repository,
 		commit:      a.checkoutCommit(),
-		accelerator: attempt,
+		speculative: speculative,
 		snapshot:    a.snapshotMirrors,
 	}
 	if req.mainRepo {
