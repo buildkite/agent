@@ -116,12 +116,13 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 			return fmt.Errorf("getting/updating git mirror: %w", err)
 		}
 		a.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
+	}
 
-		// The checkout directory may have been removed while we prepared the
-		// mirror. Recreate it if needed before running Git in the worktree.
-		if err := a.checkoutDir.create(a.shell, checkoutPath); err != nil {
-			return fmt.Errorf("creating checkout dir: %w", err)
-		}
+	// The checkout directory may be missing: removed while we prepared the
+	// mirror, or not recreated after an earlier attempt failed. Recreate it if
+	// needed before running Git in the worktree.
+	if err := a.checkoutDir.create(a.shell, checkoutPath); err != nil {
+		return fmt.Errorf("creating checkout dir: %w", err)
 	}
 
 	// Resolve the sparse checkout for this build (inactive means a full checkout).
