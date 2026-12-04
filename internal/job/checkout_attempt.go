@@ -17,11 +17,11 @@ import (
 
 // gitCheckoutAttempt performs the Git work for one default checkout. It does
 // not own hooks, retries, or job teardown. It records the pinned commit,
-// whether verification passed, and mirror snapshot dirs in fields for the
-// caller to apply, but it changes some shared state in place: it sets
-// BUILDKITE_REPO_MIRROR and BUILDKITE_COMMIT in the shell, and it can delete,
-// recreate, and change into the checkout directory, which replaces the
-// Executor's checkout root.
+// whether verification passed, mirror snapshot dirs, the mirror it used
+// (BUILDKITE_REPO_MIRROR), and the resolved commit (BUILDKITE_COMMIT) in
+// fields for the caller to apply. It changes some shared state in place: it
+// can delete, recreate, and change into the checkout directory, which
+// replaces the Executor's checkout root.
 type gitCheckoutAttempt struct {
 	// ExecutorConfig is a copy of the Executor's config. Treat it as
 	// read-only: writes to it are not seen by the Executor.
@@ -45,6 +45,12 @@ type gitCheckoutAttempt struct {
 	pinnedCommit string
 	verified     bool
 	snapshotDirs []string
+	// mirrorUpdated is set once the mirror step succeeds; mirrorDir is the
+	// mirror it used for BUILDKITE_REPO_MIRROR, empty if none.
+	mirrorUpdated bool
+	mirrorDir     string
+	// resolvedCommit is the SHA to set BUILDKITE_COMMIT to, if it differs.
+	resolvedCommit string
 }
 
 // checkoutCommit returns the commit verification pinned, or the build's
@@ -119,7 +125,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		if err != nil {
 			return fmt.Errorf("getting/updating git mirror: %w", err)
 		}
-		a.shell.Env.Set("BUILDKITE_REPO_MIRROR", mirrorDir)
+		a.mirrorUpdated = true
+		a.mirrorDir = mirrorDir
 	}
 
 	// Resolve the sparse checkout for this build (inactive means a full checkout).

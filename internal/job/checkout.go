@@ -369,12 +369,20 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 	}
 	err = attempt.run(ctx, previousAttempts, remoteMirrorURL)
 	// Apply partial results even on failure: retries must use the same pin,
-	// and job teardown owns snapshots from every attempt.
+	// job teardown owns snapshots from every attempt, and later phases and
+	// hooks see the mirror the attempt used. Only a successful attempt
+	// resolves a commit.
 	if attempt.pinnedCommit != "" {
 		e.Commit = attempt.pinnedCommit
 	}
 	e.commitVerified = e.commitVerified || attempt.verified
 	e.cleanupDirs = append(e.cleanupDirs, attempt.snapshotDirs...)
+	if attempt.mirrorUpdated {
+		e.shell.Env.Set("BUILDKITE_REPO_MIRROR", attempt.mirrorDir)
+	}
+	if attempt.resolvedCommit != "" {
+		e.shell.Env.Set("BUILDKITE_COMMIT", attempt.resolvedCommit)
+	}
 	return err
 }
 
