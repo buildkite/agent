@@ -36,6 +36,11 @@ type gitCheckoutAttempt struct {
 	canonicalRepository string
 	snapshotMirrors     bool
 
+	// checkoutPath is BUILDKITE_BUILD_CHECKOUT_PATH when the attempt was
+	// created. CheckoutPhase creates and enters it before any attempt, so it
+	// is empty only for attempts built outside CheckoutPhase, such as in tests.
+	checkoutPath string
+
 	// Results, kept even when run fails.
 	pinnedCommit string
 	verified     bool
@@ -96,7 +101,6 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 		}()
 	}
 
-	checkoutPath, _ := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
 	var mirrorDir string
 
 	// If we can, get a mirror of the git repository to use for reference later
@@ -121,7 +125,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// The checkout directory may be missing: removed while we prepared the
 	// mirror, or not recreated after an earlier attempt failed. Recreate it if
 	// needed before running Git in the worktree.
-	if err := a.checkoutDir.create(a.shell, checkoutPath); err != nil {
+	if err := a.checkoutDir.create(a.shell, a.checkoutPath); err != nil {
 		return fmt.Errorf("creating checkout dir: %w", err)
 	}
 
@@ -139,7 +143,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	workdir := checkoutWorkdir{
 		shell:          a.shell,
 		directory:      a.checkoutDir,
-		checkoutPath:   checkoutPath,
+		checkoutPath:   a.checkoutPath,
 		repository:     a.Repository,
 		commit:         a.Commit,
 		mirrorsEnabled: a.GitMirrorsPath != "",
