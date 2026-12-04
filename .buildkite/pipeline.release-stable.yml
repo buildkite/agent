@@ -57,28 +57,16 @@ steps:
           account-ids: "445615400570"
       - docker#v5.14.0: *release_tools
 
-  - label: ":nix: Publish agent for Nix"
+  - label: ":nix: Update the Nix flake"
     key: publish-nix
     if: build.branch == "main" && build.env("DRY_RUN") == "false"
     depends_on: github-release
     soft_fail: true
-    concurrency:
-      limit: 1
-      group: "buildkite/agent/nix-release"
-    timeout_in_minutes: 10
-    command: ".buildkite/steps/release-nix.sh"
-    env:
-      BUILDKITE_NO_LOCAL_HOOKS: "true"
-    plugins:
-      - buildkite/just-works#v0.1.0:
-          role-arn: arn:aws:iam::032379705303:role/pipeline-buildkite-agent-release-stable-nix
-          ecr:
-            enabled: false
-          ssm:
-            enabled: false
-          github:
-            changes-enabled: true
-            organization: buildkite
+    trigger: "nix-release-agent"
+    async: false
+    build:
+      branch: "main"
+      commit: "HEAD"
 
   - name: ":redhat: Publish RPM Package"
     command: ".buildkite/steps/publish-rpm-package.sh"
