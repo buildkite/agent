@@ -17,6 +17,70 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+func TestCreateEnvironmentArtifactAttributeDefaults(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"agent", "step", "clear", "empty", "protected"} {
+		t.Run(source, func(t *testing.T) {
+			upstream := map[string]string{}
+			conf := AgentConfiguration{ObjectAttributes: `{"team":"agent","scope":"infra"}`}
+			want := map[string]string{
+				"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": `{"team":"agent","scope":"infra"}`,
+			}
+			if source != "agent" {
+				value := `{"team":"step"}`
+				switch source {
+				case "clear":
+					value = "{}"
+				case "empty":
+					value = ""
+				}
+				upstream = map[string]string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": value}
+				if source != "protected" {
+					want = upstream
+				} else {
+					conf.ProtectedEnvironmentVariables = []string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"}
+				}
+			}
+			r := controlPlaneTestRunner(t, upstream, conf)
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapEnv := envutil.FromSlice(got)
+			for key, value := range want {
+				if got, exists := bootstrapEnv.Get(key); !exists || got != value {
+					t.Errorf("%s=%q, want %q", key, got, value)
+				}
+			}
+			shell, err := os.ReadFile(r.envShellFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(r.envJSONFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]string
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			for key := range want {
+				if !strings.Contains(string(shell), key+"\n") {
+					t.Errorf("container forwarding list missing %s", key)
+				}
+				value, exists := saved[key]
+				if source != "agent" && source != "protected" {
+					if !exists || value != upstream[key] {
+						t.Errorf("upstream JSON %s=%q, want %q", key, value, upstream[key])
+					}
+				} else if exists {
+					t.Errorf("upstream JSON unexpectedly contains %s", key)
+				}
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	t.Parallel()
 

@@ -77,6 +77,53 @@ func TestProtectedEnvConfigurationSources(t *testing.T) {
 	}
 }
 
+func TestAgentStartArtifactAttributeConfigurationSources(t *testing.T) {
+	for _, source := range []string{"default", "config", "environment", "CLI"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "")
+			if err := os.Unsetenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "agent.cfg")
+			raw := `{"team":"agent","note":"a#b's\\path\n\"quoted\""}`
+			config := "object-attributes='" + raw + "' # retained literally\n"
+			if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := "{}"
+			args := []string{"test"}
+			if source != "default" {
+				args = append(args, "--config", path)
+				want = raw
+			}
+			if source == "environment" || source == "CLI" {
+				t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", `{"team":"step"}`)
+				want = `{"team":"step"}`
+			}
+			if source == "CLI" {
+				args = append(args, "--object-attributes={}")
+				want = "{}"
+			}
+			cmd := &cli.Command{Name: "test", Flags: append(artifactObjectAttributeFlags(),
+				&cli.StringFlag{Name: "config"}, &cli.StringFlag{Name: "token", Value: "token"},
+				&cli.StringFlag{Name: "build-path", Value: t.TempDir()}, &cli.StringFlag{Name: "endpoint", Value: "https://agent.invalid"})}
+			cmd.Action = func(_ context.Context, c *cli.Command) error {
+				var cfg AgentStartConfig
+				if _, err := (&cliconfig.Loader{CLI: c, Config: &cfg}).Load(); err != nil {
+					return err
+				}
+				if got := cfg.ObjectAttributes; got != want {
+					t.Errorf("object attributes = %q, want %q", got, want)
+				}
+				return nil
+			}
+			if err := cmd.Run(t.Context(), args); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
 func TestAllFlagEnvs(t *testing.T) {
 	// This is testing allFlagEnvs, not EnvDumpCommand, but it will certainly
 	// detect any changes to env dump's flag env vars!

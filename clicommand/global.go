@@ -630,6 +630,17 @@ func loadAPIClientConfig(cfg any, tokenField string) api.Config {
 	return conf
 }
 
+func artifactObjectAttributeFlags() []cli.Flag {
+	return []cli.Flag{
+		&cli.StringFlag{
+			Name:    "object-attributes",
+			Value:   "{}",
+			Usage:   "Object attributes as a JSON string-to-string object, stored as S3 tags, GCS contexts or Azure blob index tags according to the destination; {} clears inherited attributes",
+			Sources: cli.EnvVars("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"),
+		},
+	}
+}
+
 type configOpts func(*cliconfig.Loader)
 
 func withConfigFilePaths(paths []string) func(*cliconfig.Loader) {
