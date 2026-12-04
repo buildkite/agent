@@ -391,5 +391,6 @@ func (e *Executor) newGitCheckoutAttempt() (*gitCheckoutAttempt, error) {
 		checkoutDir:         &e.checkoutDir,
 		canonicalRepository: e.canonicalRepository,
 		snapshotMirrors:     e.CleanCheckout && e.includePhase("command"),
+		checkoutPath:        e.shell.Env.GetString("BUILDKITE_BUILD_CHECKOUT_PATH", ""),
 	}, nil
 }

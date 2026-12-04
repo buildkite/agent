@@ -36,6 +36,11 @@ type gitCheckoutAttempt struct {
 	canonicalRepository string
 	snapshotMirrors     bool
 
+	// checkoutPath is BUILDKITE_BUILD_CHECKOUT_PATH when the attempt was
+	// created. CheckoutPhase creates and enters it before any attempt, so it
+	// is empty only for attempts built outside CheckoutPhase, such as in tests.
+	checkoutPath string
+
 	// Results, kept even when run fails.
 	pinnedCommit string
 	verified     bool
@@ -128,11 +133,10 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// original user-supplied state, not on flags we auto-add here.
 	userSuppliedCloneFilter := hasPartialFilterFlags(a.flags.clone)
 
-	checkoutPath, _ := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
 	workdir := checkoutWorkdir{
 		shell:          a.shell,
 		directory:      a.checkoutDir,
-		checkoutPath:   checkoutPath,
+		checkoutPath:   a.checkoutPath,
 		repository:     a.Repository,
 		commit:         a.Commit,
 		mirrorsEnabled: a.GitMirrorsPath != "",
