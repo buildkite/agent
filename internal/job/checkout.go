@@ -14,7 +14,10 @@ import (
 	"github.com/buildkite/roko"
 )
 
-var errAppendFetchHead = errors.New("cannot use --append (-a) with BUILDKITE_COMMIT=HEAD: checkout uses FETCH_HEAD, which may resolve to a stale commit; remove append from BUILDKITE_GIT_FETCH_FLAGS or specify a commit SHA")
+var (
+	errAppendFetchHead         = errors.New("cannot use --append (-a) with BUILDKITE_COMMIT=HEAD: checkout uses FETCH_HEAD, which may resolve to a stale commit; remove append from BUILDKITE_GIT_FETCH_FLAGS or specify a commit SHA")
+	errInvalidCheckoutGitFlags = errors.New("invalid Git flags")
+)
 
 // CheckoutPhase creates the build directory and makes sure we're running the
 // build at the right commit.
@@ -283,8 +286,9 @@ func classifyCheckoutAttemptError(ctxErr, err error) checkoutRetryDecision {
 	case errors.Is(err, ErrCommitVerificationFailed),
 		errors.Is(err, errNoBaseBranchToFetch),
 		errors.Is(err, errBaseBranchFetchWritesNoRef),
-		errors.Is(err, errAppendFetchHead):
-		// A definitive verification failure or invalid fetch configuration won't improve on retry.
+		errors.Is(err, errAppendFetchHead),
+		errors.Is(err, errInvalidCheckoutGitFlags):
+		// A definitive verification failure or invalid configuration won't improve on retry.
 		return checkoutRetryDecision{stopRetry: true}
 	case errors.Is(err, errCheckoutAttemptTimedOut):
 		// A timeout needs a fresh attempt even if Git was signal-killed or verification failed to finish.
@@ -382,7 +386,7 @@ func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts in
 func (e *Executor) newGitCheckoutAttempt() (*gitCheckoutAttempt, error) {
 	flags, err := parseCheckoutGitFlags(&e.ExecutorConfig)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errInvalidCheckoutGitFlags, err)
 	}
 	return &gitCheckoutAttempt{
 		ExecutorConfig:      e.ExecutorConfig,

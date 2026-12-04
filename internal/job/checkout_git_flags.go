@@ -18,17 +18,18 @@ type checkoutGitFlags struct {
 func parseCheckoutGitFlags(cfg *ExecutorConfig) (checkoutGitFlags, error) {
 	var flags checkoutGitFlags
 	var err error
+	// Flag values can contain credentials. Report the setting and syntax error only.
 	if flags.fetch, err = shellwords.Split(cfg.GitFetchFlags); err != nil {
-		return checkoutGitFlags{}, fmt.Errorf("splitting --git-fetch-flags %q: %w", cfg.GitFetchFlags, err)
+		return checkoutGitFlags{}, fmt.Errorf("splitting --git-fetch-flags: %w", err)
 	}
 	if flags.clone, err = shellwords.Split(cfg.GitCloneFlags); err != nil {
-		return checkoutGitFlags{}, fmt.Errorf("splitting --git-clone-flags %q: %w", cfg.GitCloneFlags, err)
+		return checkoutGitFlags{}, fmt.Errorf("splitting --git-clone-flags: %w", err)
 	}
 	if flags.checkout, err = shellwords.Split(cfg.GitCheckoutFlags); err != nil {
-		return checkoutGitFlags{}, fmt.Errorf("splitting --git-checkout-flags %q: %w", cfg.GitCheckoutFlags, err)
+		return checkoutGitFlags{}, fmt.Errorf("splitting --git-checkout-flags: %w", err)
 	}
 	if flags.clean, err = shellwords.Split(cfg.GitCleanFlags); err != nil {
-		return checkoutGitFlags{}, fmt.Errorf("splitting --git-clean-flags %q: %w", cfg.GitCleanFlags, err)
+		return checkoutGitFlags{}, fmt.Errorf("splitting --git-clean-flags: %w", err)
 	}
 	flags.fetch = slices.Clip(flags.fetch)
 	flags.clone = slices.Clip(flags.clone)

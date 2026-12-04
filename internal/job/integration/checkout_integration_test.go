@@ -1463,6 +1463,45 @@ func TestCheckoutHeadRejectsAppendFetchFlags(t *testing.T) {
 	}
 }
 
+func TestMalformedGitFlagsKeepExistingCheckout(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	tester.MockAgent(t).Expect("meta-data", "exists", job.CommitMetadataKey).
+		Min(0).Max(bintest.InfiniteTimes).AndExitWith(0)
+	tester.RunAndCheck(t)
+	checkout := &gitRepository{Path: tester.CheckoutDir()}
+	want, err := checkout.RevParse("HEAD")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Even when HEAD and --append also conflict, report the syntax error
+	// first, without retrying or discarding the reused checkout.
+	if err := tester.Run(t,
+		"BUILDKITE_COMMIT=HEAD",
+		"BUILDKITE_GIT_FETCH_FLAGS=--append",
+		"BUILDKITE_GIT_CHECKOUT_FLAGS=--option='",
+		"BUILDKITE_CHECKOUT_ATTEMPTS=2",
+	); err == nil {
+		t.Fatal("checkout succeeded with malformed flags")
+	}
+	if !strings.Contains(tester.Output, "splitting --git-checkout-flags") {
+		t.Errorf("missing flag syntax error in output:\n%s", tester.Output)
+	}
+	if got := strings.Count(tester.Output, "Checkout failed!"); got != 1 {
+		t.Errorf("checkout failures = %d, want 1 (no retry)", got)
+	}
+	if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+		t.Errorf("rejected checkout changed HEAD: got %q, %v; want %q", got, err, want)
+	}
+}
+
 func TestCheckingOutGitHubPullRequestAtHead(t *testing.T) {
 	t.Parallel()
 
