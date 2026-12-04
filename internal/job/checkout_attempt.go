@@ -343,15 +343,7 @@ func (a *gitCheckoutAttempt) getOrUpdateMirrorDir(ctx context.Context, repositor
 	}
 	if req.mainRepo {
 		req.branch = a.Branch
-		req.refKind = a.refspecKind()
-		switch req.refKind {
-		case refspecCustom:
-			req.refspec = a.RefSpec
-		case refspecGithubPRHead, refspecGithubPRMerge:
-			req.refspec = a.githubPRRefspec()
-		default:
-			req.headRefs = a.headBuildRefs()
-		}
+		req.fetch = a.planFetch()
 		req.cacheLFS = a.mirrorLFSCacheEnabled()
 		req.sparsePaths = a.GitSparseCheckoutPaths
 		req.sparseMode = a.GitSparseCheckoutMode

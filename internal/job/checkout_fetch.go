@@ -32,8 +32,47 @@ const (
 	refspecCommit refspecKind = "commit"
 )
 
+// fetchPlan is what the main repository's checkout fetches, derived from the
+// build's config. It omits the commit: the workspace fetches the configured
+// commit, while the mirror is asked for the checkout commit, which commit
+// verification may have pinned to a SHA. kind still follows the configured
+// commit, so a pinned Commit=HEAD build plans a branch fetch; sites that care
+// whether the commit is known check the commit they were given.
+type fetchPlan struct {
+	// kind classifies how to fetch the build's source.
+	kind refspecKind
+
+	// ref is the custom refspec for refspecCustom, or the GitHub pull request
+	// ref for refspecGithubPRMerge and refspecGithubPRHead. It is empty for
+	// the branch and commit kinds.
+	ref string
+
+	// headRefs are the refs naming the build's branch or tag, in fetch order
+	// (see headBuildRefs). They are set only for the branch and commit kinds.
+	headRefs []string
+}
+
+// planFetch derives what the main repository's checkout fetches.
+func (a *gitCheckoutAttempt) planFetch() fetchPlan {
+	plan := fetchPlan{kind: a.refspecKind()}
+	switch plan.kind {
+	case refspecCustom:
+		plan.ref = a.RefSpec
+	case refspecGithubPRMerge, refspecGithubPRHead:
+		// The ref for a build classified as a GitHub PR.
+		ref := "head"
+		if plan.kind == refspecGithubPRMerge {
+			ref = "merge"
+		}
+		plan.ref = fmt.Sprintf("refs/pull/%s/%s", a.PullRequest, ref)
+	default:
+		plan.headRefs = a.headBuildRefs()
+	}
+	return plan
+}
+
 // refspecKind classifies how to fetch the build's source, not which revision
-// the workspace ultimately checks out.
+// the workspace ultimately checks out. Only planFetch calls it.
 func (a *gitCheckoutAttempt) refspecKind() refspecKind {
 	switch {
 	case a.RefSpec != "":
@@ -50,13 +89,32 @@ func (a *gitCheckoutAttempt) refspecKind() refspecKind {
 	}
 }
 
-// githubPRRefspec returns the ref for a build classified as a GitHub PR.
-func (a *gitCheckoutAttempt) githubPRRefspec() string {
-	ref := "head"
-	if a.PullRequestUsingMergeRefspec {
-		ref = "merge"
+// revisionRefs selects the job revision in a freshly cloned mirror, which has
+// no job-specific FETCH_HEAD. HEAD means the requested build ref, not the
+// mirror's default branch. Existing mirrors use the fresh fetch result instead.
+// The first of the returned refs that resolves names the revision.
+func (p fetchPlan) revisionRefs(commit string) []string {
+	if commit != "HEAD" {
+		return []string{commit}
 	}
-	return fmt.Sprintf("refs/pull/%s/%s", a.PullRequest, ref)
+	switch p.kind {
+	case refspecCustom:
+		// Only the source side names an object in a fresh mirror.
+		ref, _, _ := strings.Cut(strings.TrimPrefix(p.ref, "+"), ":")
+		return []string{ref}
+	case refspecGithubPRMerge, refspecGithubPRHead:
+		return []string{p.ref}
+	default:
+		// A fresh mirror has every remote ref, so resolving these in order
+		// picks the ref the workspace fetch will.
+		return p.headRefs
+	}
+}
+
+// failureHint returns a suffix for fetch errors, explaining likely causes of
+// a failed refs/pull/N/merge fetch.
+func (p fetchPlan) failureHint() string {
+	return prMergeRefspecHint(p.kind == refspecGithubPRMerge)
 }
 
 // fetchSource fetches the git source for the job. If GitSkipFetchExistingCommits is
@@ -70,10 +128,10 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 	span, ctx := a.traceOpSpan(ctx, "git.fetch")
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	kind := a.refspecKind()
+	plan := a.planFetch()
 	span.SetAttributes(
 		attribute.Bool("git.pull_request", a.PullRequest != "false"),
-		attribute.String("git.refspec_kind", string(kind)),
+		attribute.String("git.refspec_kind", string(plan.kind)),
 	)
 
 	if err := a.repairInterruptedRemoteMirrorPromisors(ctx); err != nil {
@@ -116,7 +174,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 		return nil
 	}
 
-	switch kind {
+	switch plan.kind {
 	case refspecCustom:
 		// If a refspec is provided then use it instead.
 		// For example, `refs/not/a/head`
@@ -125,13 +183,13 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 			Shell:         a.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
-			RefSpecs:      []string{a.RefSpec},
+			RefSpecs:      []string{plan.ref},
 		}); err != nil {
-			return fmt.Errorf("fetching refspec %q: %w", a.RefSpec, err)
+			return fmt.Errorf("fetching refspec %q: %w", plan.ref, err)
 		}
 
 	case refspecGithubPRMerge, refspecGithubPRHead:
-		if kind == refspecGithubPRMerge {
+		if plan.kind == refspecGithubPRMerge {
 			// Merge refspecs represents a speculative merge of the PR branch against the base branch.
 			// Checking out this refspec enables testing the result of the merge before it happens.
 			// If a merge conflict exists, this refspec won't be created and the fetch will fail. In this
@@ -144,7 +202,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 			// https://help.github.com/articles/checking-out-pull-requests-locally/#modifying-an-inactive-pull-request-locally
 			a.shell.Commentf("Fetch and checkout pull request head from GitHub")
 		}
-		refspecs := []string{a.githubPRRefspec()}
+		refspecs := []string{plan.ref}
 
 		if a.Commit == "HEAD" {
 			// If we don't know the commit, we don't want to fetch with a fallback (otherwise FETCH_HEAD
@@ -157,12 +215,12 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 				// Retry:
 				// GithubPRHead failures are retriable as they are usually transient network errors
 				// GithubPRMmerge failures are not worth retrying as they are usually real merge conflicts
-				Retry:    kind == refspecGithubPRHead,
+				Retry:    plan.kind == refspecGithubPRHead,
 				RefSpecs: refspecs,
 			}); err != nil {
-				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, err, prMergeRefspecHint(kind == refspecGithubPRMerge))
+				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, err, plan.failureHint())
 			}
-			if kind == refspecGithubPRMerge && a.PullRequestHeadCommit != "" {
+			if plan.kind == refspecGithubPRMerge && a.PullRequestHeadCommit != "" {
 				if err := a.validateGithubPRMergeHead(ctx); err != nil {
 					return err
 				}
@@ -186,7 +244,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 			refspecs = append(refspecs, a.Commit)
 			// We aim to eliminate network round-trip as much as possible so we use a single git fetch here.
 			var fetchErr error
-			if kind == refspecGithubPRHead && a.Commit != "" {
+			if plan.kind == refspecGithubPRHead && a.Commit != "" {
 				fetchErr = gitFetchPRHead(ctx, a.Commit, gitFetchArgs{
 					Shell:         a.shell,
 					GitFetchFlags: gitFetchFlags,
@@ -197,7 +255,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 				fetchErr = gitFetchWithFallback(ctx, a.shell, gitFetchFlags, refspecs...)
 			}
 			if fetchErr != nil {
-				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, fetchErr, prMergeRefspecHint(kind == refspecGithubPRMerge))
+				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, fetchErr, plan.failureHint())
 			}
 		}
 
@@ -208,7 +266,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 		// If the commit is "HEAD" then we can't do a commit-specific fetch and will
 		// need to fetch the remote head and checkout the fetched head explicitly.
 		a.shell.Commentf("Fetch and checkout remote branch HEAD commit")
-		if err := gitFetchHeadRef(ctx, a.headBuildRefs(), gitFetchArgs{
+		if err := gitFetchHeadRef(ctx, plan.headRefs, gitFetchArgs{
 			Shell:         a.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
@@ -273,7 +331,9 @@ func gitFetchPRHead(ctx context.Context, commit string, args gitFetchArgs) error
 	return err
 }
 
-// headBuildRefs returns the refs a Commit=HEAD build may name, in fetch order.
+// headBuildRefs returns the refs naming the build's branch or tag, in fetch
+// order. A Commit=HEAD build fetches them, and the mirror refreshes them for
+// commit builds too.
 // git resolves a bare name in refs/tags/ before refs/heads/, so a tag would
 // shadow a same-named branch. BUILDKITE_TAG is set only for known tag builds.
 // Otherwise try the branch, then the bare name, which API, trigger and

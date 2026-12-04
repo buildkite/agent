@@ -20,10 +20,12 @@ func TestFetchRefDerivation(t *testing.T) {
 	tests := []struct {
 		name   string
 		config ExecutorConfig
+		// pinnedCommit is the SHA commit verification pinned, if any.
+		pinnedCommit string
 
 		wantKind       refspecKind
-		wantPRRefspec  string // only checked for GitHub pull request kinds
-		wantHeadRefs   []string
+		wantRef        string   // custom refspec or GitHub pull request ref
+		wantHeadRefs   []string // only for branch and commit kinds
 		wantMirrorRefs []string
 	}{
 		{
@@ -36,7 +38,7 @@ func TestFetchRefDerivation(t *testing.T) {
 				PipelineProvider: "github",
 			},
 			wantKind:       refspecCustom,
-			wantHeadRefs:   []string{"refs/heads/main", "main"},
+			wantRef:        "+refs/heads/main:refs/remotes/origin/main",
 			wantMirrorRefs: []string{"refs/heads/main"},
 		},
 		{
@@ -49,8 +51,7 @@ func TestFetchRefDerivation(t *testing.T) {
 				PipelineProvider:             "github",
 			},
 			wantKind:       refspecGithubPRMerge,
-			wantPRRefspec:  "refs/pull/123/merge",
-			wantHeadRefs:   []string{"refs/heads/feature/login", "feature/login"},
+			wantRef:        "refs/pull/123/merge",
 			wantMirrorRefs: []string{"refs/pull/123/merge"},
 		},
 		{
@@ -63,8 +64,7 @@ func TestFetchRefDerivation(t *testing.T) {
 				PipelineProvider:             "github",
 			},
 			wantKind:       refspecGithubPRMerge,
-			wantPRRefspec:  "refs/pull/123/merge",
-			wantHeadRefs:   []string{"refs/heads/feature/login", "feature/login"},
+			wantRef:        "refs/pull/123/merge",
 			wantMirrorRefs: []string{sha},
 		},
 		{
@@ -76,8 +76,7 @@ func TestFetchRefDerivation(t *testing.T) {
 				PipelineProvider: "github",
 			},
 			wantKind:       refspecGithubPRHead,
-			wantPRRefspec:  "refs/pull/123/head",
-			wantHeadRefs:   []string{"refs/heads/feature/login", "feature/login"},
+			wantRef:        "refs/pull/123/head",
 			wantMirrorRefs: []string{"refs/pull/123/head"},
 		},
 		{
@@ -89,8 +88,7 @@ func TestFetchRefDerivation(t *testing.T) {
 				PipelineProvider: "github",
 			},
 			wantKind:       refspecGithubPRHead,
-			wantPRRefspec:  "refs/pull/123/head",
-			wantHeadRefs:   []string{"refs/heads/feature/login", "feature/login"},
+			wantRef:        "refs/pull/123/head",
 			wantMirrorRefs: []string{sha},
 		},
 		{
@@ -117,6 +115,19 @@ func TestFetchRefDerivation(t *testing.T) {
 			wantKind:       refspecBranch,
 			wantHeadRefs:   []string{"refs/heads/main", "main"},
 			wantMirrorRefs: []string{"refs/heads/main", "main"},
+		},
+		{
+			name: "branch build with HEAD and pinned commit",
+			config: ExecutorConfig{
+				Commit:           "HEAD",
+				Branch:           "main",
+				PullRequest:      "false",
+				PipelineProvider: "github",
+			},
+			pinnedCommit:   sha,
+			wantKind:       refspecBranch,
+			wantHeadRefs:   []string{"refs/heads/main", "main"},
+			wantMirrorRefs: []string{sha},
 		},
 		{
 			name: "tag build with HEAD",
@@ -176,38 +187,22 @@ func TestFetchRefDerivation(t *testing.T) {
 			test.config.Repository = repo
 			a := &gitCheckoutAttempt{ExecutorConfig: test.config}
 
-			kind := a.refspecKind()
-			if kind != test.wantKind {
-				t.Errorf("a.refspecKind() = %q, want %q", kind, test.wantKind)
+			a.pinnedCommit = test.pinnedCommit
+			plan := a.planFetch()
+
+			if plan.kind != test.wantKind {
+				t.Errorf("plan.kind = %q, want %q", plan.kind, test.wantKind)
 			}
-			if kind == refspecGithubPRMerge || kind == refspecGithubPRHead {
-				if got := a.githubPRRefspec(); got != test.wantPRRefspec {
-					t.Errorf("a.githubPRRefspec() = %q, want %q", got, test.wantPRRefspec)
-				}
+			if plan.ref != test.wantRef {
+				t.Errorf("plan.ref = %q, want %q", plan.ref, test.wantRef)
 			}
-			if diff := cmp.Diff(test.wantHeadRefs, a.headBuildRefs()); diff != "" {
-				t.Errorf("a.headBuildRefs() diff (-want +got):\n%s", diff)
+			if diff := cmp.Diff(test.wantHeadRefs, plan.headRefs); diff != "" {
+				t.Errorf("plan.headRefs diff (-want +got):\n%s", diff)
 			}
 
-			// Built the same way getOrUpdateMirrorDir builds the main repo's
-			// request, which can't be called here without a mirror store and git.
-			req := mirrorRequest{
-				repository: repo,
-				mainRepo:   true,
-				commit:     a.checkoutCommit(),
-				branch:     a.Branch,
-				refKind:    a.refspecKind(),
-			}
-			switch req.refKind {
-			case refspecCustom:
-				req.refspec = a.RefSpec
-			case refspecGithubPRHead, refspecGithubPRMerge:
-				req.refspec = a.githubPRRefspec()
-			default:
-				req.headRefs = a.headBuildRefs()
-			}
-			if diff := cmp.Diff(test.wantMirrorRefs, req.lfsRefs()); diff != "" {
-				t.Errorf("mirrorRequest.lfsRefs() diff (-want +got):\n%s", diff)
+			// The mirror is asked for the checkout commit, which may be pinned.
+			if diff := cmp.Diff(test.wantMirrorRefs, plan.revisionRefs(a.checkoutCommit())); diff != "" {
+				t.Errorf("plan.revisionRefs(%q) diff (-want +got):\n%s", a.checkoutCommit(), diff)
 			}
 		})
 	}
