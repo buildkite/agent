@@ -22,12 +22,12 @@ var (
 
 // KMS is a crypto.Signer that uses an AWS KMS key for signing.
 type KMS struct {
-	alg     types.SigningAlgorithmSpec
-	jwaAlg  jwa.KeyAlgorithm
-	client  *kms.Client
-	keyRef  string // Configured identifier (possibly an alias) used for AWS requests.
-	keyARN  string // Resolved key ARN used for the protected JWS kid.
-	mldsaTR []byte // For ML-DSA keys, the FIPS 204 public key hash used to compute μ.
+	alg      types.SigningAlgorithmSpec
+	jwaAlg   jwa.KeyAlgorithm
+	client   *kms.Client
+	keyRef   string           // Configured identifier (possibly an alias) used for AWS requests.
+	keyARN   string           // Resolved key ARN used for the protected JWS kid.
+	mldsaPub *mldsa.PublicKey // For ML-DSA keys, the public key used to compute μ.
 }
 
 // NewKMS creates a new ECDSA object. This object isnot complete by itself -- it
@@ -98,7 +98,7 @@ func NewKMS(client *kms.Client, kmsKeyID string) (*KMS, error) {
 		if !ok {
 			return nil, fmt.Errorf("expected an ML-DSA public key for key spec %q, got %T", keyDesc.KeySpec, pub)
 		}
-		signer.mldsaTR = sha3.SumSHAKE256(mldsaPub.Bytes(), 64)
+		signer.mldsaPub = mldsaPub
 	default:
 		return nil, fmt.Errorf("unsupported key spec: %q, supported key specs are %q", keyDesc.KeySpec,
 			[]types.KeySpec{types.KeySpecEccNistP256, types.KeySpecEccNistP384, types.KeySpecEccNistP521, types.KeySpecMlDsa65, types.KeySpecMlDsa87})
@@ -123,11 +123,11 @@ func (sv *KMS) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte,
 		MessageType:      types.MessageTypeDigest,
 		SigningAlgorithm: sv.alg,
 	}
-	if sv.mldsaTR != nil {
+	if sv.mldsaPub != nil {
 		// KMS only accepts raw ML-DSA messages up to 4096 bytes, so send the
 		// message representative μ instead, which KMS signs as if it had been
 		// given the whole message.
-		input.Message, input.MessageType = mldsaMu(sv.mldsaTR, digest), types.MessageTypeExternalMu
+		input.Message, input.MessageType = mldsaMu(sv.mldsaPub, digest), types.MessageTypeExternalMu
 	}
 	signed, err := sv.client.Sign(context.Background(), &input)
 	if err != nil {
@@ -142,10 +142,16 @@ func (sv *KMS) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte,
 
 // mldsaMu computes the ML-DSA message representative μ for message with an
 // empty context, as defined in FIPS 204 Algorithm 7: SHAKE256(tr || 0 || 0 ||
-// message), where tr is the SHAKE256 hash of the public key.
-func mldsaMu(tr, message []byte) []byte {
+// message), where tr is the 64-byte SHAKE256 hash of the public key.
+//
+// We compute μ ourselves because Go's standard library doesn't expose it:
+// crypto/mldsa can sign a μ (crypto.MLDSAMu) but not compute one, and its own
+// implementation (computeMessageHash in crypto/internal/fips140/mldsa) is
+// unexported. TestMLDSAMuMatchesStdlib checks that this stays in step with it.
+// Replace this with the standard library's version if one is ever exported.
+func mldsaMu(pub *mldsa.PublicKey, message []byte) []byte {
 	h := sha3.NewSHAKE256()
-	h.Write(tr)
+	h.Write(sha3.SumSHAKE256(pub.Bytes(), 64))
 	h.Write([]byte{0, 0}) // Pure ML-DSA domain separator, then a zero-length context.
 	h.Write(message)
 	mu := make([]byte, 64)
