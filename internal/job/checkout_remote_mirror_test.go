@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -298,6 +299,26 @@ func TestRemoteMirrorOutcomeNotReachedIsZeroValue(t *testing.T) {
 	var got remoteMirrorOutcome
 	if got != remoteMirrorOutcomeNotReached {
 		t.Fatalf("zero remoteMirrorOutcome = %q, want not reached", got)
+	}
+}
+
+func TestClassifyRemoteMirrorCloneError(t *testing.T) {
+	t.Parallel()
+
+	var timeout error = &gitError{error: errors.New("timed out"), Type: gitErrorCloneTimeout}
+	tests := []struct {
+		err  error
+		want remoteMirrorOutcome
+	}{
+		{err: timeout, want: remoteMirrorOutcomeTimeout},
+		{err: fmt.Errorf("clone: %w", timeout), want: remoteMirrorOutcomeTimeout},
+		{err: &gitError{error: errors.New("failed"), Type: gitErrorClone}, want: remoteMirrorOutcomeError},
+		{err: errors.New("boom"), want: remoteMirrorOutcomeError},
+	}
+	for _, tc := range tests {
+		if got := classifyRemoteMirrorCloneError(tc.err); got != tc.want {
+			t.Errorf("classifyRemoteMirrorCloneError(%v) = %q, want %q", tc.err, got, tc.want)
+		}
 	}
 }
 

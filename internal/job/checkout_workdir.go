@@ -213,12 +213,7 @@ func (w checkoutWorkdir) prepare(
 				return err
 			}
 		} else {
-			var gitErr *gitError
-			if errors.As(cloneErr, &gitErr) && gitErr.Type == gitErrorCloneTimeout {
-				result.outcome = remoteMirrorOutcomeTimeout
-			} else {
-				result.outcome = remoteMirrorOutcomeError
-			}
+			result.outcome = classifyRemoteMirrorCloneError(cloneErr)
 			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(cloneErr, cleanupErr)
 			}

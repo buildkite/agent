@@ -446,12 +446,7 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			return ctxErr
 		}
-		var cloneErr *gitError
-		if errors.As(err, &cloneErr) && cloneErr.Type == gitErrorCloneTimeout {
-			result.outcome = remoteMirrorOutcomeTimeout
-		} else {
-			result.outcome = remoteMirrorOutcomeError
-		}
+		result.outcome = classifyRemoteMirrorCloneError(err)
 		m.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 	}
 

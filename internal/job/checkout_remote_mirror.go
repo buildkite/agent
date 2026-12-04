@@ -86,6 +86,16 @@ func (o remoteMirrorOutcome) String() string {
 	}
 }
 
+// classifyRemoteMirrorCloneError reports the outcome of a failed speculative
+// clone from the remote mirror.
+func classifyRemoteMirrorCloneError(err error) remoteMirrorOutcome {
+	var gitErr *gitError
+	if errors.As(err, &gitErr) && gitErr.Type == gitErrorCloneTimeout {
+		return remoteMirrorOutcomeTimeout
+	}
+	return remoteMirrorOutcomeError
+}
+
 type remoteMirrorSkipReason string
 
 const (
