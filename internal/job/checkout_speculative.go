@@ -8,12 +8,37 @@ type remoteMirrorTarget struct {
 	url  string
 }
 
+// speculativeSource is an optional object source tried before canonical Git.
+type speculativeSource uint8
+
+const (
+	speculativeSourceNone speculativeSource = iota
+	speculativeSourceRemoteMirror
+	speculativeSourceCloneKit
+)
+
+// speculativePath is a point in the checkout that may use a speculative
+// source.
+type speculativePath uint8
+
+const (
+	// speculativePathColdMirror creates a missing on-host mirror.
+	speculativePathColdMirror speculativePath = iota
+	// speculativePathWarmMirror updates an existing on-host mirror.
+	speculativePathWarmMirror
+	// speculativePathFreshClone clones the checkout without an on-host mirror.
+	speculativePathFreshClone
+	// speculativePathExistingCheckout fetches into a reused checkout.
+	speculativePathExistingCheckout
+)
+
 // speculativePlan records, once per attempt, the remote mirror target and
 // CloneKit source the attempt is eligible to use, and why the remote mirror
-// was skipped if it was. Sites still decide at run time whether to use them.
+// was skipped if it was. source decides which of them each path uses.
 type speculativePlan struct {
 	// remoteMirror.site is remoteMirrorSiteNone when the remote mirror is
-	// ineligible.
+	// ineligible. Telemetry reports its site and URL even when CloneKit
+	// replaces it.
 	remoteMirror remoteMirrorTarget
 	skipReason   remoteMirrorSkipReason
 	// cloneKit may seed a cold on-host mirror. It is zero when ineligible,
@@ -23,27 +48,92 @@ type speculativePlan struct {
 }
 
 func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, remoteMirrorURL string) speculativePlan {
-	target, skipReason := a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL)
+	checkoutExists := a.checkoutAlreadyExists()
+	target, skipReason := a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL, checkoutExists)
 	return speculativePlan{
 		remoteMirror: target,
 		skipReason:   skipReason,
-		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL),
+		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL, checkoutExists),
 	}
 }
 
-// at returns the remote mirror target if it was chosen for site.
-func (p speculativePlan) at(site remoteMirrorSite) (remoteMirrorTarget, bool) {
-	if site == remoteMirrorSiteNone || p.remoteMirror.site != site {
-		return remoteMirrorTarget{}, false
+// source returns the one speculative source path may try. Canonical Git is
+// always the fallback, so a path never tries a second speculative source.
+func (p speculativePlan) source(path speculativePath) speculativeSource {
+	site := p.remoteMirror.site
+	switch path {
+	case speculativePathColdMirror:
+		if p.cloneKit.url != "" {
+			return speculativeSourceCloneKit
+		}
+		if site == remoteMirrorSiteOnHostMirror {
+			return speculativeSourceRemoteMirror
+		}
+	case speculativePathWarmMirror:
+		if site == remoteMirrorSiteOnHostMirror {
+			return speculativeSourceRemoteMirror
+		}
+	case speculativePathFreshClone:
+		if site == remoteMirrorSiteFreshClone {
+			return speculativeSourceRemoteMirror
+		}
+	case speculativePathExistingCheckout:
+		if site == remoteMirrorSiteExistingCheckout {
+			return speculativeSourceRemoteMirror
+		}
 	}
-	return p.remoteMirror, true
+	return speculativeSourceNone
 }
 
-// initialRemoteMirrorResult is the result before any site runs: skipped with
-// the plan's reason when there is no remote mirror target, else not reached.
-func (p speculativePlan) initialRemoteMirrorResult() remoteMirrorResult {
-	if p.remoteMirror.site == remoteMirrorSiteNone {
-		return remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped, skipReason: p.skipReason}
+// speculativeAttempt is the plan for one checkout attempt and what its
+// remote mirror site learned at run time. A nil attempt, as for submodule
+// mirrors, never speculates.
+//
+// Each path runs at most once per attempt, and the paths that can use the
+// remote mirror are exclusive: fresh clone and existing checkout have their
+// own sites, a mirror is either cold or warm, and a lock timeout returns
+// before either. So at most one path ever tries the remote mirror.
+type speculativeAttempt struct {
+	plan   speculativePlan
+	result remoteMirrorResult
+}
+
+// newSpeculativeAttempt starts plan's attempt: skipped when there is no
+// remote mirror target, else not reached.
+func newSpeculativeAttempt(plan speculativePlan) *speculativeAttempt {
+	s := &speculativeAttempt{plan: plan}
+	if plan.remoteMirror.site == remoteMirrorSiteNone {
+		s.result.outcome = remoteMirrorOutcomeSkipped
 	}
-	return remoteMirrorResult{}
+	return s
+}
+
+func (s *speculativeAttempt) source(path speculativePath) speculativeSource {
+	if s == nil {
+		return speculativeSourceNone
+	}
+	return s.plan.source(path)
+}
+
+// hit reports whether the remote mirror supplied the build commit.
+func (s *speculativeAttempt) hit() bool {
+	return s != nil && s.result.outcome == remoteMirrorOutcomeHit
+}
+
+// lockTimeoutFailsOpen reports whether a mirror lock timeout falls back to
+// canonical Git: an on-host remote mirror target makes the on-host mirror
+// optional for this job, while CloneKit-only plans and submodules stay fatal.
+func (s *speculativeAttempt) lockTimeoutFailsOpen() bool {
+	return s != nil && s.plan.remoteMirror.site == remoteMirrorSiteOnHostMirror
+}
+
+// skipReason is the reason a site recorded at run time, else the plan's.
+func (s *speculativeAttempt) skipReason() remoteMirrorSkipReason {
+	if s == nil {
+		return remoteMirrorSkipNone
+	}
+	if s.result.skipReason != remoteMirrorSkipNone {
+		return s.result.skipReason
+	}
+	return s.plan.skipReason
 }

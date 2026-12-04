@@ -33,8 +33,7 @@ type checkoutWorkdir struct {
 // prepare reconciles an existing checkout or clones a fresh one.
 func (w checkoutWorkdir) prepare(
 	ctx context.Context,
-	plan speculativePlan,
-	result *remoteMirrorResult,
+	speculative *speculativeAttempt,
 	sparse sparseCheckout,
 	mirrorDir string,
 	gitCloneFlags []string,
@@ -135,7 +134,8 @@ func (w checkoutWorkdir) prepare(
 	) error {
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
-	if target, ok := plan.at(remoteMirrorSiteFreshClone); ok && result.notReached() {
+	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {
+		target, result := speculative.plan.remoteMirror, &speculative.result
 		started := time.Now()
 		// A mirror that cannot serve --filter (no uploadpack.allowFilter) only
 		// warns, exits 0 and transfers every object, so a sparse checkout can

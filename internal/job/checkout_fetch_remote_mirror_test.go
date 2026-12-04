@@ -31,10 +31,11 @@ func TestFetchSourceExistingCheckoutRemoteMirrorHitSkipsCanonical(t *testing.T) 
 	mirror := copyOnHostMirrorHTTPRepo(t, canonical.RepoURL("canonical"), "mirror")
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 	canonical.Close()
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeHit {
@@ -62,12 +63,13 @@ func TestFetchSourceExistingCheckoutPullRequestHeadHitSkipsCanonical(t *testing.
 	mirror := copyOnHostMirrorHTTPRepo(t, canonical.RepoURL("canonical"), "mirror")
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
 	canonical.Close()
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeHit {
@@ -95,11 +97,12 @@ func TestFetchSourceExistingCheckoutPullRequestHeadMissFallsBackToCanonical(t *t
 	}
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeMiss {
@@ -123,9 +126,10 @@ func TestFetchSourceExistingCheckoutRemoteMirrorMissLeavesStateUntouchedBeforeCa
 	refsBefore := gitOutputForRemoteCheckoutTest(t, checkout, "show-ref")
 	worktreeBefore := gitOutputForRemoteCheckoutTest(t, checkout, "status", "--porcelain=v1", "--untracked-files=all")
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeMiss {
@@ -164,8 +168,9 @@ func TestFetchSourceExistingCheckoutFilteredLagMissRetargetsPromisor(t *testing.
 	}
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, plan, &result); err != nil {
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeMiss {
@@ -249,9 +254,9 @@ func TestFetchSourceRepairsPreexistingMirrorPromisorOnMiss(t *testing.T) {
 		remoteMirrorPromisorMarker(mirrorURL),
 	)
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirrorURL, commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote.origin.promisor", "true")
@@ -278,14 +283,15 @@ func TestFetchSourceMarkerFailureFallsBackToCanonical(t *testing.T) {
 		"https://127.0.0.1:1/mirror.git",
 		commit,
 	)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 	configLock := filepath.Join(checkout, ".git", "config.lock")
 	if err := os.WriteFile(configLock, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Remove(configLock) })
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeError {
@@ -313,7 +319,7 @@ func TestFetchSourceLeavesUnmarkedUserPromisorUntouched(t *testing.T) {
 	)
 	e.GitSkipFetchExistingCommits = true
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculativePlan{}, nil); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote."+userURL+".promisor", "true")
@@ -339,9 +345,10 @@ func TestFetchSourceLeavesSameURLUnmarkedUserPromisorUntouched(t *testing.T) {
 		mirrorURL,
 		commit,
 	)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote."+mirrorURL+".promisor", "true")
@@ -468,7 +475,8 @@ func TestRemoteMirrorEligibilitySkipsGitFileCheckout(t *testing.T) {
 	)
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
 
-	target, skipReason := mustNewGitCheckoutAttempt(t, e).remoteMirrorEligibility(0, e.GitRemoteMirrorURL)
+	a := mustNewGitCheckoutAttempt(t, e)
+	target, skipReason := a.remoteMirrorEligibility(0, e.GitRemoteMirrorURL, a.checkoutAlreadyExists())
 	if target != (remoteMirrorTarget{}) ||
 		skipReason != remoteMirrorSkipSeparateGitDir {
 		t.Errorf("remoteMirrorEligibility() = %+v, %q, want separate-git-dir skip", target, skipReason)
@@ -558,8 +566,9 @@ func TestFetchSourceExistingCheckoutRetargetsPromisorAndMaterialisesFromCanonica
 	}
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, plan, &result); err != nil {
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeHit {
@@ -602,8 +611,9 @@ func TestFetchSourceExistingPartialCheckoutInheritsOriginFilter(t *testing.T) {
 	}
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	var result remoteMirrorResult
-	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, plan, &result); err != nil {
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
+	if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), false, speculative); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if result.outcome != remoteMirrorOutcomeHit {
@@ -635,7 +645,8 @@ func TestFetchSourceExistingCheckoutCancellationDoesNotFallback(t *testing.T) {
 	t.Cleanup(hung.Close)
 
 	e, plan := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), hung.URL+"/mirror.git", commit)
-	var result remoteMirrorResult
+	speculative := &speculativeAttempt{plan: plan}
+	result := &speculative.result
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
 	go func() {
@@ -646,7 +657,7 @@ func TestFetchSourceExistingCheckoutCancellationDoesNotFallback(t *testing.T) {
 		}
 	}()
 
-	err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, true, plan, &result)
+	err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, true, speculative)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetchSource() error = %v, want context.Canceled", err)
 	}
@@ -687,7 +698,8 @@ func TestCheckoutCancellationCleanupFailureRemovesCheckout(t *testing.T) {
 	e.GitCleanFlags = "-fdq"
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
 	e.shell.Env.Set("GIT_SSL_NO_VERIFY", "true")
-	if target, _ := mustNewGitCheckoutAttempt(t, e).remoteMirrorEligibility(0, e.GitRemoteMirrorURL); target.site != remoteMirrorSiteExistingCheckout {
+	a := mustNewGitCheckoutAttempt(t, e)
+	if target, _ := a.remoteMirrorEligibility(0, e.GitRemoteMirrorURL, a.checkoutAlreadyExists()); target.site != remoteMirrorSiteExistingCheckout {
 		t.Fatalf("remoteMirrorEligibility() = %+v, want existing checkout", target)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -768,9 +780,10 @@ func TestFetchSourceExistingCheckoutMirrorFailureFallsBack(t *testing.T) {
 				tc.mirrorURL(t),
 				commit,
 			)
-			var result remoteMirrorResult
+			speculative := &speculativeAttempt{plan: plan}
+			result := &speculative.result
 
-			if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, plan, &result); err != nil {
+			if err := mustNewGitCheckoutAttempt(t, e).fetchSource(t.Context(), true, speculative); err != nil {
 				t.Fatalf("fetchSource() error = %v", err)
 			}
 			if result.outcome != tc.wantOutcome {

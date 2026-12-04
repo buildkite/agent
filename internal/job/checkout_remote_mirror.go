@@ -119,25 +119,18 @@ const (
 
 // remoteMirrorResult records what the remote mirror site learned at run time.
 // The speculative plan records which site and URL the attempt may use.
+// skipReason is set only when a site skips the remote mirror at run time; the
+// plan keeps the reason it was ineligible.
 type remoteMirrorResult struct {
 	outcome    remoteMirrorOutcome
 	duration   time.Duration
 	skipReason remoteMirrorSkipReason
 }
 
-// notReached reports whether a site may still try the remote mirror. A nil
-// result, as for submodule mirrors, never may.
-func (r *remoteMirrorResult) notReached() bool {
-	return r != nil && r.outcome == remoteMirrorOutcomeNotReached
-}
-
-func (r *remoteMirrorResult) hit() bool {
-	return r != nil && r.outcome == remoteMirrorOutcomeHit
-}
-
 // remoteMirrorEligibility chooses the site the remote mirror may serve, or
 // returns a zero target and the reason it was skipped.
-func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remoteMirrorURL string) (remoteMirrorTarget, remoteMirrorSkipReason) {
+// checkoutExists is checkoutAlreadyExists, resolved once per attempt.
+func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remoteMirrorURL string, checkoutExists bool) (remoteMirrorTarget, remoteMirrorSkipReason) {
 	skip := func(reason remoteMirrorSkipReason) (remoteMirrorTarget, remoteMirrorSkipReason) {
 		return remoteMirrorTarget{}, reason
 	}
@@ -191,7 +184,7 @@ func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remot
 	switch {
 	case a.GitMirrorsPath != "" && a.Repository != "" && !a.GitMirrorsSkipUpdate:
 		target.site = remoteMirrorSiteOnHostMirror
-	case a.checkoutAlreadyExists():
+	case checkoutExists:
 		target.site = remoteMirrorSiteExistingCheckout
 	default:
 		target.site = remoteMirrorSiteFreshClone
@@ -331,25 +324,23 @@ func fetchCommitFromRemoteMirror(
 }
 
 // tryExistingCheckoutRemoteMirror probes the remote mirror for the build
-// commit when the plan targets this existing checkout and the result is still
-// not reached; otherwise it is a no-op. On a hit the caller can skip its
-// canonical fetch. FETCH_HEAD then records the non-secret mirror URL, which is
-// fine because no mirror-eligible flow reads it.
+// commit when the existing checkout path uses it; otherwise it is a no-op. On
+// a hit the caller can skip its canonical fetch. FETCH_HEAD then records the
+// non-secret mirror URL, which is fine because no mirror-eligible flow reads
+// it.
 func (a *gitCheckoutAttempt) tryExistingCheckoutRemoteMirror(
 	ctx context.Context,
-	plan speculativePlan,
-	result *remoteMirrorResult,
+	speculative *speculativeAttempt,
 	gitFetchFlags []string,
 ) (bool, error) {
-	target, ok := plan.at(remoteMirrorSiteExistingCheckout)
-	if !ok || !result.notReached() {
+	if speculative.source(speculativePathExistingCheckout) != speculativeSourceRemoteMirror {
 		return false, nil
 	}
 	mirrorFetchFlags, err := a.prepareRemoteMirrorFetch(ctx, gitFetchFlags)
 	if err != nil {
 		return false, fmt.Errorf("preparing remote mirror fetch: %w", err)
 	}
-	return a.fetchExistingCheckoutFromRemoteMirror(ctx, target, result, mirrorFetchFlags)
+	return a.fetchExistingCheckoutFromRemoteMirror(ctx, speculative.plan.remoteMirror, &speculative.result, mirrorFetchFlags)
 }
 
 func (a *gitCheckoutAttempt) fetchExistingCheckoutFromRemoteMirror(
@@ -618,14 +609,16 @@ func (a *gitCheckoutAttempt) runSilentLocalGitConfigOutput(ctx context.Context, 
 	return string(output), nil
 }
 
-func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, plan speculativePlan, result remoteMirrorResult) {
-	target := plan.remoteMirror
+func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculative *speculativeAttempt) {
+	target := speculative.plan.remoteMirror
+	result := speculative.result
+	skipReason := speculative.skipReason()
 	attributes := []attribute.KeyValue{
 		attribute.String("git.remote_mirror.outcome", result.outcome.String()),
 		attribute.String("git.remote_mirror.site", target.site.String()),
 	}
-	if result.skipReason != remoteMirrorSkipNone {
-		attributes = append(attributes, attribute.String("git.remote_mirror.skip_reason", string(result.skipReason)))
+	if skipReason != remoteMirrorSkipNone {
+		attributes = append(attributes, attribute.String("git.remote_mirror.skip_reason", string(skipReason)))
 	}
 	if result.duration > 0 {
 		attributes = append(attributes, attribute.Int64("git.remote_mirror.duration_ms", result.duration.Milliseconds()))
@@ -633,8 +626,8 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, plan spe
 	span.SetAttributes(attributes...)
 
 	message := "Remote Git mirror: outcome=" + result.outcome.String() + " site=" + target.site.String()
-	if result.skipReason != remoteMirrorSkipNone {
-		message += " skip_reason=" + string(result.skipReason)
+	if skipReason != remoteMirrorSkipNone {
+		message += " skip_reason=" + string(skipReason)
 	}
 	if result.duration > 0 {
 		message += " duration=" + result.duration.Round(time.Millisecond).String()

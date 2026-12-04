@@ -240,16 +240,17 @@ func TestRemoteMirrorEligibility(t *testing.T) {
 				tc.mutate(e)
 			}
 
-			target, skipReason := mustNewGitCheckoutAttempt(t, e).remoteMirrorEligibility(tc.previousAttempts, e.GitRemoteMirrorURL)
-			got := speculativePlan{remoteMirror: target, skipReason: skipReason}.initialRemoteMirrorResult()
+			a := mustNewGitCheckoutAttempt(t, e)
+			target, skipReason := a.remoteMirrorEligibility(tc.previousAttempts, e.GitRemoteMirrorURL, a.checkoutAlreadyExists())
+			got := newSpeculativeAttempt(speculativePlan{remoteMirror: target, skipReason: skipReason})
 			if target.site != tc.wantSite {
 				t.Errorf("site = %q, want %q", target.site, tc.wantSite)
 			}
-			if got.outcome != tc.wantOutcome {
-				t.Errorf("outcome = %q, want %q", got.outcome, tc.wantOutcome)
+			if got.result.outcome != tc.wantOutcome {
+				t.Errorf("outcome = %q, want %q", got.result.outcome, tc.wantOutcome)
 			}
-			if got.skipReason != tc.wantSkipReason {
-				t.Errorf("skipReason = %q, want %q", got.skipReason, tc.wantSkipReason)
+			if got.skipReason() != tc.wantSkipReason {
+				t.Errorf("skipReason = %q, want %q", got.skipReason(), tc.wantSkipReason)
 			}
 		})
 	}
@@ -331,6 +332,7 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 		result          remoteMirrorResult
 		wantAttrs       map[string]string
 		wantLogContains []string
+		wantLogExcludes []string
 	}{
 		{
 			name: "not reached",
@@ -360,17 +362,29 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 		},
 		{
 			name: "skipped",
-			plan: speculativePlan{skipReason: remoteMirrorSkipNoURL},
-			result: remoteMirrorResult{
-				outcome:    remoteMirrorOutcomeSkipped,
-				skipReason: remoteMirrorSkipNoURL,
-			},
+			// The plan's reason is reported when no site recorded one.
+			plan:   speculativePlan{skipReason: remoteMirrorSkipNoURL},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped},
 			wantAttrs: map[string]string{
 				"git.remote_mirror.outcome":     "skipped",
 				"git.remote_mirror.site":        "none",
 				"git.remote_mirror.skip_reason": "no-url",
 			},
 			wantLogContains: []string{"outcome=skipped site=none skip_reason=no-url"},
+		},
+		{
+			// A site's reason replaces the plan's, as when CloneKit seeds the
+			// mirror without a remote mirror URL.
+			name:   "CloneKit skip without remote mirror target",
+			plan:   speculativePlan{skipReason: remoteMirrorSkipNoURL},
+			result: remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped, skipReason: remoteMirrorSkipCloneKit},
+			wantAttrs: map[string]string{
+				"git.remote_mirror.outcome":     "skipped",
+				"git.remote_mirror.site":        "none",
+				"git.remote_mirror.skip_reason": "origin-clonekit",
+			},
+			wantLogContains: []string{"outcome=skipped site=none skip_reason=origin-clonekit"},
+			wantLogExcludes: []string{"url="},
 		},
 		{
 			// CloneKit replaces the on-host remote mirror clone, but the
@@ -424,7 +438,7 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			var logs bytes.Buffer
 			e.shell = shell.NewTestShell(t, shell.WithLogger(shell.NewWriterLogger(&logs, false, nil)))
 
-			mustNewGitCheckoutAttempt(t, e).emitRemoteMirrorTelemetry(span, tc.plan, tc.result)
+			mustNewGitCheckoutAttempt(t, e).emitRemoteMirrorTelemetry(span, &speculativeAttempt{plan: tc.plan, result: tc.result})
 
 			span.End()
 
@@ -454,6 +468,11 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			for _, want := range tc.wantLogContains {
 				if got := logs.String(); !strings.Contains(got, want) {
 					t.Errorf("job log = %q, want substring %q", got, want)
+				}
+			}
+			for _, unwanted := range tc.wantLogExcludes {
+				if got := logs.String(); strings.Contains(got, unwanted) {
+					t.Errorf("job log = %q, want no substring %q", got, unwanted)
 				}
 			}
 			if strings.Contains(logs.String(), "secret") {

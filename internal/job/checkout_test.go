@@ -345,9 +345,9 @@ func TestPRHeadFetchRecoveryErrors(t *testing.T) {
 				ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
 				defer cancel()
 				if mirrors {
-					_, err = mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, speculativePlan{}, nil)
+					_, err = mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, nil)
 				} else {
-					err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, false, speculativePlan{}, nil)
+					err = mustNewGitCheckoutAttempt(t, e).fetchSource(ctx, false, nil)
 				}
 				if err == nil {
 					t.Fatal("fetch succeeded, want failure preserved")

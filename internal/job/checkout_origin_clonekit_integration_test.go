@@ -116,8 +116,9 @@ func TestOriginCloneKitMirrorLifecycle(t *testing.T) {
 				},
 				cloneKit: cloneKitSource{url: "https://origin.cursor.com/acme/repo.git", kind: "remote-mirror"},
 			}
-			var result remoteMirrorResult
-			dir, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, plan, &result)
+			speculative := &speculativeAttempt{plan: plan}
+			result := &speculative.result
+			dir, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, speculative)
 			if result.outcome != remoteMirrorOutcomeSkipped || result.skipReason != remoteMirrorSkipCloneKit {
 				t.Errorf("result = %+v, want skipped origin-clonekit", result)
 			}
