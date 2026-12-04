@@ -64,7 +64,7 @@ func (a *gitCheckoutAttempt) githubPRRefspec() string {
 // When addBloblessFilter is true, --filter=blob:none is prepended to the fetch
 // flags — the caller decides based on sparse-checkout state and user-supplied
 // filters.
-func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter bool, attempt *remoteMirrorAttempt) (retErr error) {
+func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter bool, plan speculativePlan, result *remoteMirrorResult) (retErr error) {
 	// Start span here so attributes can be set on the in-scope span; covers the
 	// whole fetch including retries (up to 10 attempts, ~2m), not per-attempt.
 	span, ctx := a.traceOpSpan(ctx, "git.fetch")
@@ -86,7 +86,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 	// If configured, skip the fetch when the commit already exists locally.
 	// This is useful when a pre-populated git mirror is used with --reference,
 	// as the commit objects are already reachable and fetching is redundant.
-	mirrorHit := attempt != nil && attempt.hit()
+	mirrorHit := result.hit()
 	skipFetch := (a.GitSkipFetchExistingCommits || mirrorHit) && a.Commit != "HEAD" &&
 		hasGitCommit(ctx, a.shell, ".git", a.Commit)
 
@@ -172,7 +172,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 			// refs/pull/* fetch exists only to obtain its objects, so a
 			// mirror hit makes that fetch redundant. A miss falls through to
 			// the canonical fetch below, unchanged.
-			hit, err := a.tryExistingCheckoutRemoteMirror(ctx, attempt, gitFetchFlags)
+			hit, err := a.tryExistingCheckoutRemoteMirror(ctx, plan, result, gitFetchFlags)
 			if err != nil {
 				return err
 			}
@@ -217,7 +217,7 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 		}
 
 	default: // refspecCommit
-		hit, err := a.tryExistingCheckoutRemoteMirror(ctx, attempt, gitFetchFlags)
+		hit, err := a.tryExistingCheckoutRemoteMirror(ctx, plan, result, gitFetchFlags)
 		if err != nil {
 			return err
 		}

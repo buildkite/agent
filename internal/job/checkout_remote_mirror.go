@@ -107,24 +107,22 @@ const (
 	remoteMirrorSkipCloneKit            remoteMirrorSkipReason = "origin-clonekit"
 )
 
-type remoteMirrorAttempt struct {
-	site       remoteMirrorSite
-	url        string
+// remoteMirrorResult records what the remote mirror site learned at run time.
+// The speculative plan records which site and URL the attempt may use.
+type remoteMirrorResult struct {
+	outcome    remoteMirrorOutcome
+	duration   time.Duration
 	skipReason remoteMirrorSkipReason
-	// cloneKit is independently eligible for cold on-host mirror creation.
-	// It never grants a remote-mirror hit or bypasses canonical commit fetching.
-	cloneKit cloneKitSource
-
-	outcome  remoteMirrorOutcome
-	duration time.Duration
 }
 
-func (a remoteMirrorAttempt) hit() bool {
-	return a.outcome == remoteMirrorOutcomeHit
+// notReached reports whether a site may still try the remote mirror. A nil
+// result, as for submodule mirrors, never may.
+func (r *remoteMirrorResult) notReached() bool {
+	return r != nil && r.outcome == remoteMirrorOutcomeNotReached
 }
 
-func (a *gitCheckoutAttempt) resolveRemoteMirrorAttempt(previousAttempts int, remoteMirrorURL string) remoteMirrorAttempt {
-	return newRemoteMirrorAttempt(a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL))
+func (r *remoteMirrorResult) hit() bool {
+	return r != nil && r.outcome == remoteMirrorOutcomeHit
 }
 
 // remoteMirrorEligibility chooses the site the remote mirror may serve, or
@@ -243,13 +241,14 @@ func remoteMirrorBulkGitFlags(ctx context.Context) []string {
 // fetchCommitFromRemoteMirror performs one bounded, non-retrying exact-object
 // fetch and owns both halves of hit confirmation: the command must succeed and
 // the commit must be present locally. Expected mirror failures are represented
-// in attempt.outcome so callers can fail open to canonical. A cancelled parent
+// in result.outcome so callers can fail open to canonical. A cancelled parent
 // context is returned and must not trigger canonical fallback.
 func fetchCommitFromRemoteMirror(
 	ctx context.Context,
 	sh *shell.Shell,
 	commit string,
-	attempt *remoteMirrorAttempt,
+	target remoteMirrorTarget,
+	result *remoteMirrorResult,
 	gitDir string,
 	gitFetchFlags []string,
 	refspec string,
@@ -260,14 +259,14 @@ func fetchCommitFromRemoteMirror(
 
 	started := time.Now()
 	defer func() {
-		attempt.duration = time.Since(started)
+		result.duration = time.Since(started)
 	}()
 	mirrorCtx, cancel := context.WithTimeout(ctx, remoteMirrorProbeTimeout)
 	defer cancel()
 
 	var gitFlags []string
 	switch {
-	case attempt.site == remoteMirrorSiteOnHostMirror:
+	case target.site == remoteMirrorSiteOnHostMirror:
 		// gitDir is the shared on-host mirror.
 		gitFlags = mirrorGitFlags(gitDir)
 	case gitDir != "":
@@ -281,7 +280,7 @@ func fetchCommitFromRemoteMirror(
 		Shell:         sh,
 		GitFlags:      gitFlags,
 		GitFetchFlags: gitFetchFlags,
-		Repository:    attempt.url,
+		Repository:    target.url,
 		RefSpecs:      []string{refspec},
 		HidePrompt:    true,
 	})
@@ -289,7 +288,7 @@ func fetchCommitFromRemoteMirror(
 		return false, parentErr
 	}
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
-		attempt.outcome = remoteMirrorOutcomeTimeout
+		result.outcome = remoteMirrorOutcomeTimeout
 		// The probe expired, not the checkout: retain the observation before fallback.
 		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
@@ -297,9 +296,9 @@ func fetchCommitFromRemoteMirror(
 	if err != nil {
 		var gitErr *gitError
 		if errors.As(err, &gitErr) && gitErr.Type == gitErrorFetchRefNotOnRemote {
-			attempt.outcome = remoteMirrorOutcomeMiss
+			result.outcome = remoteMirrorOutcomeMiss
 		} else {
-			attempt.outcome = remoteMirrorOutcomeError
+			result.outcome = remoteMirrorOutcomeError
 		}
 		return false, nil
 	}
@@ -308,71 +307,68 @@ func fetchCommitFromRemoteMirror(
 		return false, parentErr
 	}
 	if errors.Is(mirrorCtx.Err(), context.DeadlineExceeded) {
-		attempt.outcome = remoteMirrorOutcomeTimeout
+		result.outcome = remoteMirrorOutcomeTimeout
 		captureError(ctx, sh, "buildkite.git_remote_mirror_timed_out", "The remote Git mirror probe timed out, so the checkout fell back to the repository. This didn't fail the job on its own.")
 		return false, nil
 	}
 	if !hasCommit {
-		attempt.outcome = remoteMirrorOutcomeMiss
+		result.outcome = remoteMirrorOutcomeMiss
 		return false, nil
 	}
 
-	attempt.outcome = remoteMirrorOutcomeHit
+	result.outcome = remoteMirrorOutcomeHit
 	return true, nil
 }
 
-func isExistingCheckoutRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
-	return attempt != nil &&
-		attempt.site == remoteMirrorSiteExistingCheckout &&
-		attempt.outcome == remoteMirrorOutcomeNotReached
-}
-
 // tryExistingCheckoutRemoteMirror probes the remote mirror for the build
-// commit when the attempt targets this existing checkout; otherwise it is a
-// no-op. On a hit the caller can skip its canonical fetch. FETCH_HEAD then
-// records the non-secret mirror URL, which is fine because no mirror-eligible
-// flow reads it.
+// commit when the plan targets this existing checkout and the result is still
+// not reached; otherwise it is a no-op. On a hit the caller can skip its
+// canonical fetch. FETCH_HEAD then records the non-secret mirror URL, which is
+// fine because no mirror-eligible flow reads it.
 func (a *gitCheckoutAttempt) tryExistingCheckoutRemoteMirror(
 	ctx context.Context,
-	attempt *remoteMirrorAttempt,
+	plan speculativePlan,
+	result *remoteMirrorResult,
 	gitFetchFlags []string,
 ) (bool, error) {
-	if !isExistingCheckoutRemoteMirrorAttempt(attempt) {
+	target, ok := plan.at(remoteMirrorSiteExistingCheckout)
+	if !ok || !result.notReached() {
 		return false, nil
 	}
 	mirrorFetchFlags, err := a.prepareRemoteMirrorFetch(ctx, gitFetchFlags)
 	if err != nil {
 		return false, fmt.Errorf("preparing remote mirror fetch: %w", err)
 	}
-	return a.fetchExistingCheckoutFromRemoteMirror(ctx, attempt, mirrorFetchFlags)
+	return a.fetchExistingCheckoutFromRemoteMirror(ctx, target, result, mirrorFetchFlags)
 }
 
 func (a *gitCheckoutAttempt) fetchExistingCheckoutFromRemoteMirror(
 	ctx context.Context,
-	attempt *remoteMirrorAttempt,
+	target remoteMirrorTarget,
+	result *remoteMirrorResult,
 	gitFetchFlags []string,
 ) (bool, error) {
-	hasURLConfig, err := a.hasRemoteMirrorURLConfig(ctx, attempt.url)
+	hasURLConfig, err := a.hasRemoteMirrorURLConfig(ctx, target.url)
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		attempt.outcome = remoteMirrorOutcomeError
+		result.outcome = remoteMirrorOutcomeError
 		a.shell.Warningf("Could not inspect remote Git mirror state; falling back to canonical")
 		return false, nil
 	}
 	if hasURLConfig {
-		attempt.outcome = remoteMirrorOutcomeSkipped
-		attempt.skipReason = remoteMirrorSkipURLConfigConflict
+		result.outcome = remoteMirrorOutcomeSkipped
+		result.skipReason = remoteMirrorSkipURLConfigConflict
 		a.shell.Commentf("Remote Git mirror URL already has user-owned config; falling back to canonical")
 		return false, nil
 	}
 
-	if err := a.markRemoteMirrorPromisor(ctx, attempt.url); err != nil {
+	if err := a.markRemoteMirrorPromisor(ctx, target.url); err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err()
 		}
-		attempt.outcome = remoteMirrorOutcomeError
+		result.outcome = remoteMirrorOutcomeError
 		a.shell.Warningf("Could not mark remote Git mirror state; falling back to canonical")
 		return false, nil
 	}
@@ -387,7 +383,8 @@ func (a *gitCheckoutAttempt) fetchExistingCheckoutFromRemoteMirror(
 		ctx,
 		a.shell,
 		a.Commit,
-		attempt,
+		target,
+		result,
 		".git",
 		gitFetchFlags,
 		a.Commit,
@@ -396,7 +393,7 @@ func (a *gitCheckoutAttempt) fetchExistingCheckoutFromRemoteMirror(
 	// any individual config command, and leaving the one-shot mirror as a
 	// promisor is not a safe cancellation state.
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	cleanupErr := a.finishRemoteMirrorPromisor(cleanupCtx, attempt.url)
+	cleanupErr := a.finishRemoteMirrorPromisor(cleanupCtx, target.url)
 	cancelCleanup()
 	if cleanupErr != nil {
 		return false, &gitError{
@@ -611,28 +608,29 @@ func (a *gitCheckoutAttempt) runSilentLocalGitConfigOutput(ctx context.Context, 
 	return string(output), nil
 }
 
-func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, attempt remoteMirrorAttempt) {
+func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, plan speculativePlan, result remoteMirrorResult) {
+	target := plan.remoteMirror
 	attributes := []attribute.KeyValue{
-		attribute.String("git.remote_mirror.outcome", attempt.outcome.String()),
-		attribute.String("git.remote_mirror.site", attempt.site.String()),
+		attribute.String("git.remote_mirror.outcome", result.outcome.String()),
+		attribute.String("git.remote_mirror.site", target.site.String()),
 	}
-	if attempt.skipReason != remoteMirrorSkipNone {
-		attributes = append(attributes, attribute.String("git.remote_mirror.skip_reason", string(attempt.skipReason)))
+	if result.skipReason != remoteMirrorSkipNone {
+		attributes = append(attributes, attribute.String("git.remote_mirror.skip_reason", string(result.skipReason)))
 	}
-	if attempt.duration > 0 {
-		attributes = append(attributes, attribute.Int64("git.remote_mirror.duration_ms", attempt.duration.Milliseconds()))
+	if result.duration > 0 {
+		attributes = append(attributes, attribute.Int64("git.remote_mirror.duration_ms", result.duration.Milliseconds()))
 	}
 	span.SetAttributes(attributes...)
 
-	message := "Remote Git mirror: outcome=" + attempt.outcome.String() + " site=" + attempt.site.String()
-	if attempt.skipReason != remoteMirrorSkipNone {
-		message += " skip_reason=" + string(attempt.skipReason)
+	message := "Remote Git mirror: outcome=" + result.outcome.String() + " site=" + target.site.String()
+	if result.skipReason != remoteMirrorSkipNone {
+		message += " skip_reason=" + string(result.skipReason)
 	}
-	if attempt.duration > 0 {
-		message += " duration=" + attempt.duration.Round(time.Millisecond).String()
+	if result.duration > 0 {
+		message += " duration=" + result.duration.Round(time.Millisecond).String()
 	}
-	if attempt.url != "" {
-		message += " url=" + redact.URLCredentials(attempt.url)
+	if target.url != "" {
+		message += " url=" + redact.URLCredentials(target.url)
 	}
 	a.shell.Commentf("%s", strings.TrimSpace(message))
 }

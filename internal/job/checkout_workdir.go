@@ -33,7 +33,8 @@ type checkoutWorkdir struct {
 // prepare reconciles an existing checkout or clones a fresh one.
 func (w checkoutWorkdir) prepare(
 	ctx context.Context,
-	attempt *remoteMirrorAttempt,
+	plan speculativePlan,
+	result *remoteMirrorResult,
 	sparse sparseCheckout,
 	mirrorDir string,
 	gitCloneFlags []string,
@@ -134,7 +135,7 @@ func (w checkoutWorkdir) prepare(
 	) error {
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
-	if isFreshCloneRemoteMirrorAttempt(attempt) {
+	if target, ok := plan.at(remoteMirrorSiteFreshClone); ok && result.notReached() {
 		started := time.Now()
 		// A mirror that cannot serve --filter (no uploadpack.allowFilter) only
 		// warns, exits 0 and transfers every object, so a sparse checkout can
@@ -143,7 +144,7 @@ func (w checkoutWorkdir) prepare(
 		// rather than reconstructing clone capability negotiation.
 		cloneErr := cloneCheckout(
 			remoteMirrorBulkGitFlags(ctx),
-			attempt.url,
+			target.url,
 			shell.AlwaysHidePrompt(),
 		)
 		if cloneErr == nil {
@@ -170,7 +171,7 @@ func (w checkoutWorkdir) prepare(
 		if cloneErr == nil {
 			hasCommit = hasGitCommit(ctx, w.shell, ".git", w.commit)
 		}
-		attempt.duration = time.Since(started)
+		result.duration = time.Since(started)
 		if ctxErr := ctx.Err(); ctxErr != nil {
 			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(ctxErr, cleanupErr)
@@ -187,10 +188,10 @@ func (w checkoutWorkdir) prepare(
 				// unavailable where a canonical clone would have them. Re-cloning
 				// every hit would discard the optimization for the shallow
 				// workloads it targets.
-				attempt.outcome = remoteMirrorOutcomeHit
+				result.outcome = remoteMirrorOutcomeHit
 				return nil
 			}
-			attempt.outcome = remoteMirrorOutcomeMiss
+			result.outcome = remoteMirrorOutcomeMiss
 			if !shallowClone {
 				// Keep the useful mirror clone. fetchSource will fetch only
 				// the missing immutable commit from canonical. Fork PR head
@@ -214,9 +215,9 @@ func (w checkoutWorkdir) prepare(
 		} else {
 			var gitErr *gitError
 			if errors.As(cloneErr, &gitErr) && gitErr.Type == gitErrorCloneTimeout {
-				attempt.outcome = remoteMirrorOutcomeTimeout
+				result.outcome = remoteMirrorOutcomeTimeout
 			} else {
-				attempt.outcome = remoteMirrorOutcomeError
+				result.outcome = remoteMirrorOutcomeError
 			}
 			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(cloneErr, cleanupErr)
@@ -236,12 +237,6 @@ func (w checkoutWorkdir) prepare(
 
 func usesOnHostReferenceMirror(mirrorDir, mirrorMode string) bool {
 	return mirrorDir != "" && mirrorMode == "reference"
-}
-
-func isFreshCloneRemoteMirrorAttempt(attempt *remoteMirrorAttempt) bool {
-	return attempt != nil &&
-		attempt.site == remoteMirrorSiteFreshClone &&
-		attempt.outcome == remoteMirrorOutcomeNotReached
 }
 
 // This is the same thing that git does at the end of clone when it is

@@ -19,37 +19,36 @@ func TestSpeculativePlanAccessors(t *testing.T) {
 	fresh := remoteMirrorTarget{site: remoteMirrorSiteFreshClone, url: mirrorURL}
 
 	tests := []struct {
-		name        string
-		plan        speculativePlan
-		wantAt      map[remoteMirrorSite]remoteMirrorTarget // sites absent here must return false
-		wantAttempt remoteMirrorAttempt
+		name       string
+		plan       speculativePlan
+		wantAt     map[remoteMirrorSite]remoteMirrorTarget // sites absent here must return false
+		wantResult remoteMirrorResult                      // initialRemoteMirrorResult
 	}{
 		{
-			name:        "on-host mirror target",
-			plan:        speculativePlan{remoteMirror: onHost},
-			wantAt:      map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteOnHostMirror: onHost},
-			wantAttempt: remoteMirrorAttempt{site: remoteMirrorSiteOnHostMirror, url: mirrorURL},
+			name:       "on-host mirror target",
+			plan:       speculativePlan{remoteMirror: onHost},
+			wantAt:     map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteOnHostMirror: onHost},
+			wantResult: remoteMirrorResult{},
 		},
 		{
-			name:        "fresh clone target",
-			plan:        speculativePlan{remoteMirror: fresh},
-			wantAt:      map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteFreshClone: fresh},
-			wantAttempt: remoteMirrorAttempt{site: remoteMirrorSiteFreshClone, url: mirrorURL},
+			name:       "fresh clone target",
+			plan:       speculativePlan{remoteMirror: fresh},
+			wantAt:     map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteFreshClone: fresh},
+			wantResult: remoteMirrorResult{},
 		},
 		{
-			name:        "existing checkout target",
-			plan:        speculativePlan{remoteMirror: existing},
-			wantAt:      map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteExistingCheckout: existing},
-			wantAttempt: remoteMirrorAttempt{site: remoteMirrorSiteExistingCheckout, url: mirrorURL},
+			name:       "existing checkout target",
+			plan:       speculativePlan{remoteMirror: existing},
+			wantAt:     map[remoteMirrorSite]remoteMirrorTarget{remoteMirrorSiteExistingCheckout: existing},
+			wantResult: remoteMirrorResult{},
 		},
 		{
 			name:   "ineligible mirror with CloneKit",
 			plan:   speculativePlan{skipReason: remoteMirrorSkipNoURL, cloneKit: cloneKit},
 			wantAt: map[remoteMirrorSite]remoteMirrorTarget{},
-			wantAttempt: remoteMirrorAttempt{
+			wantResult: remoteMirrorResult{
 				outcome:    remoteMirrorOutcomeSkipped,
 				skipReason: remoteMirrorSkipNoURL,
-				cloneKit:   cloneKit,
 			},
 		},
 	}
@@ -64,8 +63,8 @@ func TestSpeculativePlanAccessors(t *testing.T) {
 					t.Errorf("at(%v) = %+v, %t; want %+v, %t", site, got, ok, want, wantOK)
 				}
 			}
-			if got := tc.plan.remoteMirrorAttempt(); got != tc.wantAttempt {
-				t.Errorf("remoteMirrorAttempt() = %+v, want %+v", got, tc.wantAttempt)
+			if got := tc.plan.initialRemoteMirrorResult(); got != tc.wantResult {
+				t.Errorf("initialRemoteMirrorResult() = %+v, want %+v", got, tc.wantResult)
 			}
 		})
 	}
@@ -102,8 +101,7 @@ func TestResolveSpeculativePlanOnHostMirrorWithCloneKit(t *testing.T) {
 	if plan != want {
 		t.Fatalf("resolveSpeculativePlan() = %+v, want %+v", plan, want)
 	}
-	wantAttempt := remoteMirrorAttempt{site: remoteMirrorSiteOnHostMirror, url: mirrorURL, cloneKit: cloneKit}
-	if got := plan.remoteMirrorAttempt(); got != wantAttempt {
-		t.Errorf("remoteMirrorAttempt() = %+v, want %+v", got, wantAttempt)
+	if got := plan.initialRemoteMirrorResult(); got != (remoteMirrorResult{}) {
+		t.Errorf("initialRemoteMirrorResult() = %+v, want not reached", got)
 	}
 }

@@ -213,7 +213,7 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 			if shared {
 				// Populate the cache during the initial mirror update, before
 				// any workspace exists. Neither later checkout can use remote LFS.
-				if _, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(t.Context(), canonical, nil); err != nil {
+				if _, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(t.Context(), canonical, speculativePlan{}, nil); err != nil {
 					t.Fatal(err)
 				}
 				if got, err := os.ReadFile(objectPath(mirror, asset)); err != nil || !bytes.Equal(got, asset) {

@@ -39,17 +39,11 @@ func (p speculativePlan) at(site remoteMirrorSite) (remoteMirrorTarget, bool) {
 	return p.remoteMirror, true
 }
 
-// remoteMirrorAttempt derives the mutable per-attempt state the sites and
-// telemetry use from the plan.
-func (p speculativePlan) remoteMirrorAttempt() remoteMirrorAttempt {
-	attempt := newRemoteMirrorAttempt(p.remoteMirror, p.skipReason)
-	attempt.cloneKit = p.cloneKit
-	return attempt
-}
-
-func newRemoteMirrorAttempt(target remoteMirrorTarget, skipReason remoteMirrorSkipReason) remoteMirrorAttempt {
-	if target.site == remoteMirrorSiteNone {
-		return remoteMirrorAttempt{outcome: remoteMirrorOutcomeSkipped, skipReason: skipReason}
+// initialRemoteMirrorResult is the result before any site runs: skipped with
+// the plan's reason when there is no remote mirror target, else not reached.
+func (p speculativePlan) initialRemoteMirrorResult() remoteMirrorResult {
+	if p.remoteMirror.site == remoteMirrorSiteNone {
+		return remoteMirrorResult{outcome: remoteMirrorOutcomeSkipped, skipReason: p.skipReason}
 	}
-	return remoteMirrorAttempt{site: target.site, url: target.url}
+	return remoteMirrorResult{}
 }
