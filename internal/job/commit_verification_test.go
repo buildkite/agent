@@ -225,7 +225,7 @@ func TestVerifyCommit(t *testing.T) {
 				shell:          sh,
 				ExecutorConfig: tt.config,
 			}
-			if pin, verified, err := e.verifyCommit(t.Context()); pin != "" || verified || !errors.Is(err, tt.wantErr) {
+			if pin, verified, err := e.newGitCheckoutAttempt().verifyCommit(t.Context()); pin != "" || verified || !errors.Is(err, tt.wantErr) {
 				t.Errorf("verifyCommit() = %q, %t, %v; want empty pin, false, %v", pin, verified, err, tt.wantErr)
 			}
 		})
@@ -293,7 +293,7 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		if _, verified, err := e.verifyCommit(ctx); !verified || err != nil {
+		if _, verified, err := e.newGitCheckoutAttempt().verifyCommit(ctx); !verified || err != nil {
 			t.Errorf("verifyCommit() = %t, %v; want true, nil", verified, err)
 		}
 	})
@@ -399,7 +399,7 @@ func TestVerifyCommit(t *testing.T) {
 					},
 				}
 
-				if pin, verified, err := e.verifyCommit(ctx); pin != commit || verified || !errors.Is(err, ErrCommitVerificationFailed) {
+				if pin, verified, err := e.newGitCheckoutAttempt().verifyCommit(ctx); pin != commit || verified || !errors.Is(err, ErrCommitVerificationFailed) {
 					t.Errorf("verifyCommit() with mode %q = %q, %t, %v; want %q, false, ErrCommitVerificationFailed", mode.value, pin, verified, err, commit)
 				}
 			})
@@ -442,7 +442,7 @@ func TestVerifyCommit(t *testing.T) {
 
 		// nil only when truly verified, so this fails if the deepen path regresses
 		// to reporting the commit unavailable.
-		if pin, err := e.checkCommitOnBranch(ctx); pin != deepAncestor || err != nil {
+		if pin, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); pin != deepAncestor || err != nil {
 			t.Errorf("checkCommitOnBranch() = %q, %v; want %q, nil (verified after deepening)", pin, err, deepAncestor)
 		}
 	})
@@ -477,7 +477,7 @@ func TestVerifyCommit(t *testing.T) {
 				Branch:                "feature",
 			},
 		}
-		if pin, err := e.checkCommitOnBranch(ctx); pin != "" || !errors.Is(err, ErrCommitVerificationFailed) {
+		if pin, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); pin != "" || !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("checkCommitOnBranch() = %q, %v; want empty pin, ErrCommitVerificationFailed", pin, err)
 		}
 	})
@@ -520,7 +520,7 @@ func TestVerifyCommit(t *testing.T) {
 
 		// A shallow clone must not let a genuinely off-branch commit slip through:
 		// deepen/unshallow, then report a definitive failure, not "unavailable".
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 		}
 	})
@@ -569,7 +569,7 @@ func TestVerifyCommit(t *testing.T) {
 					},
 				}
 
-				if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+				if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 					t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 				}
 			})
@@ -617,7 +617,7 @@ func TestVerifyCommit(t *testing.T) {
 					},
 				}
 
-				if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+				if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 					t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 				}
 			})
@@ -661,7 +661,7 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 		}
 	})
@@ -701,7 +701,7 @@ func TestVerifyCommit(t *testing.T) {
 		// The fetch must resolve refs/heads/release, not the same-named tag. If it
 		// pinned FETCH_HEAD to the tag tip, this commit (the tag itself) would pass;
 		// qualifying the ref makes it a definitive failure.
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 		}
 	})
@@ -742,7 +742,7 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationUnavailable) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationUnavailable) {
 			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationUnavailable", err)
 		}
 	})
@@ -789,7 +789,7 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 		}
 	})
@@ -836,7 +836,7 @@ func TestVerifyCommit(t *testing.T) {
 					},
 				}
 
-				if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
+				if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationFailed) {
 					t.Errorf("checkCommitOnBranch() error = %v, want ErrCommitVerificationFailed", err)
 				}
 			})
@@ -890,7 +890,7 @@ func TestVerifyCommit(t *testing.T) {
 
 		// --deepen=50 can't reach a commit 60 back, so a nil result proves the
 		// --unshallow iteration is what verified it.
-		if _, err := e.checkCommitOnBranch(ctx); err != nil {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); err != nil {
 			t.Errorf("checkCommitOnBranch() error = %v, want nil (verified via --unshallow)", err)
 		}
 	})
@@ -930,7 +930,7 @@ func TestVerifyCommit(t *testing.T) {
 		}
 
 		// A skip would return nil; verifyCommit must surface the failure instead.
-		if _, verified, err := e.verifyCommit(ctx); verified || !errors.Is(err, ErrCommitVerificationFailed) {
+		if _, verified, err := e.newGitCheckoutAttempt().verifyCommit(ctx); verified || !errors.Is(err, ErrCommitVerificationFailed) {
 			t.Errorf("verifyCommit() = %t, %v; want false, ErrCommitVerificationFailed (a non-PR build must not be skipped)", verified, err)
 		}
 	})
@@ -984,12 +984,12 @@ func TestVerifyCommit(t *testing.T) {
 			},
 		}
 
-		if _, err := e.checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationUnavailable) {
+		if _, err := e.newGitCheckoutAttempt().checkCommitOnBranch(ctx); !errors.Is(err, ErrCommitVerificationUnavailable) {
 			t.Fatalf("checkCommitOnBranch() error = %v, want ErrCommitVerificationUnavailable", err)
 		}
 
 		// Strict mode can proceed without a verdict, but it still uses the pin.
-		if pin, verified, err := e.verifyCommit(ctx); pin != commit || verified || err != nil {
+		if pin, verified, err := e.newGitCheckoutAttempt().verifyCommit(ctx); pin != commit || verified || err != nil {
 			t.Errorf("verifyCommit() in strict mode with unavailable check = %q, %t, %v; want %q, false, nil", pin, verified, err, commit)
 		}
 	})

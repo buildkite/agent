@@ -70,23 +70,24 @@ func (e *Executor) sendCommitToBuildkite(ctx context.Context) error {
 	return nil
 }
 
-func (e *Executor) resolveCommit(ctx context.Context) {
-	commitRef, _ := e.shell.Env.Get("BUILDKITE_COMMIT")
+func (a *gitCheckoutAttempt) resolveCommit(ctx context.Context) {
+	commitRef, _ := a.shell.Env.Get("BUILDKITE_COMMIT")
 	if commitRef == "" {
-		e.shell.Warningf("BUILDKITE_COMMIT was empty")
+		a.shell.Warningf("BUILDKITE_COMMIT was empty")
 		return
 	}
-	// Resolve e.Commit rather than the env value: commit verification pins
-	// e.Commit to the commit it verified and checked out, and the original name
-	// isn't guaranteed to resolve to that commit.
-	cmdOut, err := e.shell.Command("git", "rev-parse", e.Commit).RunAndCaptureStdout(ctx)
+	// Resolve checkoutCommit() rather than the env value: it is the commit
+	// verification pinned and checked out, and the original name isn't
+	// guaranteed to resolve to that commit.
+	commit := a.checkoutCommit()
+	cmdOut, err := a.shell.Command("git", "rev-parse", commit).RunAndCaptureStdout(ctx)
 	if err != nil {
-		e.shell.Warningf("Error running git rev-parse %q: %v", e.Commit, err)
+		a.shell.Warningf("Error running git rev-parse %q: %v", commit, err)
 		return
 	}
 	trimmedCmdOut := strings.TrimSpace(string(cmdOut))
 	if trimmedCmdOut != commitRef {
-		e.shell.Commentf("Updating BUILDKITE_COMMIT from %q to %q", commitRef, trimmedCmdOut)
-		e.shell.Env.Set("BUILDKITE_COMMIT", trimmedCmdOut)
+		a.shell.Commentf("Updating BUILDKITE_COMMIT from %q to %q", commitRef, trimmedCmdOut)
+		a.shell.Env.Set("BUILDKITE_COMMIT", trimmedCmdOut)
 	}
 }

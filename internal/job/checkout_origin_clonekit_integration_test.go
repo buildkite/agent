@@ -114,7 +114,7 @@ func TestOriginCloneKitMirrorLifecycle(t *testing.T) {
 				url:      "https://must-not-be-used.example/repo.git",
 				cloneKit: cloneKitSource{url: "https://origin.cursor.com/acme/repo.git", kind: "remote-mirror"},
 			}
-			dir, err := e.getOrUpdateMirrorDir(ctx, e.Repository, &attempt)
+			dir, err := e.newGitCheckoutAttempt().getOrUpdateMirrorDir(ctx, e.Repository, &attempt)
 			if mode == "cancel" {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("error=%v, want cancellation", err)

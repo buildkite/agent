@@ -263,7 +263,7 @@ func TestPrepareCheckoutWorkdirRecursiveSubmodulesUseCanonical(t *testing.T) {
 		GitCloneFlags: "--recurse-submodules",
 	})
 	e.shell = w.shell
-	attempt := e.resolveRemoteMirrorAttempt(0, mirrorURL)
+	attempt := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(0, mirrorURL)
 
 	if err := w.prepare(
 		t.Context(),
@@ -555,7 +555,7 @@ func fetchPreparedWorkdirSource(t *testing.T, w checkoutWorkdir, attempt *remote
 		GitFetchFlags: "-v --prune",
 	})
 	e.shell = w.shell
-	if err := e.fetchSource(t.Context(), false, attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, attempt); err != nil {
 		t.Fatalf("fetchSource() after worktree preparation: %v", err)
 	}
 }

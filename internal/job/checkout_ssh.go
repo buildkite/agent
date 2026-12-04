@@ -60,12 +60,12 @@ func (e *Executor) configureHTTPSInsteadOfSSH(ctx context.Context) error {
 //
 // Only the default checkout phase invokes this; custom checkout hooks must
 // arrange their own credentials.
-func (e *Executor) prepareGitSSHKey() (sshKeyPath string, cleanup func() error, retErr error) {
-	if e.GitSSHKey == "" {
+func (a *gitCheckoutAttempt) prepareGitSSHKey() (sshKeyPath string, cleanup func() error, retErr error) {
+	if a.GitSSHKey == "" {
 		return "", nil, nil
 	}
 
-	checkoutPath, exists := e.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
+	checkoutPath, exists := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
 	if !exists || checkoutPath == "" {
 		return "", nil, errors.New("BUILDKITE_BUILD_CHECKOUT_PATH is not set")
 	}
@@ -76,8 +76,8 @@ func (e *Executor) prepareGitSSHKey() (sshKeyPath string, cleanup func() error, 
 	}
 
 	pattern := ".buildkite-ssh-key-"
-	if e.PipelineSlug != "" {
-		pattern += badCharsRE.ReplaceAllString(e.PipelineSlug, "-") + "-"
+	if a.PipelineSlug != "" {
+		pattern += badCharsRE.ReplaceAllString(a.PipelineSlug, "-") + "-"
 	}
 
 	// os.MkdirTemp creates the directory with mode 0o700 on Unix, keeping the
@@ -95,19 +95,19 @@ func (e *Executor) prepareGitSSHKey() (sshKeyPath string, cleanup func() error, 
 	sshKeyPath = filepath.Join(sshKeyDir, "id")
 	// Most SSH key parsers require a trailing newline; tolerate either form
 	// of input and always write a single one.
-	keyBytes := []byte(strings.TrimRight(e.GitSSHKey, "\n") + "\n")
+	keyBytes := []byte(strings.TrimRight(a.GitSSHKey, "\n") + "\n")
 	if err := os.WriteFile(sshKeyPath, keyBytes, 0o600); err != nil {
 		return "", nil, fmt.Errorf("writing ssh key file: %w", err)
 	}
 
-	previousGitSSHCommand, hadPreviousGitSSHCommand := e.shell.Env.Get("GIT_SSH_COMMAND")
-	e.shell.Env.Set("GIT_SSH_COMMAND", gitSSHCommandForKeyFile(sshKeyPath, previousGitSSHCommand))
+	previousGitSSHCommand, hadPreviousGitSSHCommand := a.shell.Env.Get("GIT_SSH_COMMAND")
+	a.shell.Env.Set("GIT_SSH_COMMAND", gitSSHCommandForKeyFile(sshKeyPath, previousGitSSHCommand))
 
 	cleanup = func() error {
 		if hadPreviousGitSSHCommand {
-			e.shell.Env.Set("GIT_SSH_COMMAND", previousGitSSHCommand)
+			a.shell.Env.Set("GIT_SSH_COMMAND", previousGitSSHCommand)
 		} else {
-			e.shell.Env.Remove("GIT_SSH_COMMAND")
+			a.shell.Env.Remove("GIT_SSH_COMMAND")
 		}
 		if err := os.RemoveAll(sshKeyDir); err != nil && !os.IsNotExist(err) {
 			return err

@@ -459,7 +459,7 @@ exit 0
 			}
 			e.shell.Env.Set("PATH", dir)
 			e.shell.Env.Set("FAIL_COMMAND", tc.command)
-			err := e.updateGitSubmodules(ctx)
+			err := e.newGitCheckoutAttempt().updateGitSubmodules(ctx)
 			if err == nil || err.Error() != tc.wantError || shell.ExitCode(err) != 128 {
 				t.Fatalf("submodule error = %v, want %q with exit 128", err, tc.wantError)
 			}

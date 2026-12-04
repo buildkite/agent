@@ -37,21 +37,21 @@ const (
 //   - ErrCommitVerificationFailed if the revision cannot be resolved or the
 //     commit is definitively not on the branch
 //   - ErrCommitVerificationUnavailable if the check cannot be performed
-func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
-	commit := e.Commit
-	e.shell.Commentf("Verifying commit %q is on branch %q", commit, e.Branch)
+func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, error) {
+	commit := a.Commit
+	a.shell.Commentf("Verifying commit %q is on branch %q", commit, a.Branch)
 
 	// Resolve the requested revision (a short hash, tag, branch or other name)
 	// to a commit ID once, before the temporary branch-tip ref below exists, and
 	// use that ID from here on. Otherwise a name that git also resolves to the
 	// temporary ref would be verified against the branch tip, then resolve to
 	// something else at checkout once the ref is deleted.
-	resolved, resolveErr := gitResolveCommit(ctx, e.shell, "", commit)
+	resolved, resolveErr := gitResolveCommit(ctx, a.shell, "", commit)
 	if resolveErr != nil {
 		// git checkout falls back to origin's remote-tracking branch for a
 		// branch name with no local branch, so resolve the name the same way.
 		// The source fetch has usually just written that ref.
-		if fromOrigin, err := gitResolveCommit(ctx, e.shell, "", "refs/remotes/origin/"+commit); err == nil {
+		if fromOrigin, err := gitResolveCommit(ctx, a.shell, "", "refs/remotes/origin/"+commit); err == nil {
 			resolved, resolveErr = fromOrigin, nil
 		}
 	}
@@ -91,7 +91,7 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
 	//
 	// Build the fetch argument vector directly rather than going through gitFetch:
 	// gitFetch runs shellwords.Split on every refspec, which mangles a branch name
-	// containing shell metacharacters (quotes are legal in git refs). e.Branch is
+	// containing shell metacharacters (quotes are legal in git refs). Branch is
 	// externally controlled, so a split ref could target the wrong branch or fail
 	// to parse, silently degrading verification to "unavailable" (warn, never
 	// blocking) and defeating the qualification above.
@@ -118,20 +118,20 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
 	// under strict). Reshaping history is the deepening loop's job, so keep the
 	// transport flags but strip the depth-limiting ones everywhere.
 	const branchTipRef = "refs/buildkite-agent/commit-verification-branch-tip"
-	branchRefspec := "+refs/heads/" + e.Branch + ":" + branchTipRef
-	fetchFlags, err := shellwords.Split(e.GitFetchFlags)
+	branchRefspec := "+refs/heads/" + a.Branch + ":" + branchTipRef
+	fetchFlags, err := shellwords.Split(a.GitFetchFlags)
 	if err != nil {
-		return pinnedCommit, fmt.Errorf("%w: unable to parse git-fetch-flags %q: %w", ErrCommitVerificationUnavailable, e.GitFetchFlags, err)
+		return pinnedCommit, fmt.Errorf("%w: unable to parse git-fetch-flags %q: %w", ErrCommitVerificationUnavailable, a.GitFetchFlags, err)
 	}
 	fetchFlags = stripShallowFetchFlags(stripRefSuppressingFetchFlags(fetchFlags))
 	fetchBranch := func(extraFlags ...string) error {
 		args := append([]string{"fetch"}, fetchFlags...)
 		args = append(args, extraFlags...)
 		args = append(args, "--", "origin", branchRefspec)
-		return e.shell.Command("git", args...).Run(ctx)
+		return a.shell.Command("git", args...).Run(ctx)
 	}
 	// The ref is internal to verification; don't leave it behind in the repo.
-	defer func() { _ = e.shell.Command("git", "update-ref", "-d", branchTipRef).Run(ctx) }()
+	defer func() { _ = a.shell.Command("git", "update-ref", "-d", branchTipRef).Run(ctx) }()
 
 	// Retry the branch-tip fetch a few times: it is the one network dependency the
 	// check adds, and a transient failure would otherwise degrade the whole check
@@ -141,11 +141,11 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
 		return fetchBranch()
 	})
 	if fetchErr != nil {
-		return pinnedCommit, fmt.Errorf("%w: unable to fetch branch %q: %w", ErrCommitVerificationUnavailable, e.Branch, fetchErr)
+		return pinnedCommit, fmt.Errorf("%w: unable to fetch branch %q: %w", ErrCommitVerificationUnavailable, a.Branch, fetchErr)
 	}
-	branchTip, err := e.shell.Command("git", "rev-parse", branchTipRef).RunAndCaptureStdout(ctx)
+	branchTip, err := a.shell.Command("git", "rev-parse", branchTipRef).RunAndCaptureStdout(ctx)
 	if err != nil {
-		return pinnedCommit, fmt.Errorf("%w: unable to resolve branch %q: %w", ErrCommitVerificationUnavailable, e.Branch, err)
+		return pinnedCommit, fmt.Errorf("%w: unable to resolve branch %q: %w", ErrCommitVerificationUnavailable, a.Branch, err)
 	}
 	branchTip = strings.TrimSpace(branchTip)
 
@@ -157,16 +157,16 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
 	// repository is no longer shallow; until then we deepen the branch and re-check.
 	for _, fetchFlag := range []string{"", "--deepen=50", "--unshallow"} {
 		if fetchFlag != "" {
-			e.shell.Commentf("Deepening checkout to verify commit (%s)...", fetchFlag)
+			a.shell.Commentf("Deepening checkout to verify commit (%s)...", fetchFlag)
 			if fetchErr := fetchBranch(fetchFlag); fetchErr != nil {
-				return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, e.Branch, fetchErr)
+				return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, a.Branch, fetchErr)
 			}
 		}
 
-		mergeBaseErr := e.shell.Command("git", "merge-base", "--is-ancestor", commit, branchTip).Run(ctx)
+		mergeBaseErr := a.shell.Command("git", "merge-base", "--is-ancestor", commit, branchTip).Run(ctx)
 		if mergeBaseErr == nil {
 			if resolveErr != nil {
-				resolved, err := gitResolveCommit(ctx, e.shell, "", commit)
+				resolved, err := gitResolveCommit(ctx, a.shell, "", commit)
 				if err != nil {
 					return "", fmt.Errorf("%w: unable to resolve verified commit %q: %w", ErrCommitVerificationUnavailable, commit, err)
 				}
@@ -177,26 +177,26 @@ func (e *Executor) checkCommitOnBranch(ctx context.Context) (string, error) {
 		// A non-exit error (e.g. git failed to spawn) tells us nothing about
 		// ancestry, so treat it as unavailable rather than a definitive failure.
 		if !shell.IsExitError(mergeBaseErr) {
-			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, e.Branch, mergeBaseErr)
+			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, a.Branch, mergeBaseErr)
 		}
 		exitCode := shell.ExitCode(mergeBaseErr)
 
-		shallow, shallowErr := e.shell.Command("git", "rev-parse", "--is-shallow-repository").RunAndCaptureStdout(ctx)
+		shallow, shallowErr := a.shell.Command("git", "rev-parse", "--is-shallow-repository").RunAndCaptureStdout(ctx)
 		if shallowErr != nil {
-			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, e.Branch, shallowErr)
+			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q: %w", ErrCommitVerificationUnavailable, commit, a.Branch, shallowErr)
 		}
 		if strings.TrimSpace(shallow) != "true" {
 			// Full history, so the result is now definitive.
 			if exitCode == 1 {
-				return pinnedCommit, fmt.Errorf("%w: commit %q is not on branch %q", ErrCommitVerificationFailed, commit, e.Branch)
+				return pinnedCommit, fmt.Errorf("%w: commit %q is not on branch %q", ErrCommitVerificationFailed, commit, a.Branch)
 			}
-			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q", ErrCommitVerificationUnavailable, commit, e.Branch)
+			return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q", ErrCommitVerificationUnavailable, commit, a.Branch)
 		}
 		// Still shallow, so deepen on the next iteration and re-check.
 	}
 
 	// All attempts exhausted, so verification is unavailable.
-	return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q after exhausting fetch strategies", ErrCommitVerificationUnavailable, commit, e.Branch)
+	return pinnedCommit, fmt.Errorf("%w: unable to verify commit %q on branch %q after exhausting fetch strategies", ErrCommitVerificationUnavailable, commit, a.Branch)
 }
 
 // looksLikeObjectID reports whether rev could be a full or abbreviated git
@@ -305,10 +305,10 @@ func isRefSuppressingFetchFlag(flag string) bool {
 
 // verifyCommit returns the pinned commit ID independently of whether its
 // ancestry was verified. A skipped check returns an empty pin and false.
-func (e *Executor) verifyCommit(ctx context.Context) (pinnedCommit string, verified bool, err error) {
-	switch e.GitCommitVerification {
+func (a *gitCheckoutAttempt) verifyCommit(ctx context.Context) (pinnedCommit string, verified bool, err error) {
+	switch a.GitCommitVerification {
 	case GitCommitVerificationOff:
-		e.shell.Commentf("Skipping commit verification: mode is off")
+		a.shell.Commentf("Skipping commit verification: mode is off")
 		return "", false, nil
 	case GitCommitVerificationStrict, GitCommitVerificationFailClosed, "":
 		// The zero value is treated as strict for programmatic ExecutorConfig
@@ -317,47 +317,47 @@ func (e *Executor) verifyCommit(ctx context.Context) (pinnedCommit string, verif
 	default:
 		return "", false, fmt.Errorf(
 			"invalid git commit verification mode %q (must be %q, %q or %q)",
-			e.GitCommitVerification,
+			a.GitCommitVerification,
 			GitCommitVerificationStrict,
 			GitCommitVerificationFailClosed,
 			GitCommitVerificationOff,
 		)
 	}
 
-	if reason := e.commitVerificationSkipReason(); reason != "" {
-		if e.GitCommitVerification == GitCommitVerificationFailClosed {
+	if reason := commitVerificationSkipReason(a.Commit, a.Branch, a.Tag, a.PullRequest, a.RefSpec); reason != "" {
+		if a.GitCommitVerification == GitCommitVerificationFailClosed {
 			return "", false, fmt.Errorf("%w: %s (fail-closed mode)", ErrCommitVerificationUnavailable, reason)
 		}
-		e.shell.Commentf("Skipping commit verification: %s", reason)
+		a.shell.Commentf("Skipping commit verification: %s", reason)
 		return "", false, nil
 	}
 
-	pinnedCommit, err = e.checkCommitOnBranch(ctx)
+	pinnedCommit, err = a.checkCommitOnBranch(ctx)
 	if err == nil {
 		return pinnedCommit, true, nil
 	}
 
-	if errors.Is(err, ErrCommitVerificationFailed) || e.GitCommitVerification == GitCommitVerificationFailClosed {
+	if errors.Is(err, ErrCommitVerificationFailed) || a.GitCommitVerification == GitCommitVerificationFailClosed {
 		return pinnedCommit, false, err
 	}
 
 	// Strict preserves the availability-first behavior for inconclusive checks.
-	e.shell.Warningf("%s", err)
+	a.shell.Warningf("%s", err)
 	return pinnedCommit, false, nil
 }
 
-func (e *Executor) commitVerificationSkipReason() string {
+func commitVerificationSkipReason(commit, branch, tag, pullRequest, refSpec string) string {
 	switch {
-	case e.Commit == "HEAD":
+	case commit == "HEAD":
 		return "commit is HEAD"
-	case e.Branch == "":
+	case branch == "":
 		return "no branch specified"
-	case e.Tag != "":
-		return fmt.Sprintf("tag build (%s)", e.Tag)
-	case e.PullRequest != "" && e.PullRequest != "false":
-		return fmt.Sprintf("pull request build (#%s)", e.PullRequest)
-	case e.RefSpec != "":
-		return fmt.Sprintf("custom refspec is set (%s)", e.RefSpec)
+	case tag != "":
+		return fmt.Sprintf("tag build (%s)", tag)
+	case pullRequest != "" && pullRequest != "false":
+		return fmt.Sprintf("pull request build (#%s)", pullRequest)
+	case refSpec != "":
+		return fmt.Sprintf("custom refspec is set (%s)", refSpec)
 	default:
 		return ""
 	}

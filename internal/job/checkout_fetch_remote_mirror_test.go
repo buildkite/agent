@@ -32,7 +32,7 @@ func TestFetchSourceExistingCheckoutRemoteMirrorHitSkipsCanonical(t *testing.T) 
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 	canonical.Close()
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -64,7 +64,7 @@ func TestFetchSourceExistingCheckoutPullRequestHeadHitSkipsCanonical(t *testing.
 	e.PipelineProvider = "github"
 	canonical.Close()
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -95,7 +95,7 @@ func TestFetchSourceExistingCheckoutPullRequestHeadMissFallsBackToCanonical(t *t
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
@@ -120,7 +120,7 @@ func TestFetchSourceExistingCheckoutRemoteMirrorMissLeavesStateUntouchedBeforeCa
 	worktreeBefore := gitOutputForRemoteCheckoutTest(t, checkout, "status", "--porcelain=v1", "--untracked-files=all")
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
@@ -159,7 +159,7 @@ func TestFetchSourceExistingCheckoutFilteredLagMissRetargetsPromisor(t *testing.
 	}
 
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	if err := e.fetchSource(t.Context(), true, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), true, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeMiss {
@@ -195,7 +195,7 @@ func TestPrepareRemoteMirrorFetchHonorsExplicitFilterFlags(t *testing.T) {
 		"-v --fi=tree:0",
 		"-v --fil=tree:0",
 	} {
-		got, err := e.prepareRemoteMirrorFetch(t.Context(), flags)
+		got, err := e.newGitCheckoutAttempt().prepareRemoteMirrorFetch(t.Context(), flags)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -244,7 +244,7 @@ func TestFetchSourceRepairsPreexistingMirrorPromisorOnMiss(t *testing.T) {
 	)
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirrorURL, commit)
 
-	if err := e.fetchSource(t.Context(), true, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), true, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote.origin.promisor", "true")
@@ -277,7 +277,7 @@ func TestFetchSourceMarkerFailureFallsBackToCanonical(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = os.Remove(configLock) })
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeError {
@@ -305,7 +305,7 @@ func TestFetchSourceLeavesUnmarkedUserPromisorUntouched(t *testing.T) {
 	)
 	e.GitSkipFetchExistingCommits = true
 
-	if err := e.fetchSource(t.Context(), false, nil); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, nil); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote."+userURL+".promisor", "true")
@@ -332,7 +332,7 @@ func TestFetchSourceLeavesSameURLUnmarkedUserPromisorUntouched(t *testing.T) {
 		commit,
 	)
 
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote."+mirrorURL+".promisor", "true")
@@ -371,7 +371,7 @@ func TestRepairInterruptedRemoteMirrorPromisorAfterURLRemoval(t *testing.T) {
 		strings.Repeat("a", 40),
 	)
 
-	if err := e.repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
+	if err := e.newGitCheckoutAttempt().repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
 		t.Fatalf("repairInterruptedRemoteMirrorPromisors() error = %v", err)
 	}
 	assertGitConfigForRemoteMirrorTest(t, checkout, "remote.origin.promisor", "true")
@@ -405,7 +405,7 @@ func TestRepairInterruptedRemoteMirrorPromisorClearsMarkerWithoutPromisor(t *tes
 		strings.Repeat("a", 40),
 	)
 
-	if err := e.repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
+	if err := e.newGitCheckoutAttempt().repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
 		t.Fatalf("repairInterruptedRemoteMirrorPromisors() error = %v", err)
 	}
 	if got := gitConfigForRemoteMirrorTest(t, checkout, remoteMirrorPromisorMarkerKey); got != "" {
@@ -433,7 +433,7 @@ func TestRepairInterruptedRemoteMirrorPromisorSupportsGitFile(t *testing.T) {
 		strings.Repeat("a", 40),
 	)
 
-	if err := e.repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
+	if err := e.newGitCheckoutAttempt().repairInterruptedRemoteMirrorPromisors(t.Context()); err != nil {
 		t.Fatalf("repairInterruptedRemoteMirrorPromisors() with gitfile error = %v", err)
 	}
 }
@@ -459,7 +459,7 @@ func TestResolveRemoteMirrorAttemptSkipsGitFileCheckout(t *testing.T) {
 	)
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
 
-	attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
+	attempt := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL)
 	if attempt.outcome != remoteMirrorOutcomeSkipped ||
 		attempt.skipReason != remoteMirrorSkipSeparateGitDir {
 		t.Errorf("resolveRemoteMirrorAttempt() = %+v, want separate-git-dir skip", attempt)
@@ -501,7 +501,7 @@ func TestFinishRemoteMirrorPromisorHidesURLCommandsInDebug(t *testing.T) {
 	}
 	e.shell = debugShell
 
-	if err := e.finishRemoteMirrorPromisor(t.Context(), mirrorURL); err != nil {
+	if err := e.newGitCheckoutAttempt().finishRemoteMirrorPromisor(t.Context(), mirrorURL); err != nil {
 		t.Fatalf("finishRemoteMirrorPromisor() error = %v", err)
 	}
 	if strings.Contains(logs.String(), mirrorURL) || strings.Contains(logs.String(), "secret") {
@@ -521,7 +521,7 @@ func TestSilentMirrorConfigFailureDoesNotExposeURL(t *testing.T) {
 		strings.Repeat("a", 40),
 	)
 
-	err := e.runSilentLocalGitConfig(t.Context(), "--remove-section", "remote."+mirrorURL)
+	err := e.newGitCheckoutAttempt().runSilentLocalGitConfig(t.Context(), "--remove-section", "remote."+mirrorURL)
 	if err == nil {
 		t.Fatal("runSilentLocalGitConfig() error = nil, want missing-section failure")
 	}
@@ -549,7 +549,7 @@ func TestFetchSourceExistingCheckoutRetargetsPromisorAndMaterialisesFromCanonica
 	}
 
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	if err := e.fetchSource(t.Context(), true, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), true, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -592,7 +592,7 @@ func TestFetchSourceExistingPartialCheckoutInheritsOriginFilter(t *testing.T) {
 	}
 
 	e, attempt := newExistingCheckoutRemoteMirrorExecutor(t, checkout, canonical.RepoURL("canonical"), mirror.RepoURL("mirror"), commit)
-	if err := e.fetchSource(t.Context(), false, &attempt); err != nil {
+	if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), false, &attempt); err != nil {
 		t.Fatalf("fetchSource() error = %v", err)
 	}
 	if attempt.outcome != remoteMirrorOutcomeHit {
@@ -634,7 +634,7 @@ func TestFetchSourceExistingCheckoutCancellationDoesNotFallback(t *testing.T) {
 		}
 	}()
 
-	err = e.fetchSource(ctx, true, &attempt)
+	err = e.newGitCheckoutAttempt().fetchSource(ctx, true, &attempt)
 	if !errors.Is(err, context.Canceled) {
 		t.Fatalf("fetchSource() error = %v, want context.Canceled", err)
 	}
@@ -675,7 +675,7 @@ func TestCheckoutCancellationCleanupFailureRemovesCheckout(t *testing.T) {
 	e.GitCleanFlags = "-fdq"
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", checkout)
 	e.shell.Env.Set("GIT_SSL_NO_VERIFY", "true")
-	if attempt := e.resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL); attempt.site != remoteMirrorSiteExistingCheckout {
+	if attempt := e.newGitCheckoutAttempt().resolveRemoteMirrorAttempt(0, e.GitRemoteMirrorURL); attempt.site != remoteMirrorSiteExistingCheckout {
 		t.Fatalf("resolveRemoteMirrorAttempt() = %+v, want existing checkout", attempt)
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
@@ -757,7 +757,7 @@ func TestFetchSourceExistingCheckoutMirrorFailureFallsBack(t *testing.T) {
 				commit,
 			)
 
-			if err := e.fetchSource(t.Context(), true, &attempt); err != nil {
+			if err := e.newGitCheckoutAttempt().fetchSource(t.Context(), true, &attempt); err != nil {
 				t.Fatalf("fetchSource() error = %v", err)
 			}
 			if attempt.outcome != tc.wantOutcome {
