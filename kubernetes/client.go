@@ -46,11 +46,12 @@ func (c *Client) Connect(ctx context.Context) (*RegisterResponse, error) {
 	if err != nil {
 		return nil, err
 	}
-	c.client = client
 	var resp RegisterResponse
-	if err := c.client.Call("Runner.Register", c.ID, &resp); err != nil {
+	if err := client.Call("Runner.Register", c.ID, &resp); err != nil {
+		_ = client.Close()
 		return nil, err
 	}
+	c.client = client
 	return &resp, nil
 }
 
