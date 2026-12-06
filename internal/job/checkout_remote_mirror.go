@@ -210,16 +210,14 @@ func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remot
 }
 
 func (a *gitCheckoutAttempt) checkoutAlreadyExists() bool {
-	checkoutPath, ok := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	return ok && osutil.FileExists(filepath.Join(checkoutPath, ".git"))
+	return a.checkoutPath != "" && osutil.FileExists(filepath.Join(a.checkoutPath, ".git"))
 }
 
 func (a *gitCheckoutAttempt) checkoutUsesGitFile() bool {
-	checkoutPath, ok := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	if !ok {
+	if a.checkoutPath == "" {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(checkoutPath, ".git"))
+	info, err := os.Stat(filepath.Join(a.checkoutPath, ".git"))
 	return err == nil && !info.IsDir()
 }
 

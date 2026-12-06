@@ -65,12 +65,11 @@ func (a *gitCheckoutAttempt) prepareGitSSHKey() (sshKeyPath string, cleanup func
 		return "", nil, nil
 	}
 
-	checkoutPath, exists := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	if !exists || checkoutPath == "" {
+	if a.checkoutPath == "" {
 		return "", nil, errors.New("BUILDKITE_BUILD_CHECKOUT_PATH is not set")
 	}
 
-	parentDir := filepath.Dir(checkoutPath)
+	parentDir := filepath.Dir(a.checkoutPath)
 	if err := os.MkdirAll(parentDir, 0o700); err != nil {
 		return "", nil, fmt.Errorf("creating ssh key parent directory %q: %w", parentDir, err)
 	}

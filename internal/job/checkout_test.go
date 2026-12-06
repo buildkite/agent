@@ -121,6 +121,33 @@ func TestDefaultCheckoutPhaseKeepsResultsOnCheckoutFailure(t *testing.T) {
 	}
 }
 
+// A successful attempt applies the mirror it used, even when that is no mirror,
+// and the full SHA of an abbreviated commit.
+func TestDefaultCheckoutPhaseAppliesMirrorAndResolvedCommit(t *testing.T) {
+	sh := shell.NewTestShell(t)
+	e := &Executor{shell: sh, ExecutorConfig: ExecutorConfig{
+		Branch:               "feature-branch",
+		GitCleanFlags:        "-fdx",
+		GitMirrorsPath:       shortTempDir(t),
+		GitMirrorsSkipUpdate: true, // with no mirror yet, the mirror step uses none
+	}}
+	_, commit := setupCheckoutTestRepo(t, e, "checkout-applies-results")
+	e.Commit = commit[:12]
+	sh.Env.Set("BUILDKITE_COMMIT", e.Commit)
+	sh.Env.Set("BUILDKITE_AGENT_ACCESS_TOKEN", "token")
+	sh.Env.Set("BUILDKITE_REPO_MIRROR", "stale-from-previous-attempt")
+
+	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+		t.Fatalf("defaultCheckoutPhase() = %v, want nil", err)
+	}
+	if mirror, ok := sh.Env.Get("BUILDKITE_REPO_MIRROR"); !ok || mirror != "" {
+		t.Errorf("BUILDKITE_REPO_MIRROR = %q (set=%t), want set and empty", mirror, ok)
+	}
+	if got := sh.Env.GetString("BUILDKITE_COMMIT", ""); got != commit {
+		t.Errorf("BUILDKITE_COMMIT = %q, want %q", got, commit)
+	}
+}
+
 // A missing PR head must not prevent fetching the build commit, including when
 // it is hidden from all advertised refs (as can happen with fork PRs).
 func TestDefaultCheckoutPhaseMissingPRHead(t *testing.T) {
