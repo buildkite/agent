@@ -4,25 +4,31 @@
 # front of the template's cache_key, so caches built from the same template keep
 # separate entries. A cache that sets its own cache_key or target_paths replaces
 # the template's value for that field.
+#
+# The templates follow the Buildkite Cache docs: key on the platform and the
+# lockfile, mark the part before the lockfile checksum with fallback_limit so a
+# lockfile change restores the previous dependencies, and cache a dependency or
+# package manager download directory.
 templates:
-  # Restores the newest node_modules for the same OS and architecture when
-  # the lockfile changes.
-  node-yarn:
-    cache_key:
-      - { agent: os }
-      - { agent: arch, fallback_limit: true }
-      - { checksum: yarn.lock }
-    target_paths:
-      - node_modules
-
   node-npm:
     cache_key:
       - { agent: os }
       - { agent: arch, fallback_limit: true }
       - { checksum: package-lock.json }
     target_paths:
-      - node_modules
+      - ~/.npm
 
+  # Yarn Classic's download cache on Linux. Yarn 2 and later store it elsewhere,
+  # so set target_paths to the output of `yarn config get cacheFolder`.
+  node-yarn:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: yarn.lock }
+    target_paths:
+      - ~/.cache/yarn
+
+  # Bundler installs here when BUNDLE_PATH is vendor/bundle.
   ruby:
     cache_key:
       - { agent: os }
@@ -31,54 +37,36 @@ templates:
     target_paths:
       - vendor/bundle
 
-  # The Go templates cache Go's default module and build cache directories on
-  # Linux. Set GOMODCACHE and GOCACHE (and GOLANGCI_LINT_CACHE for go-lint) to
-  # these paths on other platforms, or set target_paths. Set GO_CACHE_VERSION to
-  # the output of `go env GOVERSION`; every change to go.mod, go.sum or a .go
-  # file saves a new entry, and a restore falls back to the newest entry built
-  # by the same Go version.
-  #
-  # go-build and go-test are the same. Give build and test jobs separate caches,
-  # because they leave different artifacts in the build cache.
-  go-build:
+  # Go's default module and build cache directories on Linux. On other
+  # platforms, point GOMODCACHE and GOCACHE at these paths or set target_paths.
+  # Give build and test jobs separate caches, because they leave different
+  # artifacts in the build cache.
+  go:
     cache_key:
       - { agent: os }
-      - { agent: arch }
-      - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: ["go.{mod,sum}", "**/*.go"] }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: "go.{mod,sum}" }
     target_paths:
       - ~/go/pkg/mod
       - ~/.cache/go-build
 
-  go-test:
-    cache_key:
-      - { agent: os }
-      - { agent: arch }
-      - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: ["go.{mod,sum}", "**/*.go"] }
-    target_paths:
-      - ~/go/pkg/mod
-      - ~/.cache/go-build
-
+  # The go template plus golangci-lint's default cache directory on Linux. It's
+  # separate because save fails when a target path doesn't exist.
   go-lint:
     cache_key:
       - { agent: os }
-      - { agent: arch }
-      - { env: GO_CACHE_VERSION, fallback_limit: true }
-      - { checksum: ["go.{mod,sum}", "**/*.go"] }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: "go.{mod,sum}" }
     target_paths:
       - ~/go/pkg/mod
       - ~/.cache/go-build
       - ~/.cache/golangci-lint
 
-  # Caches mise's default data directory, which holds the installed tools. Set
-  # MISE_VERSION to the mise version you install. Every part is mandatory, so a
-  # change to mise.toml or mise.lock never restores tools from another config.
+  # mise's default data directory on Linux, which holds the installed tools.
   mise:
     cache_key:
       - { agent: os }
-      - { agent: arch }
-      - { env: MISE_VERSION }
+      - { agent: arch, fallback_limit: true }
       - { checksum: "mise.{toml,lock}" }
     target_paths:
       - ~/.local/share/mise

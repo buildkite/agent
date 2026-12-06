@@ -49,7 +49,7 @@ func TestExpandCacheConfiguration_Templates(t *testing.T) {
 				{Source: SourceAgent, Arg: "arch", FallbackLimit: true},
 				{Source: SourceChecksum, Patterns: []string{"yarn.lock"}},
 			},
-			TargetPaths: []string{"node_modules"},
+			TargetPaths: []string{"~/.cache/yarn"},
 		},
 		{
 			Name:     "gems",
@@ -66,7 +66,7 @@ func TestExpandCacheConfiguration_Templates(t *testing.T) {
 			Name:        "npm",
 			Template:    "node-npm",
 			CacheKey:    []KeyPart{{Source: SourceLiteral, Arg: "npm-v2"}},
-			TargetPaths: []string{"node_modules"},
+			TargetPaths: []string{"~/.npm"},
 		},
 		{
 			Name:        "plain",
@@ -97,7 +97,7 @@ func TestExpandCacheConfiguration_UnknownTemplate(t *testing.T) {
 // checkout containing the files it hashes.
 func TestExpandCacheConfiguration_BuiltInTemplatesResolve(t *testing.T) {
 	dir := t.TempDir()
-	for _, name := range []string{"yarn.lock", "package-lock.json", "Gemfile.lock", "go.mod", "cmd/main.go", "mise.toml"} {
+	for _, name := range []string{"yarn.lock", "package-lock.json", "Gemfile.lock", "go.mod", "mise.toml"} {
 		path := filepath.Join(dir, name)
 		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 			t.Fatalf("os.MkdirAll(%q) error = %v, want nil", filepath.Dir(path), err)
@@ -108,7 +108,7 @@ func TestExpandCacheConfiguration_BuiltInTemplatesResolve(t *testing.T) {
 	}
 	t.Chdir(dir)
 
-	templates := []string{"node-yarn", "node-npm", "ruby", "go-build", "go-test", "go-lint", "mise"}
+	templates := []string{"node-yarn", "node-npm", "ruby", "go", "go-lint", "mise"}
 	for _, template := range templates {
 		t.Run(template, func(t *testing.T) {
 			caches, err := ExpandCacheConfiguration([]Cache{{Name: "example", Template: template}})
