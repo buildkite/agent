@@ -9,6 +9,34 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+// cacheTemplatesHelp is shared by the cache save and restore help text.
+const cacheTemplatesHelp = `A cache can set template instead of writing its own cache_key and target_paths.
+The built-in templates are node-yarn, node-npm, ruby, go-build, go-test, go-lint
+and mise. A template's cache_key starts with the cache's name, so caches that use
+the same template keep separate entries. Setting cache_key or target_paths on the
+cache replaces the template's value for that field:
+
+    caches:
+      - name: node
+        template: node-yarn
+      - name: go_test
+        template: go-test
+      - name: gems
+        template: ruby
+        target_paths:
+          - vendor/gems
+
+The node-yarn, node-npm and ruby templates key on the OS, architecture and
+lockfile, and fall back to the newest entry for the same OS and architecture.
+The Go templates cache ~/go/pkg/mod and ~/.cache/go-build (go-lint adds
+~/.cache/golangci-lint), key on the OS, architecture, GO_CACHE_VERSION and the
+checksum of go.mod, go.sum and every .go file, and fall back to the newest entry
+for the same GO_CACHE_VERSION. Set GO_CACHE_VERSION to the output of
+'go env GOVERSION', and on other platforms point GOMODCACHE, GOCACHE and
+GOLANGCI_LINT_CACHE at those paths. The mise template caches ~/.local/share/mise
+and keys on the OS, architecture, MISE_VERSION, mise.toml and mise.lock, with
+no fallback.`
+
 // CacheConfig includes cache-related shared options for easy inclusion across
 // cache command config structs (via embedding).
 type CacheConfig struct {
