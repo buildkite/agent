@@ -9,13 +9,13 @@ import (
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v3/jwk"
 )
 
 func TestVerifyJobPreservesSignedMixedCaseEnvNames(t *testing.T) {
 	t.Parallel()
 
-	key, err := jwk.Import[jwk.Key]([]byte("synthetic-signing-key-with-32-bytes-or-more"))
+	key, err := jwk.Import([]byte("synthetic-signing-key-with-32-bytes-or-more"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,7 +74,7 @@ func TestVerifyJobPreservesSignedMixedCaseEnvNames(t *testing.T) {
 func TestVerifyJobComparesWindowsPluginAliasWithSignedStep(t *testing.T) {
 	t.Parallel()
 
-	key, err := jwk.Import[jwk.Key]([]byte("synthetic-signing-key-with-32-bytes-or-more"))
+	key, err := jwk.Import([]byte("synthetic-signing-key-with-32-bytes-or-more"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,7 +144,7 @@ func TestVerifyJobComparesWindowsPluginAliasWithSignedStep(t *testing.T) {
 func TestVerifyJobBindsSignedArtifactPathsToUpload(t *testing.T) {
 	t.Parallel()
 
-	key, err := jwk.Import[jwk.Key]([]byte("synthetic-signing-key-with-32-bytes-or-more"))
+	key, err := jwk.Import([]byte("synthetic-signing-key-with-32-bytes-or-more"))
 	if err != nil {
 		t.Fatal(err)
 	}
