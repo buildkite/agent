@@ -1,13 +1,16 @@
 package awssigner_test
 
 import (
+	"crypto"
 	"crypto/ecdsa"
 	"crypto/elliptic"
+	"crypto/mldsa"
 	"crypto/rand"
 	"crypto/x509"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
@@ -16,9 +19,9 @@ import (
 	awssigner "github.com/buildkite/agent/v4/internal/cryptosigner/aws"
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jws"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jws"
 )
 
 func TestKMSSignedStepKeyID(t *testing.T) {
@@ -66,17 +69,26 @@ func TestKMSSignedStepKeyID(t *testing.T) {
 
 func TestKMSSignsVerifiableSteps(t *testing.T) {
 	const arn = "arn:aws:kms:us-east-1:111122223333:key/1234abcd-12ab-34cd-56ef-1234567890ab"
+	newECDSA := func(curve elliptic.Curve) func() (crypto.Signer, error) {
+		return func() (crypto.Signer, error) { return ecdsa.GenerateKey(curve, rand.Reader) }
+	}
+	newMLDSA := func(params mldsa.Parameters) func() (crypto.Signer, error) {
+		return func() (crypto.Signer, error) { return mldsa.GenerateKey(params) }
+	}
+
 	for _, tc := range []struct {
 		keySpec, signingAlg string
-		curve               elliptic.Curve
+		newKey              func() (crypto.Signer, error)
 		want                jwa.SignatureAlgorithm
 	}{
-		{"ECC_NIST_P256", "ECDSA_SHA_256", elliptic.P256(), jwa.ES256()},
-		{"ECC_NIST_P384", "ECDSA_SHA_384", elliptic.P384(), jwa.ES384()},
-		{"ECC_NIST_P521", "ECDSA_SHA_512", elliptic.P521(), jwa.ES512()},
+		{"ECC_NIST_P256", "ECDSA_SHA_256", newECDSA(elliptic.P256()), jwa.ES256()},
+		{"ECC_NIST_P384", "ECDSA_SHA_384", newECDSA(elliptic.P384()), jwa.ES384()},
+		{"ECC_NIST_P521", "ECDSA_SHA_512", newECDSA(elliptic.P521()), jwa.ES512()},
+		{"ML_DSA_65", "ML_DSA_SHAKE_256", newMLDSA(mldsa.MLDSA65()), jwa.MLDSA65()},
+		{"ML_DSA_87", "ML_DSA_SHAKE_256", newMLDSA(mldsa.MLDSA87()), jwa.MLDSA87()},
 	} {
 		t.Run(tc.keySpec, func(t *testing.T) {
-			priv, err := ecdsa.GenerateKey(tc.curve, rand.Reader)
+			priv, err := tc.newKey()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -84,7 +96,8 @@ func TestKMSSignsVerifiableSteps(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			step := &pipeline.CommandStep{Command: "echo hello"}
+			// Bigger than the 4096 bytes KMS accepts as a raw ML-DSA message.
+			step := &pipeline.CommandStep{Command: strings.Repeat("echo hello\n", 500)}
 			if err := signature.SignSteps(t.Context(), pipeline.Steps{step}, signer, "repo"); err != nil {
 				t.Fatal(err)
 			}
@@ -92,7 +105,7 @@ func TestKMSSignsVerifiableSteps(t *testing.T) {
 				t.Errorf("signature algorithm = %q, want %q", step.Signature.Algorithm, tc.want)
 			}
 
-			pub, err := jwk.Import(&priv.PublicKey)
+			pub, err := jwk.Import[jwk.Key](priv.Public())
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -107,7 +120,10 @@ func TestKMSSignsVerifiableSteps(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := signature.VerifyStep(t.Context(), step, set, "repo"); err != nil {
-				t.Errorf("VerifyStep() error = %v, want success", err)
+				t.Errorf("VerifyStep(public JWKS) error = %v, want success", err)
+			}
+			if err := signature.VerifyStep(t.Context(), step, signer, "repo"); err != nil {
+				t.Errorf("VerifyStep(KMS signer) error = %v, want success", err)
 			}
 		})
 	}
@@ -115,10 +131,11 @@ func TestKMSSignsVerifiableSteps(t *testing.T) {
 
 // fakeKMS returns a KMS client backed by a server that holds priv under the
 // given key spec. It only accepts requests for keyRef, only signs with
-// signingAlg, and reports keyARN from GetPublicKey and signingARN from Sign.
-func fakeKMS(t *testing.T, priv *ecdsa.PrivateKey, keySpec, signingAlg, keyRef, keyARN, signingARN string) *kms.Client {
+// signingAlg, digests or ML-DSA μ values, and reports keyARN from GetPublicKey
+// and signingARN from Sign.
+func fakeKMS(t *testing.T, priv crypto.Signer, keySpec, signingAlg, keyRef, keyARN, signingARN string) *kms.Client {
 	t.Helper()
-	der, err := x509.MarshalPKIXPublicKey(&priv.PublicKey)
+	der, err := x509.MarshalPKIXPublicKey(priv.Public())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,6 +143,7 @@ func fakeKMS(t *testing.T, priv *ecdsa.PrivateKey, keySpec, signingAlg, keyRef, 
 		var req struct {
 			KeyID            string
 			Message          []byte
+			MessageType      string
 			SigningAlgorithm string
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil || req.KeyID != keyRef {
@@ -141,7 +159,19 @@ func fakeKMS(t *testing.T, priv *ecdsa.PrivateKey, keySpec, signingAlg, keyRef, 
 				http.Error(w, "unexpected signing algorithm "+req.SigningAlgorithm, http.StatusBadRequest)
 				return
 			}
-			sig, err := ecdsa.SignASN1(rand.Reader, priv, req.Message)
+			var sig []byte
+			var err error
+			switch priv := priv.(type) {
+			case *ecdsa.PrivateKey:
+				sig, err = ecdsa.SignASN1(rand.Reader, priv, req.Message)
+			case *mldsa.PrivateKey:
+				// Like KMS, only accept a μ value, not a raw message.
+				if req.MessageType != "EXTERNAL_MU" {
+					http.Error(w, "unexpected message type "+req.MessageType, http.StatusBadRequest)
+					return
+				}
+				sig, err = priv.Sign(nil, req.Message, crypto.MLDSAMu)
+			}
 			if err != nil {
 				t.Error(err)
 				w.WriteHeader(http.StatusInternalServerError)
