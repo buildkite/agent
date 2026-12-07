@@ -58,6 +58,12 @@ var (
 		Sources: cli.EnvVars("BUILDKITE_NO_HTTP2"),
 	}
 
+	NoJobTimingsFlag = &cli.BoolFlag{
+		Name:    "no-job-timings",
+		Usage:   "Disable job timing reports to Buildkite (default: false)",
+		Sources: cli.EnvVars("BUILDKITE_NO_JOB_TIMINGS"),
+	}
+
 	DebugFlag = &cli.BoolFlag{
 		Name:    "debug",
 		Usage:   "Enable debug mode. Synonym for ′--log-level debug′. Takes precedence over ′--log-level′ (default: false)",

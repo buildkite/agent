@@ -31,6 +31,26 @@ func TestAgentStartFeatures_OpenTelemetryTracing(t *testing.T) {
 	}
 }
 
+func TestAgentStartFeatures_JobTimings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		config AgentStartConfig
+		want   bool
+	}{
+		{name: "supported without customer tracing", want: true},
+		{name: "operator opt-out", config: AgentStartConfig{NoJobTimings: true}},
+		{name: "feature reporting disabled", config: AgentStartConfig{NoFeatureReporting: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			features := tc.config.Features(t.Context())
+			if got := slices.Contains(features, "job-timings"); got != tc.want {
+				t.Errorf("Features() = %v, want job-timings = %t", features, tc.want)
+			}
+		})
+	}
+}
+
 func setupHooksPath(t *testing.T) (string, func()) {
 	t.Helper()
 

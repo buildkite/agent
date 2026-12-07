@@ -486,10 +486,18 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// since it's not a real plugin. agent-stack-k8s reads it but we have no
 	// need for it. Supplying it when not using agent-stack-k8s is a mistake
 	// but not one worth preventing.
+	timingInstructions := r.conf.Job.JobTimings
 	if pluginsJSON := env["BUILDKITE_PLUGINS"]; pluginsJSON != "" && r.conf.Executor == ExecutorKubernetes {
-		filtered, err := removeKubernetesPlugin([]byte(pluginsJSON))
+		filtered, positions, err := removeKubernetesPlugin([]byte(pluginsJSON))
 		if err != nil {
 			r.agentLogger.Errorf("Invalid BUILDKITE_PLUGINS: %v", err)
+		}
+		if timingInstructions != nil {
+			instructions := *timingInstructions
+			instructions.PluginIndices = slices.DeleteFunc(positions, func(index int) bool {
+				return !slices.Contains(timingInstructions.PluginIndices, index)
+			})
+			timingInstructions = &instructions
 		}
 		if string(filtered) == "" {
 			delete(env, "BUILDKITE_PLUGINS")
@@ -508,6 +516,21 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	}
 	setEnv("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", strings.Join(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, ","))
 	setEnv("BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES", fmt.Sprint(r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables))
+
+	// Only accept timing instructions from the API response. An operator's
+	// opt-out cannot be relaxed by job environment variables.
+	maps.DeleteFunc(env, func(name, _ string) bool {
+		return strings.EqualFold(name, "BUILDKITE_JOB_TIMINGS")
+	})
+	setEnv("BUILDKITE_JOB_TIMINGS", "")
+	noJobTimings := r.conf.AgentConfiguration.NoJobTimings || normalizedJobEnv.GetBool("BUILDKITE_NO_JOB_TIMINGS", false)
+	setEnv("BUILDKITE_NO_JOB_TIMINGS", strconv.FormatBool(noJobTimings))
+	if timingInstructions != nil && !noJobTimings {
+		instructions, err := json.Marshal(timingInstructions)
+		if err == nil {
+			setEnv("BUILDKITE_JOB_TIMINGS", string(instructions))
+		}
+	}
 
 	// For some checkout env vars, we allow the Job env (if present) to have
 	// higher precedence than the agent configuration, unless the checkout-override
@@ -936,19 +959,26 @@ func truncateEnv(l logger.Logger, env map[string]string, key string, max int) er
 // removeKubernetesPlugin removes the Kubernetes plugin from a BUILDKITE_PLUGINS
 // JSON value. It returns nil if no plugins remain, so callers can unset the
 // variable rather than leave an empty list that still counts as having plugins.
-func removeKubernetesPlugin(pluginsJSON []byte) ([]byte, error) {
+// The returned positions identify the remaining plugins in the original list.
+func removeKubernetesPlugin(pluginsJSON []byte) ([]byte, []int, error) {
 	var plugins []map[string]json.RawMessage
 	if err := json.Unmarshal(pluginsJSON, &plugins); err != nil {
-		return pluginsJSON, err
+		return pluginsJSON, nil, err
 	}
-	plugins = slices.DeleteFunc(plugins, func(plugin map[string]json.RawMessage) bool {
-		_, isK8sPlugin := plugin["github.com/buildkite-plugins/kubernetes-buildkite-plugin"]
-		return isK8sPlugin
-	})
-	if len(plugins) == 0 {
-		return nil, nil
+	filtered := plugins[:0]
+	var positions []int
+	for index, plugin := range plugins {
+		if _, isK8sPlugin := plugin["github.com/buildkite-plugins/kubernetes-buildkite-plugin"]; isK8sPlugin {
+			continue
+		}
+		filtered = append(filtered, plugin)
+		positions = append(positions, index)
 	}
-	return json.Marshal(plugins)
+	if len(filtered) == 0 {
+		return nil, positions, nil
+	}
+	encoded, err := json.Marshal(filtered)
+	return encoded, positions, err
 }
 
 type LogWriter struct {

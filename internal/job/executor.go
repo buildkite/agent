@@ -78,6 +78,9 @@ type Executor struct {
 	// Plugins to use
 	plugins []*plugin.Plugin
 
+	// Original configured positions, retained when Kubernetes filters a plugin out.
+	jobTimingPluginIndices []int
+
 	// Plugin checkouts from the plugin phases
 	pluginCheckouts         []*pluginCheckout
 	pluginCheckoutsReversed []*pluginCheckout
@@ -213,6 +216,9 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	span, ctx, stopper := e.startTracing(ctx)
 	defer stopper()
 	defer func() { tracetools.FinishWithError(span, retErr) }()
+
+	finishTimings, ctx := e.startJobTimings(ctx)
+	defer finishTimings()
 
 	// Listen for cancellation. Once ctx is cancelled, some tasks can run
 	// afterwards during the signal grace period. These use graceCtx.
@@ -491,6 +497,7 @@ type HookConfig struct {
 	Env            *env.Environment
 	SpanAttributes map[string]string
 	PluginName     string
+	PluginIndex    *int
 
 	// PluginID is the plugin's short name, such as docker-compose, for
 	// program status record ids.
@@ -501,7 +508,8 @@ type HookConfig struct {
 func (e *Executor) executeHook(ctx context.Context, hookCfg HookConfig) (retErr error) {
 	id := hookStatusID(hookCfg)
 	spanName := fmt.Sprintf("%s %s hook", hookCfg.Scope, hookCfg.Name)
-	span, ctx := tracetools.StartSpanFromContext(ctx, spanName, e.TracingBackend)
+	timingHook := api.JobTimingHook{Name: hookCfg.Name, Scope: hookCfg.Scope, PluginIndex: hookCfg.PluginIndex}
+	span, ctx := tracetools.StartHookSpanFromContext(ctx, spanName, e.TracingBackend, timingHook)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 	if e.status != nil {
 		span.SetAttributes(attribute.String("buildkite.program_status.id", id))

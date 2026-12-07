@@ -254,6 +254,10 @@ type ExecutorConfig struct {
 	// Whether to emit visible job process output as OTLP log records.
 	JobLogsOTLP bool
 
+	// Backend-provided timing instructions, captured before hooks run.
+	JobTimings   string
+	NoJobTimings bool
+
 	// The warnings that have been disabled by the user
 	DisabledWarnings []string
 

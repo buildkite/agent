@@ -126,6 +126,8 @@ type BootstrapConfig struct {
 	TracingTraceState                       string        `cli:"tracing-tracestate"`
 	NoJobAPI                                bool          `cli:"no-job-api"`
 	JobLogsOTLP                             bool          `cli:"job-logs-otlp"`
+	JobTimings                              string        `cli:"job-timings"`
+	NoJobTimings                            bool          `cli:"no-job-timings"`
 	DisableWarningsFor                      []string      `cli:"disable-warnings-for" normalize:"list"`
 	CheckoutAttempts                        int           `cli:"checkout-attempts"`
 }
@@ -414,6 +416,13 @@ var BootstrapCommand = &cli.Command{
 			Usage:   "Export job logs directly as OpenTelemetry log records using the OTEL_EXPORTER_OTLP_LOGS_* / OTEL_EXPORTER_OTLP_* environment configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_JOB_LOGS_OTLP"),
 		},
+		&cli.StringFlag{
+			Name:    "job-timings",
+			Usage:   "Backend-provided job timing instructions",
+			Sources: cli.EnvVars("BUILDKITE_JOB_TIMINGS"),
+			Hidden:  true,
+		},
+		NoJobTimingsFlag,
 		&cli.StringSliceFlag{
 			Name:    "disable-warnings-for",
 			Usage:   "A list of warning IDs to disable",
@@ -562,6 +571,8 @@ var BootstrapCommand = &cli.Command{
 			TracingTraceState:            cfg.TracingTraceState,
 			JobAPI:                       !cfg.NoJobAPI,
 			JobLogsOTLP:                  cfg.JobLogsOTLP,
+			JobTimings:                   cfg.JobTimings,
+			NoJobTimings:                 cfg.NoJobTimings,
 			DisabledWarnings:             cfg.DisableWarningsFor,
 			Secrets:                      cfg.Secrets,
 			CheckoutAttempts:             cfg.CheckoutAttempts,
