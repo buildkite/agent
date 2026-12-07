@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
+	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
@@ -698,4 +700,47 @@ func TestS3Blob_Stat(t *testing.T) {
 			t.Errorf("Stat err = %v, want a non-ErrBlobNotFound error", err)
 		}
 	})
+}
+
+func TestS3ClientSendsUnsignedAcceptEncoding(t *testing.T) {
+	var gotAuth, gotAcceptEncoding []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotAuth = append(gotAuth, r.Header.Get("Authorization"))
+		gotAcceptEncoding = append(gotAcceptEncoding, r.Header.Get("Accept-Encoding"))
+		_, _ = w.Write([]byte("hello"))
+	}))
+	t.Cleanup(srv.Close)
+
+	cfg := aws.Config{
+		Credentials: credentials.NewStaticCredentialsProvider("AKIDEXAMPLE", "secret", ""),
+	}
+	opts := &Options{Bucket: "bucket", Region: "us-east-1", S3Endpoint: srv.URL, UsePathStyle: true}
+	client := newS3Client(cfg, opts, srv.Client())
+
+	out, err := client.GetObject(t.Context(), &s3.GetObjectInput{
+		Bucket: aws.String("bucket"),
+		Key:    aws.String("key"),
+	})
+	if err != nil {
+		t.Fatalf("GetObject() error = %v", err)
+	}
+	_ = out.Body.Close()
+
+	if len(gotAuth) != 1 {
+		t.Fatalf("server got %d requests, want 1", len(gotAuth))
+	}
+	_, signedHeaders, ok := strings.Cut(gotAuth[0], "SignedHeaders=")
+	if !ok {
+		t.Fatalf("Authorization header %q has no SignedHeaders", gotAuth[0])
+	}
+	signedHeaders, _, _ = strings.Cut(signedHeaders, ",")
+	if !strings.Contains(signedHeaders, "host") {
+		t.Errorf("SignedHeaders = %q, want it to include host", signedHeaders)
+	}
+	if strings.Contains(signedHeaders, "accept-encoding") {
+		t.Errorf("SignedHeaders = %q, want it to exclude accept-encoding", signedHeaders)
+	}
+	if got, want := gotAcceptEncoding[0], "identity"; got != want {
+		t.Errorf("Accept-Encoding = %q, want %q", got, want)
+	}
 }
