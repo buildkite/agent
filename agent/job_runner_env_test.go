@@ -111,18 +111,52 @@ func TestCreateEnvironmentGitAccelerator(t *testing.T) {
 	// still override it.
 	t.Setenv("BUILDKITE_GIT_ACCELERATOR_URL", "https://ambient.example")
 
-	for _, conf := range []AgentConfiguration{
-		{GitAcceleratorURL: "https://cache.example.com", GitAcceleratorHosts: []string{"github.com", "git.example.com"}},
-		{},
-	} {
-		t.Run(conf.GitAcceleratorURL, func(t *testing.T) {
-			r := controlPlaneTestRunner(t, map[string]string{
-				"BUILDKITE_GIT_ACCELERATOR_URL":   "https://job.example",
-				"buildkite_git_accelerator_url":   "https://job.example",
-				"BUILDKITE_GIT_ACCELERATOR_HOSTS": "job.example",
-				"Buildkite_Git_Accelerator_Hosts": "job.example",
-			}, conf)
-			got, err := r.createEnvironment(t.Context())
+	jobEnv := map[string]string{
+		"BUILDKITE_GIT_ACCELERATOR_URL":   "https://job.example",
+		"buildkite_git_accelerator_url":   "https://job.example",
+		"BUILDKITE_GIT_ACCELERATOR_HOSTS": "job.example",
+	}
+	configured := AgentConfiguration{GitAcceleratorURL: "https://cache.example.com", GitAcceleratorHosts: []string{"github.com", "git.example.com"}}
+	tests := []struct {
+		name       string
+		experiment bool
+		conf       AgentConfiguration
+		jobEnv     map[string]string
+		want       []string
+	}{
+		{
+			name:       "configured",
+			experiment: true,
+			conf:       configured,
+			want: []string{
+				"BUILDKITE_GIT_ACCELERATOR_HOSTS=github.com,git.example.com",
+				"BUILDKITE_GIT_ACCELERATOR_URL=https://cache.example.com",
+			},
+		},
+		{
+			name:       "unconfigured",
+			experiment: true,
+			want:       []string{"BUILDKITE_GIT_ACCELERATOR_HOSTS=", "BUILDKITE_GIT_ACCELERATOR_URL="},
+		},
+		{
+			// Bootstrap ignores the settings, so jobs see no new variables.
+			name:   "experiment off",
+			conf:   configured,
+			jobEnv: map[string]string{"BUILDKITE_GIT_ACCELERATOR_URL": "https://job.example"},
+			want:   []string{"BUILDKITE_GIT_ACCELERATOR_URL=https://job.example"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			env := jobEnv
+			if tc.jobEnv != nil {
+				env = tc.jobEnv
+			}
+			got, err := controlPlaneTestRunner(t, env, tc.conf).createEnvironment(ctx)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -133,12 +167,44 @@ func TestCreateEnvironmentGitAccelerator(t *testing.T) {
 				}
 			}
 			slices.Sort(entries)
-			want := []string{
-				"BUILDKITE_GIT_ACCELERATOR_HOSTS=" + strings.Join(conf.GitAcceleratorHosts, ","),
-				"BUILDKITE_GIT_ACCELERATOR_URL=" + conf.GitAcceleratorURL,
-			}
-			if diff := cmp.Diff(want, entries); diff != "" {
+			if diff := cmp.Diff(tc.want, entries); diff != "" {
 				t.Errorf("accelerator env (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestCreateEnvironmentDroppedRemoteMirrorFallback(t *testing.T) {
+	conf := AgentConfiguration{
+		AllowedRepositories: []*regexp.Regexp{regexp.MustCompile(`^https://(github|gitlab)\.com/`)},
+		GitAcceleratorURL:   "https://cache.example.com",
+		GitAcceleratorHosts: []string{"github.com"},
+	}
+	tests := []struct {
+		repository string
+		experiment bool
+		want       string
+	}{
+		{repository: "https://github.com/acme/app.git", experiment: true, want: "Git accelerator"},
+		{repository: "https://gitlab.com/acme/app.git", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app.git", want: "canonical repository"},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprint(tc.repository, tc.experiment), func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			r := controlPlaneTestRunner(t, map[string]string{
+				"BUILDKITE_REPO":                  tc.repository,
+				"BUILDKITE_GIT_REMOTE_MIRROR_URL": "https://mirror.example/acme/app.git",
+			}, conf)
+			if _, err := r.createEnvironment(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r.droppedRemoteMirrorURL == "" || r.droppedRemoteMirrorFallback != tc.want {
+				t.Errorf("dropped mirror %q, fallback %q; want the mirror dropped and %q", r.droppedRemoteMirrorURL, r.droppedRemoteMirrorFallback, tc.want)
 			}
 		})
 	}

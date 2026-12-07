@@ -114,7 +114,8 @@ buildkite-agent start --experiment git-accelerator-mirror \
 `--git-accelerator-url` is the accelerator's HTTPS origin, with an optional
 port and no path. `--git-accelerator-hosts` is required and lists the exact
 upstream hostnames the accelerator serves, without ports or wildcards. Jobs
-can't change either setting.
+can't change either setting. Without the experiment, the agent ignores both
+and warns at startup.
 
 A repository such as `https://github.com/acme/project.git` on a listed host is
 fetched through `https://cache.example.com/github.com/acme/project.git`. When
@@ -130,8 +131,9 @@ creating and updating mirrors under `--git-mirrors-path`, and fetches into an
 existing checkout, on the first checkout attempt of builds pinned to a commit.
 The checkout keeps the canonical repository as `origin` and falls back to it
 when the accelerator fails or lacks the commit. Clones that use `--filter`,
-including the one sparse checkout adds, use normal checkout, because the
-accelerator doesn't support filters.
+including the one sparse checkout adds, need an accelerator release newer than
+v0.1.0; older releases ignore the filter and send every object. Objects a
+partial clone fetches later come from the canonical repository.
 
 The agent asks Git for the canonical repository's credential, as the job's own
 fetch would, and sends it to the accelerator, which forwards it upstream. This

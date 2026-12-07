@@ -975,6 +975,8 @@ var AgentStartCommand = &cli.Command{
 			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
 				return err
 			}
+		} else if cfg.GitAcceleratorURL != "" || len(cfg.GitAcceleratorHosts) > 0 {
+			l.Warnf("git-accelerator-* settings are ignored because the %s experiment is not enabled", experiments.GitAcceleratorMirror)
 		}
 
 		// Force some settings if on Windows (these aren't supported yet)

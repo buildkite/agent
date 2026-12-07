@@ -134,15 +134,7 @@ func (w checkoutWorkdir) prepare(
 	) error {
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
-	useRemoteMirror := speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror
-	if useRemoteMirror && speculative.plan.remoteMirror.accelerator != nil && hasPartialFilterFlags(gitCloneFlags) {
-		// The accelerator ignores filters, including the one sparse
-		// checkout adds, and would send every object.
-		speculative.result.outcome = remoteMirrorOutcomeSkipped
-		speculative.result.skipReason = remoteMirrorSkipAcceleratorFilter
-		useRemoteMirror = false
-	}
-	if useRemoteMirror {
+	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {
 		target, result := speculative.plan.remoteMirror, &speculative.result
 		started := time.Now()
 		// A mirror that cannot serve --filter (no uploadpack.allowFilter) only

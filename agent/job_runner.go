@@ -165,6 +165,8 @@ type JobRunner struct {
 	// bootstrap environment because it did not match --allowed-repositories.
 	// createEnvironment runs before jobLogs exists, so Run emits the warning.
 	droppedRemoteMirrorURL string
+	// droppedRemoteMirrorFallback is what checkout uses instead.
+	droppedRemoteMirrorFallback string
 
 	// jobEnvError means the job env couldn't be normalized (case-colliding
 	// names on Windows). NewJobRunner runs before jobLogs exists, so Run
@@ -482,14 +484,26 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	})
 	env["BUILDKITE_ALLOWED_REPOSITORIES"] = strings.Join(allowedRepositories, ",")
 
-	// Like the repository allowlist, the Git accelerator is operator config,
-	// not job input. Set it even when empty to override the agent's own env.
-	maps.DeleteFunc(env, func(name, _ string) bool {
-		return strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_URL") ||
-			strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_HOSTS")
-	})
-	env["BUILDKITE_GIT_ACCELERATOR_URL"] = r.conf.AgentConfiguration.GitAcceleratorURL
-	env["BUILDKITE_GIT_ACCELERATOR_HOSTS"] = strings.Join(r.conf.AgentConfiguration.GitAcceleratorHosts, ",")
+	r.droppedRemoteMirrorFallback = "canonical repository"
+	if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		// Like the repository allowlist, the Git accelerator is operator
+		// config, not job input. Set it even when empty to override the
+		// agent's own env. Without the experiment, bootstrap ignores both.
+		maps.DeleteFunc(env, func(name, _ string) bool {
+			return strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_URL") ||
+				strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_HOSTS")
+		})
+		acceleratorURL, hosts := r.conf.AgentConfiguration.GitAcceleratorURL, r.conf.AgentConfiguration.GitAcceleratorHosts
+		env["BUILDKITE_GIT_ACCELERATOR_URL"] = acceleratorURL
+		env["BUILDKITE_GIT_ACCELERATOR_HOSTS"] = strings.Join(hosts, ",")
+		// A hook could still change BUILDKITE_REPO; bootstrap logs the
+		// source checkout actually used.
+		managedCredentials := env["BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS"] == "true" ||
+			env["BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS"] == "true"
+		if acceleratorURL != "" && job.GitAcceleratorMapsRepository(acceleratorURL, hosts, env["BUILDKITE_REPO"], managedCredentials) {
+			r.droppedRemoteMirrorFallback = "Git accelerator"
+		}
+	}
 
 	// When in KubernetesExec mode, filter out the Kubernetes plugin,
 	// since it's not a real plugin. agent-stack-k8s reads it but we have no

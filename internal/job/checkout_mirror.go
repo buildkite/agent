@@ -393,12 +393,6 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 	case speculativeSourceRemoteMirror:
 		useRemoteMirror = true
 	}
-	if useRemoteMirror && req.speculative.plan.remoteMirror.accelerator != nil && hasPartialFilterFlags(flags) {
-		// The accelerator ignores filters and would send every object.
-		req.speculative.result.outcome = remoteMirrorOutcomeSkipped
-		req.speculative.result.skipReason = remoteMirrorSkipAcceleratorFilter
-		useRemoteMirror = false
-	}
 	if useRemoteMirror {
 		target, result := req.speculative.plan.remoteMirror, &req.speculative.result
 		started := time.Now()

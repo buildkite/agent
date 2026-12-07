@@ -157,9 +157,7 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 		name            string
 		status          int // the accelerator's reply, or 0 to serve the mirror
 		anonymous       bool
-		cloneFlags      []string
 		wantOutcome     remoteMirrorOutcome
-		wantSkipReason  remoteMirrorSkipReason
 		wantCredentials remoteMirrorCredentials
 		wantRefusal     remoteMirrorRefusal
 		wantAuth        string // every request's Authorization header
@@ -192,12 +190,6 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 			wantCredentials: remoteMirrorCredentialsSent,
 			wantRefusal:     remoteMirrorRefusalForbidden,
 			wantAuth:        "Basic " + encoded,
-		},
-		{
-			name:           "filtered clone",
-			cloneFlags:     []string{"--filter=blob:none"},
-			wantOutcome:    remoteMirrorOutcomeSkipped,
-			wantSkipReason: remoteMirrorSkipAcceleratorFilter,
 		},
 	}
 	for _, tc := range tests {
@@ -241,12 +233,11 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 			w.shell.Env.Set("GIT_CONFIG_NOSYSTEM", "1")
 
 			speculative := &speculativeAttempt{plan: plan}
-			if err := w.prepare(t.Context(), speculative, sparseCheckout{}, "", append([]string{"-v"}, tc.cloneFlags...), false); err != nil {
+			if err := w.prepare(t.Context(), speculative, sparseCheckout{}, "", []string{"-v"}, false); err != nil {
 				t.Fatalf("prepare() error = %v", err)
 			}
 			want := remoteMirrorResult{
 				outcome:     tc.wantOutcome,
-				skipReason:  tc.wantSkipReason,
 				credentials: tc.wantCredentials,
 				refusal:     tc.wantRefusal,
 			}
@@ -258,11 +249,7 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 
 			mu.Lock()
 			defer mu.Unlock()
-			if tc.wantOutcome == remoteMirrorOutcomeSkipped {
-				if len(gotAuth) != 0 {
-					t.Errorf("accelerator received %d requests, want none", len(gotAuth))
-				}
-			} else if len(gotAuth) == 0 {
+			if len(gotAuth) == 0 {
 				t.Error("accelerator received no requests")
 			}
 			for _, auth := range gotAuth {
@@ -277,7 +264,7 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 					}
 				}
 			}
-			if !tc.anonymous && tc.wantOutcome != remoteMirrorOutcomeSkipped {
+			if !tc.anonymous {
 				// Only the agent asks, and only for the canonical repository.
 				// Without credential.useHttpPath, Git leaves out the path, as it
 				// would for the job's own fetch.

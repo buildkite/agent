@@ -120,9 +120,6 @@ const (
 	// remoteMirrorSkipAcceleratorUnsupportedURL is a repository on a listed
 	// accelerator host whose URL doesn't fit the accelerator's grammar.
 	remoteMirrorSkipAcceleratorUnsupportedURL remoteMirrorSkipReason = "accelerator-unsupported-url"
-	// remoteMirrorSkipAcceleratorFilter is a filtered clone, which the
-	// accelerator would serve in full.
-	remoteMirrorSkipAcceleratorFilter remoteMirrorSkipReason = "accelerator-filter"
 )
 
 // remoteMirrorCredentials is what the agent sent the Git accelerator.

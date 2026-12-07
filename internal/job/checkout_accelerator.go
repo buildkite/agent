@@ -86,6 +86,14 @@ func (e *Executor) gitAcceleratorSource() remoteMirrorSource {
 	}
 }
 
+// GitAcceleratorMapsRepository reports whether checkout would fetch
+// repository through the Git accelerator. managedCredentials is whether the
+// job uses Buildkite-managed Git credentials.
+func GitAcceleratorMapsRepository(acceleratorURL string, hosts []string, repository string, managedCredentials bool) bool {
+	mirrorURL, _, _ := gitAcceleratorRepositoryURL(acceleratorURL, hosts, repository, managedCredentials)
+	return mirrorURL != ""
+}
+
 // gitAcceleratorRepositoryURL maps repository to its accelerator URL, such as
 // https://github.com/org/repo.git to <accelerator>/github.com/org/repo.git.
 // It returns no URL and no reason for repositories on hosts the accelerator
