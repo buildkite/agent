@@ -33,6 +33,7 @@ type Job struct {
 	TraceState            string                     `json:"tracestate"`
 	Priority              int                        `json:"priority"`
 	Warnings              []Warning                  `json:"warnings,omitempty"`
+	JobTimings            *JobTimingInstructions     `json:"job_timings,omitempty"`
 }
 
 // JobURL returns the URL that deep-links to a specific job on its build page,
