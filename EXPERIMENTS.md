@@ -100,6 +100,56 @@ already-created mirrors remain usable.
 **Status:** Experimental, HTTPS Origin only. Uses primary artifact URLs, not the
 optional S3 delivery URLs. No top-up fetch or verification bypass is provided.
 
+### `git-accelerator-mirror`
+
+Uses a Buildkite Git accelerator as an optional pull-through source for the
+build repository:
+
+```bash
+buildkite-agent start --experiment git-accelerator-mirror \
+  --git-accelerator-url https://cache.example.com \
+  --git-accelerator-hosts github.com,git.example.com
+```
+
+`--git-accelerator-url` is the accelerator's HTTPS origin, with an optional
+port and no path. `--git-accelerator-hosts` is required and lists the exact
+upstream hostnames the accelerator serves, without ports or wildcards. Jobs
+can't change either setting.
+
+A repository such as `https://github.com/acme/project.git` on a listed host is
+fetched through `https://cache.example.com/github.com/acme/project.git`. When
+Buildkite-managed Git credentials are on, `git@github.com:acme/project.git`
+maps the same way, because those credentials fetch it over HTTPS. Other
+repository URLs, including those without `.git`, use normal checkout. A
+permitted `BUILDKITE_GIT_REMOTE_MIRROR_URL` takes precedence over the
+accelerator. `--allowed-repositories` applies to the canonical repository; the
+accelerator URL isn't matched against it.
+
+The accelerator is used wherever a remote mirror would be: fresh clones,
+creating and updating mirrors under `--git-mirrors-path`, and fetches into an
+existing checkout, on the first checkout attempt of builds pinned to a commit.
+The checkout keeps the canonical repository as `origin` and falls back to it
+when the accelerator fails or lacks the commit. Clones that use `--filter`,
+including the one sparse checkout adds, use normal checkout, because the
+accelerator doesn't support filters.
+
+The agent asks Git for the canonical repository's credential, as the job's own
+fetch would, and sends it to the accelerator, which forwards it upstream. This
+is the Buildkite-managed credential when those are on, and otherwise whatever
+credential helper the job configured. Use only an accelerator you trust with
+those credentials. Without a credential the request is anonymous. Accelerator
+requests don't use the job's credential helpers or extra HTTP headers, don't
+follow redirects and never prompt, so a rejected request falls back straight
+away. They require Git 2.31 or later.
+
+Each checkout logs and traces `git.remote_mirror.source=git-accelerator`,
+`git.remote_mirror.credentials` (`sent`, `none` or `timeout`) and, when a
+remote mirror refused the request, `git.remote_mirror.error` (`auth` or
+`forbidden`).
+
+**Status:** Experimental. Plugins, submodules and Git LFS don't use the
+accelerator.
+
 ### `agent-api`
 
 This exposes a local API for interacting with the agent process.

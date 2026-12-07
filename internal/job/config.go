@@ -44,6 +44,11 @@ type ExecutorConfig struct {
 	// Intentionally has no env tag so hooks cannot replace it at runtime.
 	GitRemoteMirrorURL string
 
+	// Agent-configured Git accelerator origin and the upstream hosts it
+	// serves. Intentionally have no env tag so hooks cannot change them.
+	GitAcceleratorURL   string
+	GitAcceleratorHosts []string
+
 	// The commit being built
 	Commit string
 

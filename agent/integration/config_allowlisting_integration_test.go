@@ -212,7 +212,7 @@ func TestConfigAllowlisting(t *testing.T) {
 				})
 			},
 			wantExitStatus:  "0",
-			wantLogsContain: []string{"Remote Git mirror is not permitted by --allowed-repositories; using canonical repository"},
+			wantLogsContain: []string{"Remote Git mirror is not permitted by --allowed-repositories: "},
 		},
 		{
 			name: "when the remote mirror escapes its allowed HTTP path, the mirror is dropped",
@@ -232,7 +232,7 @@ func TestConfigAllowlisting(t *testing.T) {
 				})
 			},
 			wantExitStatus:  "0",
-			wantLogsContain: []string{"Remote Git mirror is not permitted by --allowed-repositories; using canonical repository"},
+			wantLogsContain: []string{"Remote Git mirror is not permitted by --allowed-repositories: "},
 		},
 		{
 			name: "when both canonical and remote mirror match the repo allowlist, the mirror reaches bootstrap",

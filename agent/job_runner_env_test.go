@@ -106,6 +106,44 @@ func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	}
 }
 
+func TestCreateEnvironmentGitAccelerator(t *testing.T) {
+	// Bootstrap inherits the agent's env, so an unconfigured accelerator must
+	// still override it.
+	t.Setenv("BUILDKITE_GIT_ACCELERATOR_URL", "https://ambient.example")
+
+	for _, conf := range []AgentConfiguration{
+		{GitAcceleratorURL: "https://cache.example.com", GitAcceleratorHosts: []string{"github.com", "git.example.com"}},
+		{},
+	} {
+		t.Run(conf.GitAcceleratorURL, func(t *testing.T) {
+			r := controlPlaneTestRunner(t, map[string]string{
+				"BUILDKITE_GIT_ACCELERATOR_URL":   "https://job.example",
+				"buildkite_git_accelerator_url":   "https://job.example",
+				"BUILDKITE_GIT_ACCELERATOR_HOSTS": "job.example",
+				"Buildkite_Git_Accelerator_Hosts": "job.example",
+			}, conf)
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entries []string
+			for name, value := range envutil.SeqSlice(got) {
+				if strings.HasPrefix(strings.ToUpper(name), "BUILDKITE_GIT_ACCELERATOR_") {
+					entries = append(entries, name+"="+value)
+				}
+			}
+			slices.Sort(entries)
+			want := []string{
+				"BUILDKITE_GIT_ACCELERATOR_HOSTS=" + strings.Join(conf.GitAcceleratorHosts, ","),
+				"BUILDKITE_GIT_ACCELERATOR_URL=" + conf.GitAcceleratorURL,
+			}
+			if diff := cmp.Diff(want, entries); diff != "" {
+				t.Errorf("accelerator env (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentRepositoryAllowlist(t *testing.T) {
 	t.Setenv("BUILDKITE_ALLOWED_REPOSITORIES", "ambient-policy")
 

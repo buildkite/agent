@@ -349,7 +349,7 @@ func TestUpdateGitMirrorWarmHitUsesUnpinnedCommitWithoutScan(t *testing.T) {
 		{
 			name: "no remote mirror URL",
 			speculative: func(e *Executor) *speculativeAttempt {
-				speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, e.GitRemoteMirrorURL))
+				speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, remoteMirrorSource{url: e.GitRemoteMirrorURL}))
 				if speculative.result.outcome != remoteMirrorOutcomeSkipped ||
 					speculative.skipReason() != remoteMirrorSkipNoURL {
 					t.Fatalf("speculative = %+v, want no-url skip", speculative)
@@ -446,7 +446,7 @@ func TestUpdateGitMirrorNoRemoteURLPostFetchSkipsReachabilityScan(t *testing.T) 
 	e.Commit = commit
 	e.PullRequest = "123"
 	e.PipelineProvider = "github"
-	speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, e.GitRemoteMirrorURL))
+	speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, remoteMirrorSource{url: e.GitRemoteMirrorURL}))
 	if speculative.result.outcome != remoteMirrorOutcomeSkipped ||
 		speculative.skipReason() != remoteMirrorSkipNoURL {
 		t.Fatalf("speculative = %+v, want no-url skip", speculative)

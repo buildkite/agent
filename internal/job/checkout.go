@@ -44,12 +44,20 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	if err := e.validateRepositoryAllowedForCheckout(e.Repository); err != nil {
 		return err
 	}
-	remoteMirrorURL := e.GitRemoteMirrorURL
-	if remoteMirrorURL != "" {
-		if err := e.validateRepositoryAllowedForCheckout(remoteMirrorURL); err != nil {
-			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(remoteMirrorURL))
-			remoteMirrorURL = ""
+	remoteMirror := remoteMirrorSource{url: e.GitRemoteMirrorURL}
+	rejectedMirror := remoteMirror.url != "" && e.validateRepositoryAllowedForCheckout(remoteMirror.url) != nil
+	if rejectedMirror {
+		remoteMirror.url = ""
+	}
+	if remoteMirror.url == "" && e.GitAcceleratorURL != "" && experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		remoteMirror = e.gitAcceleratorSource()
+	}
+	if rejectedMirror {
+		fallback := "canonical repository"
+		if remoteMirror.accelerator != nil {
+			fallback = "Git accelerator"
 		}
+		e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using %s: %s", fallback, redact.URLCredentials(e.GitRemoteMirrorURL))
 	}
 
 	// Environment and pre-checkout hooks can change BUILDKITE_REPO. Refresh the
@@ -90,7 +98,7 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
-	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirrorURL)); err != nil {
+	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirror)); err != nil {
 		return err
 	}
 
@@ -360,18 +368,18 @@ func (e *Executor) runDefaultCheckoutAttempt(ctx context.Context, previousAttemp
 	return err
 }
 
-func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(context.Context, int) error {
+func (e *Executor) defaultCheckoutWithMirror(remoteMirror remoteMirrorSource) func(context.Context, int) error {
 	return func(ctx context.Context, previousAttempts int) error {
-		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirrorURL)
+		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirror)
 	}
 }
 
-func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) error {
+func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirror remoteMirrorSource) error {
 	attempt, err := e.newGitCheckoutAttempt()
 	if err != nil {
 		return err
 	}
-	err = attempt.run(ctx, previousAttempts, remoteMirrorURL)
+	err = attempt.run(ctx, previousAttempts, remoteMirror)
 	// Apply partial results even on failure: retries must use the same pin,
 	// job teardown owns snapshots from every attempt, and later phases and
 	// hooks see the mirror the attempt used. Only a successful attempt

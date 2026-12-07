@@ -715,7 +715,7 @@ func TestCheckoutCancellationCleanupFailureRemovesCheckout(t *testing.T) {
 		}
 	}()
 
-	err = e.checkout(ctx, e.defaultCheckoutWithMirror(e.GitRemoteMirrorURL))
+	err = e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirrorSource{url: e.GitRemoteMirrorURL}))
 	if lockErr := <-lockResult; lockErr != nil {
 		t.Fatalf("creating config lock: %v; checkout error: %v", lockErr, err)
 	}

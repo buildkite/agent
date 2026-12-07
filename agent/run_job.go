@@ -282,7 +282,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 	if r.droppedRemoteMirrorURL != "" {
 		_, _ = fmt.Fprintf(
 			r.jobLogs,
-			"Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s\n",
+			"Remote Git mirror is not permitted by --allowed-repositories: %s\n",
 			redact.URLCredentials(r.droppedRemoteMirrorURL),
 		)
 	}
