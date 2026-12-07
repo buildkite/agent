@@ -106,6 +106,7 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 					"BUILDKITE_REPO":                "https://example.invalid/private.git",
 					"BUILDKITE_BUILD_CHECKOUT_PATH": checkout,
 					"BUILDKITE_PLUGINS":             `[{"./plugin-a":{"secret":"private-config"}},{"./plugin-b":{}}]`,
+					"TRACEPARENT":                   "",
 				},
 			}
 			if tc.instructions {
