@@ -9,8 +9,10 @@ import (
 	"strings"
 	"testing"
 
+	gcpsigner "github.com/buildkite/agent/v4/internal/cryptosigner/gcp"
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/go-pipeline/jwkutil"
+	"github.com/buildkite/go-pipeline/signature"
 	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/lestrrat-go/jwx/v4/jwk"
 )
@@ -97,5 +99,25 @@ func TestWarnIfVerificationKeysWeakened(t *testing.T) {
 	warnIfVerificationKeysWeakened(l, nil)
 	if len(l.Messages) != 0 {
 		t.Errorf("warnings with no verification keys = %q, want none", l.Messages)
+	}
+}
+
+func TestRecommendedKey(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name string
+		key  signature.Key
+		want string
+	}{
+		{name: "AWS KMS or other signer", key: fakeKMSKey{alg: jwa.ES256()}, want: "an ES512 (P-521) key"},
+		{name: "GCP KMS", key: &gcpsigner.KMS{}, want: "an ES384 (P-384) key, the strongest elliptic curve GCP KMS offers"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := recommendedKey(tc.key); got != tc.want {
+				t.Errorf("recommendedKey() = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

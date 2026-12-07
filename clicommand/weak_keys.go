@@ -3,6 +3,7 @@ package clicommand
 import (
 	"fmt"
 
+	gcpsigner "github.com/buildkite/agent/v4/internal/cryptosigner/gcp"
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/go-pipeline/jwkutil"
 	"github.com/buildkite/go-pipeline/signature"
@@ -15,7 +16,7 @@ import (
 // weakened.
 func warnIfSigningKeyWeakened(l logger.Logger, key signature.Key) {
 	if reason := keyWeakness(key); reason != "" {
-		l.Warnf("The signing key %s %s, so we recommend moving to an %s (P-521) key.", keyName(key), reason, jwa.ES512())
+		l.Warnf("The signing key %s %s, so we recommend moving to %s.", keyName(key), reason, recommendedKey(key))
 	}
 }
 
@@ -40,9 +41,21 @@ func warnIfVerificationKeysWeakened(l logger.Logger, keys any) {
 
 	for _, key := range trusted {
 		if reason := keyWeakness(key); reason != "" {
-			l.Warnf("The job verification key %s %s, so we recommend moving to an %s (P-521) key, then removing this one from the agent's keyset once your pipelines are re-signed.", keyName(key), reason, jwa.ES512())
+			l.Warnf("The job verification key %s %s, so we recommend moving to %s, then removing this one from the agent's keyset once your pipelines are re-signed.", keyName(key), reason, recommendedKey(key))
 		}
 	}
+}
+
+// recommendedKey names the key we recommend replacing a weakened key with:
+// ES512 (P-521), the strongest classical algorithm the agent signs with, or
+// ES384 (P-384) for GCP KMS keys, because GCP KMS doesn't offer P-521.
+func recommendedKey(key signature.Key) string {
+	alg := fmt.Sprintf("an %s (P-521) key", jwa.ES512())
+	if _, ok := key.(*gcpsigner.KMS); ok {
+		alg = fmt.Sprintf("an %s (P-384) key, the strongest elliptic curve GCP KMS offers", jwa.ES384())
+	}
+
+	return alg
 }
 
 // keyWeakness describes how key is weakened, according to
