@@ -440,6 +440,9 @@ var BootstrapCommand = &cli.Command{
 		ctx, cfg, l, _, done := setupLoggerAndConfig[BootstrapConfig](ctx, c)
 		defer done()
 
+		if err := validateGitAcceleratorCloneKit(ctx); err != nil {
+			return err
+		}
 		if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
 			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
 				return err

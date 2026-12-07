@@ -152,6 +152,57 @@ remote mirror refused the request, `git.remote_mirror.error` (`auth` or
 **Status:** Experimental. Plugins, submodules and Git LFS don't use the
 accelerator.
 
+### `git-accelerator-clonekit`
+
+Builds a fresh checkout from the Git accelerator's CloneKit seed, a prebuilt
+pack of the repository's default branch, instead of cloning. Requires the
+`git-accelerator-mirror` experiment, and an accelerator with CloneKit enabled
+whose `GIT_ACCELERATOR_CLONEKIT_PUBLIC_BASE_URL` has the same host and port as
+`--git-accelerator-url`.
+
+It applies where `git-accelerator-mirror` would clone the checkout from the
+accelerator: a fresh checkout that doesn't use an on-host mirror, on the first
+attempt of a build pinned to a commit. The agent downloads and verifies the
+seed next to the checkout, moves its packs into a new repository with the
+canonical repository as `origin`, and fetches only the build commit from the
+accelerator if the seed doesn't have it. If the accelerator doesn't have the
+commit either, the job's normal fetch gets it from the canonical repository.
+When the seed can't be used, the checkout is cloned from the accelerator as
+before. Sparse checkouts, `BUILDKITE_GIT_CLONE_FLAGS` other than `-v`, an
+on-host mirror and a checkout directory that isn't empty don't use a seed.
+
+A seeded checkout holds the build commit's full history, but not the
+repository's other branches or its tags, so commands such as
+`git describe --tags` or `git diff origin/main...` behave differently than
+after a clone. To get them back:
+
+- set `BUILDKITE_GIT_FETCH_BASE_BRANCH=optimistic` to fetch the pull request's
+  base branch, or the pipeline's default branch, during checkout
+- run `git fetch origin +refs/heads/main:refs/remotes/origin/main` in the job
+  to get `origin/main` and the tags in its history
+- set `BUILDKITE_GIT_CLONE_FLAGS` to anything other than `-v` to clone instead
+
+The checkout also keeps `refs/buildkite-agent/clonekit/seed` at the seed's tip.
+Git only tells the server what a repository already has through refs, so
+without it, later fetches download the seed's history again. Deleting it is
+safe but makes those fetches larger.
+
+The seed's manifest request sends the same credential as the accelerator's Git
+requests, and its file downloads use the token in their URLs. These HTTP
+requests trust the CA file Git uses for the accelerator (`GIT_SSL_CAINFO`, or
+else `http.sslCAInfo`) in addition to the system roots, and use Git's proxy
+(`http.proxy`, or else the `https_proxy` and `no_proxy` environment variables).
+They don't follow redirects or turn off TLS verification. Building the seed
+has a 30-second limit, and the seed is staged in a hidden directory next to the
+checkout, which the next seeded checkout removes if a job is killed.
+
+Each checkout logs and traces `git.remote_mirror.seed`: `hit` when the seed
+had the build commit, `behind` when the commit was fetched on top of it,
+`miss` when the accelerator has no seed, `error`, `timeout`, or `skipped`.
+
+**Status:** Experimental. Seeds aren't used for on-host mirrors, or for builds
+of `HEAD`, branch names or tags.
+
 ### `agent-api`
 
 This exposes a local API for interacting with the agent process.

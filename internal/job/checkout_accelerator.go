@@ -33,6 +33,12 @@ type gitAccelerator struct {
 	canonicalURL string
 	// redact registers secrets with the job log redactor.
 	redact func(...string)
+
+	// The first credential lookup's result, reused by every later request so
+	// a checkout asks the job's credential helper once.
+	lookedUp    bool
+	header      string
+	credentials remoteMirrorCredentials
 }
 
 // ValidateGitAcceleratorConfig requires an HTTPS origin without a path and at
@@ -158,7 +164,18 @@ func noPromptGitEnv() *env.Environment {
 // authorization asks Git for the canonical repository's credential, as the
 // job's own fetch would, and returns it as a Basic Authorization header.
 // For jobs with managed credentials, the agent's credential helper answers.
+// Only the first call asks: each answer from the agent's helper is a newly
+// minted token.
 func (g *gitAccelerator) authorization(ctx context.Context, sh *shell.Shell) (string, remoteMirrorCredentials) {
+	if !g.lookedUp {
+		g.header, g.credentials = g.lookUpAuthorization(ctx, sh)
+		// A cancelled checkout ends without using the answer.
+		g.lookedUp = ctx.Err() == nil
+	}
+	return g.header, g.credentials
+}
+
+func (g *gitAccelerator) lookUpAuthorization(ctx context.Context, sh *shell.Shell) (string, remoteMirrorCredentials) {
 	u, err := url.Parse(g.canonicalURL)
 	if err != nil {
 		return "", remoteMirrorCredentialsNone

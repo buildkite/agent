@@ -183,6 +183,8 @@ type remoteMirrorResult struct {
 	// refusal is set when an error outcome was an authentication or
 	// authorization failure.
 	refusal remoteMirrorRefusal
+	// seed is how the fresh clone used the accelerator's CloneKit seed.
+	seed cloneKitSeedOutcome
 }
 
 // remoteMirrorEligibility chooses the site the remote mirror may serve, or
@@ -683,6 +685,10 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculat
 	target := speculative.plan.remoteMirror
 	result := speculative.result
 	skipReason := speculative.skipReason()
+	if result.seed == "" && speculative.plan.seed {
+		// The plan allowed a seed, but no fresh clone used the accelerator.
+		result.seed = cloneKitSeedSkipped
+	}
 	attributes := []attribute.KeyValue{
 		attribute.String("git.remote_mirror.outcome", result.outcome.String()),
 		attribute.String("git.remote_mirror.site", target.site.String()),
@@ -702,6 +708,9 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculat
 	if result.refusal != "" {
 		attributes = append(attributes, attribute.String("git.remote_mirror.error", string(result.refusal)))
 	}
+	if result.seed != "" {
+		attributes = append(attributes, attribute.String("git.remote_mirror.seed", string(result.seed)))
+	}
 	span.SetAttributes(attributes...)
 
 	message := "Remote Git mirror: outcome=" + result.outcome.String() + " site=" + target.site.String()
@@ -716,6 +725,9 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculat
 	}
 	if result.refusal != "" {
 		message += " error=" + string(result.refusal)
+	}
+	if result.seed != "" {
+		message += " seed=" + string(result.seed)
 	}
 	if result.duration > 0 {
 		message += " duration=" + result.duration.Round(time.Millisecond).String()

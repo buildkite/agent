@@ -221,6 +221,15 @@ func validateGitFetchBaseBranch(value string) error {
 	return nil
 }
 
+// validateGitAcceleratorCloneKit rejects the CloneKit experiment without the
+// accelerator it seeds from.
+func validateGitAcceleratorCloneKit(ctx context.Context) error {
+	if experiments.IsEnabled(ctx, experiments.GitAcceleratorCloneKit) && !experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		return fmt.Errorf("the %s experiment requires the %s experiment", experiments.GitAcceleratorCloneKit, experiments.GitAcceleratorMirror)
+	}
+	return nil
+}
+
 func validateGitCommitVerification(value string) error {
 	if value != job.GitCommitVerificationStrict && value != job.GitCommitVerificationFailClosed && value != job.GitCommitVerificationOff {
 		return fmt.Errorf(

@@ -135,6 +135,11 @@ func (w checkoutWorkdir) prepare(
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
 	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {
+		// A seed only changes how the accelerator supplies the checkout: if
+		// it can't be used, clone from the accelerator as usual.
+		if seeded, err := w.seedFromAccelerator(cloneCtx, speculative, sparse, mirrorDir, gitCloneFlags); err != nil || seeded {
+			return err
+		}
 		target, result := speculative.plan.remoteMirror, &speculative.result
 		started := time.Now()
 		// A mirror that cannot serve --filter (no uploadpack.allowFilter) only

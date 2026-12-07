@@ -971,6 +971,9 @@ var AgentStartCommand = &cli.Command{
 		if err := validateGitFetchBaseBranch(cfg.GitFetchBaseBranch); err != nil {
 			return err
 		}
+		if err := validateGitAcceleratorCloneKit(ctx); err != nil {
+			return err
+		}
 		if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
 			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
 				return err
