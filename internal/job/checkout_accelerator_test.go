@@ -228,7 +228,9 @@ func TestPrepareCheckoutWorkdirGitAccelerator(t *testing.T) {
 			dir := t.TempDir()
 			globalConfig := filepath.Join(dir, "gitconfig")
 			helperLog := filepath.Join(dir, "helper.log")
-			config := "[credential]\n\thelper = \"!f() { cat >> '" + helperLog + "'; echo username=user; echo password=" + password + "; }; f\"\n"
+			// Git reads backslashes in a quoted config value as escapes, and
+			// Git's shell on Windows accepts forward slashes.
+			config := "[credential]\n\thelper = \"!f() { cat >> '" + filepath.ToSlash(helperLog) + "'; echo username=user; echo password=" + password + "; }; f\"\n"
 			if tc.anonymous {
 				config = ""
 			}
