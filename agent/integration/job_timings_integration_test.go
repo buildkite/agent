@@ -99,7 +99,8 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 				ID: defaultJobID, Token: "bkaj_job-token", ChunksMaxSizeBytes: 100000,
 				Env: map[string]string{
 					"BUILDKITE_AGENT_NAME": "timings-test", "BUILDKITE_BRANCH": "main",
-					"BUILDKITE_COMMAND": command, "BUILDKITE_COMMIT": "HEAD",
+					"BUILDKITE_ARTIFACT_PATHS": "",
+					"BUILDKITE_COMMAND":        command, "BUILDKITE_COMMIT": "HEAD",
 					"BUILDKITE_JOB_ID": defaultJobID, "BUILDKITE_ORGANIZATION_SLUG": "test",
 					"BUILDKITE_PIPELINE_PROVIDER": "custom", "BUILDKITE_PIPELINE_SLUG": "test",
 					"BUILDKITE_REPO":                "https://example.invalid/private.git",
@@ -140,6 +141,9 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 			logs := endpoint.logsFor(t, defaultJobID)
 			if len(finishes) != 1 || finishes[0].ExitStatus != wantExit || !strings.Contains(logs, "pre-exit-ran") {
 				t.Fatalf("finishes = %+v, want exit %s; logs:\n%s", finishes, wantExit, logs)
+			}
+			if strings.Contains(logs, "Ignored BUILDKITE_JOB_TIMINGS") {
+				t.Error("server timing instructions produced a protected-environment warning")
 			}
 			if strings.Contains(logs, "private upstream response") {
 				t.Error("upstream response body leaked into job logs")

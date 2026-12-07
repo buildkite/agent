@@ -528,7 +528,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	if timingInstructions != nil && !noJobTimings {
 		instructions, err := json.Marshal(timingInstructions)
 		if err == nil {
-			setEnv("BUILDKITE_JOB_TIMINGS", string(instructions))
+			env["BUILDKITE_JOB_TIMINGS"] = string(instructions)
 		}
 	}
 
