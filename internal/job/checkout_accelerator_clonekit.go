@@ -136,7 +136,10 @@ func (w checkoutWorkdir) seedFromAccelerator(
 }
 
 // installCloneKitSeed turns the empty checkout into a repository holding the
-// seed's packs, a ref to the seed's tip, and canonical origin.
+// seed's packs, a ref to the seed's tip, and canonical origin. It keeps the
+// accelerator's pack indexes rather than rebuilding them with index-pack,
+// which would hash every object but erase most of the time the seed saves, so
+// the checkout trusts the accelerator for object contents (see EXPERIMENTS.md).
 func (w checkoutWorkdir) installCloneKitSeed(ctx context.Context, staging, tip string) error {
 	if err := cloneKitGit(ctx, w.shell, "init", "--object-format=sha1"); err != nil {
 		return err

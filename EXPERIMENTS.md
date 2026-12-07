@@ -171,10 +171,24 @@ When the seed can't be used, the checkout is cloned from the accelerator as
 before. Sparse checkouts, `BUILDKITE_GIT_CLONE_FLAGS` other than `-v`, an
 on-host mirror and a checkout directory that isn't empty don't use a seed.
 
+A seeded checkout trusts the accelerator for the contents of its objects. A
+clone hashes every object it receives, so it can't hold contents that don't
+match their IDs. The seed's packs and indexes are used as the accelerator
+supplies them, checked only against the SHA-256 values in its manifest and for
+connectivity, and Git doesn't hash objects when it reads them from a pack.
+Commit verification confirms that the build commit is on the canonical
+repository's branch, but not that the seed's objects match their IDs, so a
+compromised or faulty accelerator could change the files checked out for a
+verified commit. Only use this experiment with an accelerator you trust as
+much as the canonical repository.
+
 A seeded checkout holds the build commit's full history, but not the
-repository's other branches or its tags, so commands such as
-`git describe --tags` or `git diff origin/main...` behave differently than
-after a clone. To get them back:
+repository's other branches, or tags outside the build's branch. When commit
+verification runs, its fetch of the build's branch also brings
+`origin/<branch>` and the tags in that branch's history. Pull request builds
+skip verification and get neither. Commands such as `git describe --tags` or
+`git diff origin/main...` can therefore behave differently than after a clone.
+To get them back:
 
 - set `BUILDKITE_GIT_FETCH_BASE_BRANCH=optimistic` to fetch the pull request's
   base branch, or the pipeline's default branch, during checkout
