@@ -45,7 +45,7 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 		&cli.StringFlag{
 			Name:    "alg",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_KEYGEN_ALG"),
-			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'EdDSA'. Valid algorithms are: %v", jwkutil.ValidSigningAlgorithms),
+			Usage:   fmt.Sprintf("The JWS signing algorithm to use for the key pair. Defaults to 'EdDSA'. Valid algorithms are: %v", keygenAlgorithms),
 		},
 		&cli.StringFlag{
 			Name:    "key-id",
@@ -81,11 +81,11 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 
 		sigAlg, ok := jwa.LookupSignatureAlgorithm(cfg.Alg)
 		if !ok {
-			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, jwkutil.ValidSigningAlgorithms)
+			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, keygenAlgorithms)
 		}
 
-		if !slices.Contains(jwkutil.ValidSigningAlgorithms, sigAlg) {
-			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, jwkutil.ValidSigningAlgorithms)
+		if !slices.Contains(keygenAlgorithms, sigAlg) {
+			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, keygenAlgorithms)
 		}
 
 		priv, pub, err := jwkutil.NewKeyPair(cfg.KeyID, sigAlg)

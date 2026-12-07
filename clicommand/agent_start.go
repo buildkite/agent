@@ -1091,9 +1091,16 @@ var AgentStartCommand = &cli.Command{
 
 		if cfg.SigningJWKSFile != "" {
 			// The actual JWKS itself doesn't get used until `buildkite-agent pipeline upload` is called, but validate it here anyway
-			_, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
+			signingJWKS, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
 			if err != nil {
 				l.Fatalf("Signing JWKS failed validation: %v", err)
+			}
+
+			for i := range signingJWKS.Len() {
+				key, _ := signingJWKS.Key(i)
+				if err := checkSigningKey(key); err != nil {
+					l.Fatalf("Signing JWKS failed validation: %v", err)
+				}
 			}
 		}
 

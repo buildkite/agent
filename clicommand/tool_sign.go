@@ -214,6 +214,10 @@ Signing a pipeline from a file:
 
 		}
 
+		if err := checkSigningKey(key); err != nil {
+			return err
+		}
+
 		sign := signWithGraphQL
 		if cfg.GraphQLToken == "" {
 			sign = signOffline
