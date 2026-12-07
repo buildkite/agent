@@ -416,6 +416,8 @@ var PipelineUploadCommand = &cli.Command{
 						return err
 					}
 
+					warnIfSigningKeyWeakened(l, key)
+
 					// Merge pipeline-level secrets with step-level secrets before signing
 					restoreSecrets := mergePipelineSecretsIntoSteps(result.Steps, result.Secrets)
 
