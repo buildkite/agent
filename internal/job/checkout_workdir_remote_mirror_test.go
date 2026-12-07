@@ -270,7 +270,7 @@ func TestPrepareCheckoutWorkdirRecursiveSubmodulesUseCanonical(t *testing.T) {
 		GitCloneFlags: "--recurse-submodules",
 	})
 	e.shell = w.shell
-	speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, mirrorURL))
+	speculative := newSpeculativeAttempt(mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(t.Context(), 0, remoteMirrorSource{url: mirrorURL}))
 
 	if err := w.prepare(
 		t.Context(),

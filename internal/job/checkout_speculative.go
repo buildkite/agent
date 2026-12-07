@@ -6,6 +6,9 @@ import "context"
 type remoteMirrorTarget struct {
 	site remoteMirrorSite
 	url  string
+	// accelerator is set when url is the Git accelerator's, even when no
+	// site is eligible, so telemetry reports the source.
+	accelerator *gitAccelerator
 }
 
 // speculativeSource is an optional object source tried before canonical Git.
@@ -47,13 +50,22 @@ type speculativePlan struct {
 	cloneKit cloneKitSource
 }
 
-func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, remoteMirrorURL string) speculativePlan {
+func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, source remoteMirrorSource) speculativePlan {
 	checkoutExists := a.checkoutAlreadyExists()
-	target, skipReason := a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL, checkoutExists)
+	target, skipReason := a.remoteMirrorEligibility(previousAttempts, source.url, checkoutExists)
+	target.accelerator = source.accelerator
+	if skipReason == remoteMirrorSkipNoURL && source.skipReason != remoteMirrorSkipNone {
+		skipReason = source.skipReason
+	}
+	// Origin CloneKit only ever uses a backend-provided mirror URL.
+	cloneKitMirrorURL := source.url
+	if source.accelerator != nil {
+		cloneKitMirrorURL = ""
+	}
 	return speculativePlan{
 		remoteMirror: target,
 		skipReason:   skipReason,
-		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL, checkoutExists),
+		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, cloneKitMirrorURL, checkoutExists),
 	}
 }
 

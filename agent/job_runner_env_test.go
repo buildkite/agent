@@ -106,6 +106,110 @@ func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	}
 }
 
+func TestCreateEnvironmentGitAccelerator(t *testing.T) {
+	// Bootstrap inherits the agent's env, so an unconfigured accelerator must
+	// still override it.
+	t.Setenv("BUILDKITE_GIT_ACCELERATOR_URL", "https://ambient.example")
+
+	jobEnv := map[string]string{
+		"BUILDKITE_GIT_ACCELERATOR_URL":   "https://job.example",
+		"buildkite_git_accelerator_url":   "https://job.example",
+		"BUILDKITE_GIT_ACCELERATOR_HOSTS": "job.example",
+	}
+	configured := AgentConfiguration{GitAcceleratorURL: "https://cache.example.com", GitAcceleratorHosts: []string{"github.com", "git.example.com"}}
+	tests := []struct {
+		name       string
+		experiment bool
+		conf       AgentConfiguration
+		jobEnv     map[string]string
+		want       []string
+	}{
+		{
+			name:       "configured",
+			experiment: true,
+			conf:       configured,
+			want: []string{
+				"BUILDKITE_GIT_ACCELERATOR_HOSTS=github.com,git.example.com",
+				"BUILDKITE_GIT_ACCELERATOR_URL=https://cache.example.com",
+			},
+		},
+		{
+			name:       "unconfigured",
+			experiment: true,
+			want:       []string{"BUILDKITE_GIT_ACCELERATOR_HOSTS=", "BUILDKITE_GIT_ACCELERATOR_URL="},
+		},
+		{
+			// Bootstrap ignores the settings, so jobs see no new variables.
+			name:   "experiment off",
+			conf:   configured,
+			jobEnv: map[string]string{"BUILDKITE_GIT_ACCELERATOR_URL": "https://job.example"},
+			want:   []string{"BUILDKITE_GIT_ACCELERATOR_URL=https://job.example"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			env := jobEnv
+			if tc.jobEnv != nil {
+				env = tc.jobEnv
+			}
+			got, err := controlPlaneTestRunner(t, env, tc.conf).createEnvironment(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entries []string
+			for name, value := range envutil.SeqSlice(got) {
+				if strings.HasPrefix(strings.ToUpper(name), "BUILDKITE_GIT_ACCELERATOR_") {
+					entries = append(entries, name+"="+value)
+				}
+			}
+			slices.Sort(entries)
+			if diff := cmp.Diff(tc.want, entries); diff != "" {
+				t.Errorf("accelerator env (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestCreateEnvironmentDroppedRemoteMirrorFallback(t *testing.T) {
+	conf := AgentConfiguration{
+		AllowedRepositories: []*regexp.Regexp{regexp.MustCompile(`^https://(github|gitlab)\.com/`)},
+		GitAcceleratorURL:   "https://cache.example.com",
+		GitAcceleratorHosts: []string{"github.com"},
+	}
+	tests := []struct {
+		repository string
+		experiment bool
+		want       string
+	}{
+		{repository: "https://github.com/acme/app.git", experiment: true, want: "Git accelerator"},
+		{repository: "https://gitlab.com/acme/app.git", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app.git", want: "canonical repository"},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprint(tc.repository, tc.experiment), func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			r := controlPlaneTestRunner(t, map[string]string{
+				"BUILDKITE_REPO":                  tc.repository,
+				"BUILDKITE_GIT_REMOTE_MIRROR_URL": "https://mirror.example/acme/app.git",
+			}, conf)
+			if _, err := r.createEnvironment(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r.droppedRemoteMirrorURL == "" || r.droppedRemoteMirrorFallback != tc.want {
+				t.Errorf("dropped mirror %q, fallback %q; want the mirror dropped and %q", r.droppedRemoteMirrorURL, r.droppedRemoteMirrorFallback, tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentRepositoryAllowlist(t *testing.T) {
 	t.Setenv("BUILDKITE_ALLOWED_REPOSITORIES", "ambient-policy")
 

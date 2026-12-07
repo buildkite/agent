@@ -142,10 +142,12 @@ func (w checkoutWorkdir) prepare(
 		// silently lose the saving. Unlike --depth, this does not fail loudly.
 		// Preserve Git's clone semantics and expose the cost through telemetry
 		// rather than reconstructing clone capability negotiation.
+		gitFlags, extraEnv := target.bulkGitFlags(ctx, w.shell, result)
 		cloneErr := cloneCheckout(
-			remoteMirrorBulkGitFlags(ctx),
+			gitFlags,
 			target.url,
 			shell.AlwaysHidePrompt(),
+			shell.WithExtraEnv(extraEnv),
 		)
 		if cloneErr == nil {
 			// Refs and tags from this clone are the mirror's snapshot and may lag
@@ -214,6 +216,7 @@ func (w checkoutWorkdir) prepare(
 			}
 		} else {
 			result.outcome = classifyRemoteMirrorCloneError(cloneErr)
+			result.refusal = classifyRemoteMirrorRefusal(cloneErr)
 			if cleanupErr := w.directory.remove(w.shell, w.checkoutPath); cleanupErr != nil {
 				return errors.Join(cloneErr, cleanupErr)
 			}

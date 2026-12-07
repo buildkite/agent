@@ -176,6 +176,8 @@ type AgentStartConfig struct {
 	GitFetchFlags               string   `cli:"git-fetch-flags"`
 	GitSparseCheckoutPaths      []string `cli:"git-sparse-checkout-paths" normalize:"list"`
 	GitSparseCheckoutMode       string   `cli:"git-sparse-checkout-mode"`
+	GitAcceleratorURL           string   `cli:"git-accelerator-url"`
+	GitAcceleratorHosts         []string `cli:"git-accelerator-hosts" normalize:"list"`
 	GitMirrorsPath              string   `cli:"git-mirrors-path" normalize:"filepath"`
 	GitMirrorCheckoutMode       string   `cli:"git-mirror-checkout-mode"`
 	GitMirrorsLockTimeout       int      `cli:"git-mirrors-lock-timeout"`
@@ -567,6 +569,8 @@ var AgentStartCommand = &cli.Command{
 		GitSparseCheckoutPathsFlag,
 		GitSparseCheckoutModeFlag,
 		GitCloneMirrorFlagsFlag,
+		GitAcceleratorURLFlag,
+		GitAcceleratorHostsFlag,
 		GitMirrorsPathFlag,
 		GitMirrorCheckoutModeFlag,
 		GitMirrorsLockTimeoutFlag,
@@ -967,6 +971,13 @@ var AgentStartCommand = &cli.Command{
 		if err := validateGitFetchBaseBranch(cfg.GitFetchBaseBranch); err != nil {
 			return err
 		}
+		if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
+				return err
+			}
+		} else if cfg.GitAcceleratorURL != "" || len(cfg.GitAcceleratorHosts) > 0 {
+			l.Warnf("git-accelerator-* settings are ignored because the %s experiment is not enabled", experiments.GitAcceleratorMirror)
+		}
 
 		// Force some settings if on Windows (these aren't supported yet)
 		if runtime.GOOS == "windows" {
@@ -1113,6 +1124,8 @@ var AgentStartCommand = &cli.Command{
 			BootstrapScript:                         cfg.BootstrapScript,
 			BuildPath:                               cfg.BuildPath,
 			SocketsPath:                             cfg.SocketsPath,
+			GitAcceleratorURL:                       cfg.GitAcceleratorURL,
+			GitAcceleratorHosts:                     cfg.GitAcceleratorHosts,
 			GitMirrorsPath:                          cfg.GitMirrorsPath,
 			GitMirrorCheckoutMode:                   cfg.GitMirrorCheckoutMode,
 			GitMirrorsLockTimeout:                   cfg.GitMirrorsLockTimeout,

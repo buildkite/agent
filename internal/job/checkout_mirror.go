@@ -403,12 +403,14 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 			err = os.Mkdir(stagingDir, 0o777)
 		}
 		if err == nil {
+			gitFlags, extraEnv := target.bulkGitFlags(ctx, sh, result)
 			err = cloneMirror(
 				ctx,
-				remoteMirrorBulkGitFlags(ctx),
+				gitFlags,
 				target.url,
 				stagingDir,
 				shell.AlwaysHidePrompt(),
+				shell.WithExtraEnv(extraEnv),
 			)
 		}
 		if err == nil {
@@ -456,6 +458,7 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 			return ctxErr
 		}
 		result.outcome = classifyRemoteMirrorCloneError(err)
+		result.refusal = classifyRemoteMirrorRefusal(err)
 		m.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 	}
 

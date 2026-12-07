@@ -323,6 +323,18 @@ var (
 		Sources: cli.EnvVars("BUILDKITE_GIT_SPARSE_CHECKOUT_MODE"),
 	}
 
+	GitAcceleratorURLFlag = &cli.StringFlag{
+		Name:    "git-accelerator-url",
+		Usage:   "HTTPS origin of a Git accelerator to use as an optional checkout source (requires the git-accelerator-mirror experiment)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_URL"),
+	}
+
+	GitAcceleratorHostsFlag = &cli.StringSliceFlag{
+		Name:    "git-accelerator-hosts",
+		Usage:   "Comma-separated list of exact upstream repository hostnames the Git accelerator serves (required with --git-accelerator-url)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_HOSTS"),
+	}
+
 	GitMirrorsPathFlag = &cli.StringFlag{
 		Name:    "git-mirrors-path",
 		Value:   "",
