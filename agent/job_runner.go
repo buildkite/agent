@@ -176,6 +176,10 @@ type JobRunner struct {
 	// both match names as they were written. Everything else uses
 	// r.conf.Job.Env, which holds the names the OS will actually resolve.
 	signedJobEnv map[string]string
+
+	// jobEnvGOOS records the normalization rules used for execution. Tests can
+	// exercise Windows signature consistency without running a Windows process.
+	jobEnvGOOS string
 }
 
 // Initializes the job runner
@@ -203,6 +207,7 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 		client:       &core.Client{APIClient: apiClient, Logger: l},
 		jobEnvError:  jobEnvError,
 		signedJobEnv: signedJobEnv,
+		jobEnvGOOS:   runtime.GOOS,
 	}
 
 	// Select the executor before creating any files, so a bad executor name
@@ -428,6 +433,16 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	env := make(map[string]string, len(r.conf.Job.Env))
 	maps.Copy(env, r.conf.Job.Env)
 
+	// Suppress injected configuration for opted-out jobs. Checkout-signed jobs
+	// also use only the secrets derived below, never a job env replacement.
+	if r.conf.Job.SecretsDisabled || hasSignedCheckout(&r.conf.Job.Step) {
+		for name := range env {
+			if strings.EqualFold(name, "BUILDKITE_SECRETS_CONFIG") {
+				delete(env, name)
+			}
+		}
+	}
+
 	// The agent registration token should never make it into the job environment
 	delete(env, "BUILDKITE_AGENT_TOKEN")
 
@@ -623,8 +638,12 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	}
 
 	// Set BUILDKITE_SECRETS_CONFIG so bootstrap can access secrets configuration
-	if len(r.conf.Job.Step.Secrets) > 0 {
-		secretsJSON, err := json.Marshal(r.conf.Job.Step.Secrets)
+	secrets, err := r.executionSecrets()
+	if err != nil {
+		return nil, fmt.Errorf("deriving execution secrets: %w", err)
+	}
+	if len(secrets) > 0 {
+		secretsJSON, err := json.Marshal(secrets)
 		if err != nil {
 			r.agentLogger.Errorf("Failed to marshal secrets configuration: %v", err)
 			return nil, err

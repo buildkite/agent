@@ -1,0 +1,117 @@
+{
+  "step": {
+    "command": "echo hello",
+    "signature": {
+      "value": "eyJhbGciOiJIUzI1NiIsImtpZCI6InRlc3Qta2V5In0..tl7wNx9H-Gd_uMWp8dymR-Nvo2FMIb0vfw0IHV6fV2A",
+      "algorithm": "HS256",
+      "signed_fields": [
+        "checkout",
+        "command",
+        "env",
+        "env::BUILDKITE_GIT_CLONE_FLAGS",
+        "env::BUILDKITE_GIT_SUBMODULES",
+        "env::RAW_OUTER",
+        "matrix",
+        "plugins",
+        "repository_url",
+        "secrets"
+      ]
+    },
+    "env": {
+      "A_ORIGINAL": "one",
+      "Z_ORIGINAL": "yes"
+    },
+    "plugins": null,
+    "matrix": null,
+    "cache": {
+      "paths": []
+    },
+    "checkout": {
+      "skip": false,
+      "depth": 7,
+      "flags": {
+        "clone": "--quiet"
+      },
+      "ssh_secret": "DEPLOY_KEY",
+      "submodules": false
+    },
+    "secrets": [
+      {
+        "key": "EXPLICIT_SECRET",
+        "environment_variable": "TOKEN"
+      }
+    ]
+  },
+  "env": {
+    "OUTER": "pipeline-value",
+    "RAW_OUTER": "$UNCHANGED\\literal",
+    "BUILDKITE_GIT_SUBMODULES": "false",
+    "BUILDKITE_GIT_CLONE_FLAGS": "--quiet --depth=7",
+    "A_ORIGINAL": "one",
+    "Z_ORIGINAL": "yes",
+    "CI": "true",
+    "BUILDKITE": "true",
+    "BUILDKITE_ORGANIZATION_SLUG": "d66601e3c667312c2cfcb4a4a9f77b363fb0b77f-175",
+    "BUILDKITE_ORGANIZATION_ID": "01a24ecf-c0e1-4671-a3f4-fe5cd51e61a2",
+    "BUILDKITE_PIPELINE_SLUG": "9dcac24d42e9c740820eba472556ae005486c36f-176",
+    "BUILDKITE_PIPELINE_NAME": "Project 65dffa2fa0a62e13604950e5ec3a457a71be5993",
+    "BUILDKITE_PIPELINE_ID": "01a24ecf-c107-4bf3-967a-406da7f3c26c",
+    "BUILDKITE_PIPELINE_PROVIDER": "private",
+    "BUILDKITE_PIPELINE_DEFAULT_BRANCH": "main",
+    "BUILDKITE_REPO": "https://example.test/repo.git",
+    "BUILDKITE_BUILD_ID": "01a24ecf-c111-4604-bf4b-08fe19450534",
+    "BUILDKITE_BUILD_NUMBER": "1",
+    "BUILDKITE_BUILD_URL": "http://buildkite.localhost/d66601e3c667312c2cfcb4a4a9f77b363fb0b77f-175/9dcac24d42e9c740820eba472556ae005486c36f-176/builds/1",
+    "BUILDKITE_BRANCH": "main",
+    "BUILDKITE_TAG": "",
+    "BUILDKITE_COMMIT": "9f3182061f1e2cca4702c368cbc039b7dc9d4485",
+    "BUILDKITE_COMMIT_RESOLVED": "true",
+    "BUILDKITE_MESSAGE": "yolo",
+    "BUILDKITE_SOURCE": "webhook",
+    "BUILDKITE_BUILD_AUTHOR": "keithpitt",
+    "BUILDKITE_BUILD_AUTHOR_EMAIL": "",
+    "BUILDKITE_BUILD_CREATOR": "",
+    "BUILDKITE_BUILD_CREATOR_EMAIL": "",
+    "BUILDKITE_REBUILT_FROM_BUILD_ID": "",
+    "BUILDKITE_REBUILT_FROM_BUILD_NUMBER": "",
+    "BUILDKITE_PULL_REQUEST": "false",
+    "BUILDKITE_PULL_REQUEST_BASE_BRANCH": "",
+    "BUILDKITE_PULL_REQUEST_REPO": "",
+    "BUILDKITE_PULL_REQUEST_LABELS": "",
+    "BUILDKITE_TRIGGERED_FROM_BUILD_ID": "",
+    "BUILDKITE_TRIGGERED_FROM_BUILD_NUMBER": "",
+    "BUILDKITE_TRIGGERED_FROM_BUILD_PIPELINE_SLUG": "",
+    "BUILDKITE_JOB_ID": "01a24ecf-c15d-45e9-8218-7394a0bf8866",
+    "BUILDKITE_LABEL": "",
+    "BUILDKITE_COMMAND": "echo hello",
+    "BUILDKITE_ARTIFACT_PATHS": "",
+    "BUILDKITE_RETRY_COUNT": "0",
+    "BUILDKITE_TIMEOUT": "false",
+    "BUILDKITE_STEP_KEY": "",
+    "BUILDKITE_STEP_ID": "01a24ecf-c147-4d27-87c9-9523bb9406fc",
+    "BUILDKITE_PROJECT_SLUG": "d66601e3c667312c2cfcb4a4a9f77b363fb0b77f-175/9dcac24d42e9c740820eba472556ae005486c36f-176",
+    "BUILDKITE_PROJECT_PROVIDER": "private",
+    "BUILDKITE_SCRIPT_PATH": "echo hello",
+    "BUILDKITE_AGENT_ID": "01a24ecf-c127-4b18-bc6c-7c60c1a0aac0",
+    "BUILDKITE_AGENT_NAME": "agent-6jNobZ",
+    "BUILDKITE_AGENT_META_DATA_QUEUE": "default",
+    "BUILDKITE_COMPUTE_TYPE": "self-hosted",
+    "BUILDKITE_CLUSTER_ID": "cd77d661-e607-4079-9ed4-f668a7be96b7",
+    "BUILDKITE_CLUSTER_NAME": "Chartreuse Dandelion Football",
+    "BUILDKITE_SKIP_CHECKOUT": "false",
+    "BUILDKITE_GIT_FETCH_FLAGS": "--depth=7"
+  },
+  "signature_env": {
+    "RAW_OUTER": "$UNCHANGED\\literal",
+    "BUILDKITE_GIT_SUBMODULES": "true",
+    "BUILDKITE_GIT_CLONE_FLAGS": "--quiet --no-tags"
+  },
+  "secrets_disabled": false,
+  "inherited_secrets": [
+    {
+      "key": "INHERITED",
+      "environment_variable": "INHERITED"
+    }
+  ],
+  "matrix_permutation": null
+}
