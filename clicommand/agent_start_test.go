@@ -503,6 +503,33 @@ func TestAgentStartCheckoutOverrideMode(t *testing.T) {
 	}
 }
 
+func TestAgentStartProgramStatusEnabled(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		cfg           AgentStartConfig
+		explicitlySet bool
+		want          bool
+	}{
+		{name: "exec_default", cfg: AgentStartConfig{Executor: agent.ExecutorExec}, want: true},
+		{name: "kubernetes_default", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes}, want: false},
+		{name: "docker_default", cfg: AgentStartConfig{Executor: agent.ExecutorDocker}, want: false},
+		{name: "exec_turned_off", cfg: AgentStartConfig{Executor: agent.ExecutorExec, NoProgramStatus: true}, explicitlySet: true, want: false},
+		{name: "kubernetes_turned_on", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes}, explicitlySet: true, want: true},
+		{name: "kubernetes_turned_off", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes, NoProgramStatus: true}, explicitlySet: true, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.cfg.programStatusEnabled(tc.explicitlySet); got != tc.want {
+				t.Errorf("programStatusEnabled(%t) = %t, want %t", tc.explicitlySet, got, tc.want)
+			}
+		})
+	}
+}
+
 func TestAgentStartCheckoutOverrideModeInvalid(t *testing.T) {
 	t.Parallel()
 	cfg := AgentStartConfig{CheckoutOverrideMode: "bogus"}

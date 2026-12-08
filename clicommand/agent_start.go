@@ -197,6 +197,7 @@ type AgentStartConfig struct {
 	NoCommandEval           bool     `cli:"no-command-eval"`
 	NoLocalHooks            bool     `cli:"no-local-hooks"`
 	NoPlugins               bool     `cli:"no-plugins"`
+	NoProgramStatus         bool     `cli:"no-program-status"`
 	NoPluginValidation      bool     `cli:"no-plugin-validation"`
 	PluginsAlwaysCloneFresh bool     `cli:"plugins-always-clone-fresh"`
 	NoFeatureReporting      bool     `cli:"no-feature-reporting"`
@@ -240,6 +241,17 @@ type AgentStartConfig struct {
 // AgentStartConfig stores NoCommandEval (the BootstrapConfig sibling stores CommandEval).
 func (cfg *AgentStartConfig) checkoutOverrideMode() (env.CheckoutOverrideMode, error) {
 	return resolveCheckoutOverrideMode(cfg.CheckoutOverrideMode, !cfg.NoCommandEval)
+}
+
+// programStatusEnabled reports whether jobs get program status. It's on by
+// default only with the exec executor; explicitlySet means no-program-status
+// was given as a flag, environment variable or config file setting, and then
+// it decides. Call it after the executor has been resolved.
+func (asc AgentStartConfig) programStatusEnabled(explicitlySet bool) bool {
+	if explicitlySet {
+		return !asc.NoProgramStatus
+	}
+	return asc.Executor == agent.ExecutorExec
 }
 
 func (asc AgentStartConfig) Features(ctx context.Context) []string {
@@ -661,6 +673,11 @@ var AgentStartCommand = &cli.Command{
 			Sources: cli.EnvVars("BUILDKITE_NO_PLUGINS"),
 		},
 		&cli.BoolFlag{
+			Name:    "no-program-status",
+			Usage:   "Don't describe OSC 7501 program status reports in job logs, report the job's progress as program status, or set BUILDKITE_PROGRAM_STATUS=true in jobs. Program status is off by default with the kubernetes and docker executors; set this to false to turn it on (default: false)",
+			Sources: cli.EnvVars("BUILDKITE_NO_PROGRAM_STATUS"),
+		},
+		&cli.BoolFlag{
 			Name:    "no-plugin-validation",
 			Usage:   "Don't validate plugin configuration and requirements (default: true)",
 			Value:   true,
@@ -895,6 +912,16 @@ var AgentStartCommand = &cli.Command{
 		if configFile != nil {
 			if _, exists := configFile.Config["job-logs-otlp"]; exists {
 				localJobLogsSet = true
+			}
+		}
+
+		noProgramStatusSet := c.IsSet("no-program-status")
+		if _, ok := os.LookupEnv("BUILDKITE_NO_PROGRAM_STATUS"); ok {
+			noProgramStatusSet = true
+		}
+		if configFile != nil {
+			if _, exists := configFile.Config["no-program-status"]; exists {
+				noProgramStatusSet = true
 			}
 		}
 
@@ -1153,6 +1180,7 @@ var AgentStartCommand = &cli.Command{
 			SSHKeyscan:                              !cfg.NoSSHKeyscan,
 			CommandEval:                             !cfg.NoCommandEval,
 			PluginsEnabled:                          !cfg.NoPlugins,
+			ProgramStatusEnabled:                    cfg.programStatusEnabled(noProgramStatusSet),
 			PluginValidation:                        !cfg.NoPluginValidation,
 			PluginsAlwaysCloneFresh:                 cfg.PluginsAlwaysCloneFresh,
 			LocalHooksEnabled:                       !cfg.NoLocalHooks,

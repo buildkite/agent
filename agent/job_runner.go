@@ -579,6 +579,7 @@ BUILDKITE_CANCEL_CLEANUP_TIMEOUT
 BUILDKITE_COMMAND_EVAL
 BUILDKITE_LOCAL_HOOKS_ENABLED
 BUILDKITE_PLUGINS_ENABLED
+BUILDKITE_PROGRAM_STATUS_ENABLED
 BUILDKITE_REDACTED_VARS
 BUILDKITE_SHELL
 BUILDKITE_HOOKS_SHELL
@@ -753,6 +754,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		setEnv("BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH", "true")
 	}
 	setEnv("BUILDKITE_LOCAL_HOOKS_ENABLED", fmt.Sprint(r.conf.AgentConfiguration.LocalHooksEnabled))
+	setEnv("BUILDKITE_PROGRAM_STATUS_ENABLED", fmt.Sprint(r.conf.AgentConfiguration.ProgramStatusEnabled))
 
 	setCheckoutEnv("BUILDKITE_GIT_CHECKOUT_FLAGS", r.conf.AgentConfiguration.GitCheckoutFlags)
 	setCheckoutEnv("BUILDKITE_GIT_CLONE_FLAGS", r.conf.AgentConfiguration.GitCloneFlags)
@@ -773,7 +775,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	// Tools such as the Buildkite CLI (bk) don't send program status reports
 	// when BUILDKITE or CI are set, unless BUILDKITE_PROGRAM_STATUS turns them
 	// on. A job can still set it to false to turn them off.
-	if _, ok := env["BUILDKITE_PROGRAM_STATUS"]; !ok && experiments.IsEnabled(ctx, experiments.ProgramStatus) {
+	if _, ok := env["BUILDKITE_PROGRAM_STATUS"]; !ok && r.conf.AgentConfiguration.ProgramStatusEnabled {
 		env["BUILDKITE_PROGRAM_STATUS"] = "true"
 	}
 
