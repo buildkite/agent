@@ -57,8 +57,8 @@ type Executor struct {
 	// Shell is the shell environment for the executor
 	shell *shell.Shell
 
-	// programStatus strips program status reports from stdout. Nil unless
-	// ProgramStatusEnabled is set.
+	// programStatus redacts and describes program status reports in stdout.
+	// Nil unless ProgramStatusEnabled is set.
 	programStatus *process.ProgramStatusWriter
 
 	// canonicalRepository is the backend-supplied repository captured before
@@ -184,10 +184,10 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	}
 
 	// Describe OSC 7501 program status reports in the job log. This must
-	// happen before redaction: the report's message is base64-encoded, so
-	// the redactor can only find secrets in it once it has been decoded.
+	// happen before redaction: the report's title and message are
+	// base64-encoded, so the writer redacts them once it has decoded them.
 	if e.ProgramStatusEnabled {
-		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout) // shell -> program status -> redactor
+		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout, e.redactText) // shell -> program status -> redactor
 		preRedactedStdout = e.programStatus
 	}
 

@@ -20,10 +20,10 @@ const maxProgramStatusRecords = 256
 // Buildkite log viewer hide the report itself, so the line makes it visible in
 // the job log.
 //
-// The report stays in the log without its message and title, which are base64
-// encoded and so can't be redacted. They only appear in the description line,
-// which a redactor downstream can process. Reports that fail to parse, and
-// queries, are removed and not written back.
+// Each report is written back with its title and message redacted. They are
+// base64 encoded in the report, so a redactor downstream can't find secrets in
+// them. Reports that fail to parse, and queries, are removed and not written
+// back.
 //
 // Reports that repeat the previous report for the same record, or only change
 // its progress, don't produce a line.
@@ -34,15 +34,20 @@ type ProgramStatusWriter struct {
 	out      lineTracker
 	scanner  osc7501.Scanner
 	strip    stripWriter
+	redact   func(string) string
 	logged   map[string]osc7501.Report // last report described, by record id
 	lineErr  error                     // from writing a report's line
 	onReport func(osc7501.Report)
 }
 
 // NewProgramStatusWriter returns a ProgramStatusWriter that writes to out.
-func NewProgramStatusWriter(out io.Writer) *ProgramStatusWriter {
+// redact removes secrets from a report's title and message. If redact is nil,
+// reports are written back without their title and message, which then only
+// appear in the description line.
+func NewProgramStatusWriter(out io.Writer, redact func(string) string) *ProgramStatusWriter {
 	w := &ProgramStatusWriter{
 		out:    lineTracker{w: out, last: '\n'},
+		redact: redact,
 		logged: make(map[string]osc7501.Report),
 	}
 	w.strip = stripWriter{w: &w.out}
@@ -97,10 +102,21 @@ func (w *ProgramStatusWriter) describe(r osc7501.Report) {
 		w.onReport(r)
 	}
 
-	// Write the report back without the text, which the line below carries.
-	sanitised := r
-	sanitised.Title, sanitised.Msg = "", ""
-	if _, err := w.out.Write(sanitised.Encode()); err != nil {
+	// The title and message are base64 encoded in the report, so redact them
+	// here. The id and app are plain text, which the redactor downstream sees.
+	// Encode truncates the title and message to the protocol limits on a rune
+	// boundary, so text that grew when redacted still makes a valid report.
+	encoded := r
+	if w.redact == nil {
+		encoded.Title, encoded.Msg = "", ""
+	} else {
+		// A secret that ends partway through a rune would leave invalid
+		// UTF-8, which would make the report invalid.
+		r.Title = strings.ToValidUTF8(w.redact(r.Title), "\uFFFD")
+		r.Msg = strings.ToValidUTF8(w.redact(r.Msg), "\uFFFD")
+		encoded = r
+	}
+	if _, err := w.out.Write(encoded.Encode()); err != nil {
 		w.lineErr = err
 		return
 	}

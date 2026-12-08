@@ -8,6 +8,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/buildkite/agent/v4/env"
@@ -129,7 +131,7 @@ func TestProgramStatusOutputSpanEvents(t *testing.T) {
 			})
 			var stdout, stderr bytes.Buffer
 			out, log := e.setupRedactors(shell.DiscardLogger, env.FromMap(map[string]string{"MY_SECRET": "secret-value"}), &stdout, &stderr)
-			e.programStatus = process.NewProgramStatusWriter(out)
+			e.programStatus = process.NewProgramStatusWriter(out, e.redactText)
 			e.status = newJobStatus(&statusTrailer{w: log.Writer}, e.cancelCh)
 			sh, err := shell.New(shell.WithLogger(log), shell.WithStdout(e.programStatus))
 			if err != nil {
@@ -206,6 +208,25 @@ func TestProgramStatusOutputSpanEvents(t *testing.T) {
 				{"[REDACTED]", "done", "secret-"},
 				{"value", "done", ""},
 			})
+
+			// The log keeps the reports' messages, redacted with the same
+			// secrets, including the one added during the job.
+			if err := e.redactors.Flush(); err != nil {
+				t.Fatal(err)
+			}
+			var msgs []string
+			scanner := osc7501.Scanner{W: io.Discard, OnReport: func(r osc7501.Report) { msgs = append(msgs, r.Msg) }}
+			if _, err := scanner.Write(stdout.Bytes()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Contains(msgs, "Test failed: [REDACTED] [REDACTED] [REDACTED]") || !slices.Contains(msgs, "Finished [REDACTED]") {
+				t.Errorf("report messages in stdout = %q, want them redacted", msgs)
+			}
+			for _, secret := range []string{"secret-value", "late-secret", token} {
+				if strings.Contains(stdout.String(), secret) {
+					t.Errorf("stdout = %q, want it not to contain %q", stdout.String(), secret)
+				}
+			}
 		})
 	}
 }
