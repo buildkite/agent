@@ -16,7 +16,6 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/archive"
 	"github.com/buildkite/agent/v4/internal/cache/store"
-	"github.com/buildkite/roko"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -58,7 +57,7 @@ func restoreCleanupError(configured, resolved string, err error) error {
 // ctx is cancelled, cleaning up any temporary resources (downloaded archives).
 //
 // Transient API errors (429, 5xx, connection reset/timeout/EOF) on
-// CacheEntryRetrieve are retried automatically per api.BreakOnNonRetryable.
+// CacheEntryRetrieve are retried automatically per api.IsRetryable.
 // Non-retryable errors (4xx other than 429) cause the operation to fail
 // immediately.
 //
@@ -125,33 +124,24 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	c.callProgress(cacheID, "checking_exists", "Checking if cache exists", 0, 0)
 
 	var (
-		apiResp      *api.Response
 		retrieveResp api.CacheEntryRetrieveResp
 		exists       bool
 	)
 
 	// Cache restore is latency-sensitive: it runs at the start of a job and
 	// blocks forward progress, so transient failures should retry quickly
-	// After ~5 attempts (~3.4s wall-clock with this curve),
+	// After newRetrier's ~5 attempts (~3.4s wall-clock),
 	// treat repeated failures as a cache miss.
-	err = roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		var err error
-		retrieveResp, exists, apiResp, err = c.api.CacheEntryRetrieve(ctx, c.registry, api.CacheEntryRetrieveReq{
+	_, _, err = api.Retry(ctx, newRetrier(), slogWarnf("cache retrieve failed, retrying"), func(ctx context.Context) (struct{}, *api.Response, error) {
+		var (
+			resp *api.Response
+			err  error
+		)
+		retrieveResp, exists, resp, err = c.api.CacheEntryRetrieve(ctx, c.registry, api.CacheEntryRetrieveReq{
 			TargetPaths: cacheConfig.TargetPaths,
 			CacheKey:    cacheKey,
 		})
-		if api.BreakOnNonRetryable(r, apiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache retrieve failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		return nil
+		return struct{}{}, resp, err
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -443,28 +433,14 @@ func (c *client) invalidateStaleEntry(ctx context.Context, retrieveResp api.Cach
 		Scopes:      retrieveResp.Scopes,
 		UploadID:    retrieveResp.UploadID,
 	}
-	var existed bool
-	err := roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		expireResp, apiResp, err := c.api.CacheEntryExpire(ctx, c.registry, req)
-		if api.BreakOnNonRetryable(r, apiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache entry invalidation failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		existed = expireResp.Existed
-		return nil
+	expireResp, _, err := api.Retry(ctx, newRetrier(), slogWarnf("cache entry invalidation failed, retrying"), func(ctx context.Context) (api.CacheEntryExpireResp, *api.Response, error) {
+		return c.api.CacheEntryExpire(ctx, c.registry, req)
 	})
 	if err != nil {
 		slog.Warn("cache entry invalidation failed", "registry", c.registry, "err", err)
 		return false
 	}
-	return existed
+	return expireResp.Existed
 }
 
 // confirmRestoreTimeout bounds the entire confirmRestoreSucceeded retry loop.
@@ -510,20 +486,8 @@ func (c *client) confirmRestoreSucceeded(ctx context.Context, retrieveResp api.C
 		UploadID:    retrieveResp.UploadID,
 		Stats:       stats,
 	}
-	err := roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		_, apiResp, err := c.api.CacheEntryConfirm(ctx, c.registry, req)
-		if api.BreakOnNonRetryable(r, apiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache restore confirmation failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		return nil
+	_, _, err := api.Retry(ctx, newRetrier(), slogWarnf("cache restore confirmation failed, retrying"), func(ctx context.Context) (api.CacheEntryConfirmResp, *api.Response, error) {
+		return c.api.CacheEntryConfirm(ctx, c.registry, req)
 	})
 	if err != nil {
 		slog.Warn("cache restore confirmation failed", "registry", c.registry, "err", err)

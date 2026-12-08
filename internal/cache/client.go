@@ -9,6 +9,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/logger"
+	"github.com/buildkite/roko"
 )
 
 // cacheAPI is the subset of *api.Client that the cache package depends on.
@@ -33,6 +35,24 @@ type cacheAPI interface {
 	CacheEntryRetrieve(ctx context.Context, registry string, req api.CacheEntryRetrieveReq) (api.CacheEntryRetrieveResp, bool, *api.Response, error)
 	CacheEntryExpire(ctx context.Context, registry string, req api.CacheEntryExpireReq) (api.CacheEntryExpireResp, *api.Response, error)
 	CacheEntryConfirm(ctx context.Context, registry string, req api.CacheEntryConfirmReq) (api.CacheEntryConfirmResp, *api.Response, error)
+}
+
+// newRetrier returns the retrier for cache API calls. Cache operations block a
+// job, so they retry quickly and give up after about 3.4 seconds.
+func newRetrier() *roko.Retrier {
+	return roko.NewRetrier(
+		roko.WithMaxAttempts(5),
+		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
+		roko.WithJitter(),
+	)
+}
+
+// slogWarnf returns an api.Retry warnf that logs msg with the formatted
+// error and retrier state.
+func slogWarnf(msg string) func(string, ...any) {
+	return func(format string, v ...any) {
+		slog.Warn(msg, "err", fmt.Sprintf(format, v...))
+	}
 }
 
 // Sentinel errors for common scenarios.

@@ -48,27 +48,9 @@ func (c *Client) GenerateRepositoryCredentials(ctx context.Context, repoURL, job
 
 	var tokenResponse RepositoryAccessTokenResponse
 
-	resp, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*Response, error) {
+	_, resp, err := Retry(ctx, r, c.logger.Warnf, func(context.Context) (struct{}, *Response, error) {
 		resp, err := c.doRequest(req, &tokenResponse)
-		if err == nil {
-			return resp, nil
-		}
-
-		if resp != nil {
-			if !IsRetryableStatus(resp) {
-				r.Break()
-				return resp, err
-			}
-
-			if resp.Header.Get("Retry-After") != "" {
-				retryAfter, errParseDuration := time.ParseDuration(resp.Header.Get("Retry-After") + "s")
-				if errParseDuration == nil {
-					r.SetNextInterval(retryAfter)
-				}
-			}
-		}
-
-		return resp, err
+		return struct{}{}, resp, err
 	})
 	if err != nil {
 		return nil, resp, err

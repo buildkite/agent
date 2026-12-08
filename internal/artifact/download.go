@@ -77,7 +77,7 @@ func NewDownload(l logger.Logger, client *http.Client, c DownloadConfig) *Downlo
 }
 
 func (d Download) Start(ctx context.Context) error {
-	return roko.NewRetrier(
+	return roko.NewRetrier( //nolint:forbidigo // This downloads from the artifact's storage, not the Buildkite API.
 		roko.WithMaxAttempts(d.conf.Retries),
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 	).DoWithContext(ctx, func(r *roko.Retrier) error {

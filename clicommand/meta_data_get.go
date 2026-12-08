@@ -80,16 +80,8 @@ var MetaDataGetCommand = &cli.Command{
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.Constant(5*time.Second)),
 		)
-		metaData, resp, err := roko.DoFunc2(ctx, r, func(r *roko.Retrier) (*api.MetaData, *api.Response, error) {
-			metaData, resp, err := client.GetMetaData(ctx, scope, id, cfg.Key)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return nil, resp, err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return nil, resp, err
-			}
-			return metaData, resp, nil
+		metaData, resp, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.MetaData, *api.Response, error) {
+			return client.GetMetaData(ctx, scope, id, cfg.Key)
 		})
 		if err != nil {
 			// Buildkite returns a 404 if the key doesn't exist. If

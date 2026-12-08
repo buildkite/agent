@@ -10,7 +10,6 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/logger"
-	"github.com/buildkite/roko"
 )
 
 const gatewayErrorPage = `<html>
@@ -217,9 +216,8 @@ func TestUndecodableResponseIsRetryable(t *testing.T) {
 
 	// The success status must not be read as "this request is settled": the whole
 	// point is that we never got a usable answer.
-	retrier := roko.NewRetrier(roko.WithMaxAttempts(3))
 	resp := &api.Response{Response: &http.Response{StatusCode: http.StatusOK}}
-	if api.BreakOnNonRetryable(retrier, resp, err) {
-		t.Error("api.BreakOnNonRetryable(...) = true, want false for an undecodable 200 response")
+	if !api.IsRetryable(resp, err) {
+		t.Error("api.IsRetryable(...) = false, want true for an undecodable 200 response")
 	}
 }
