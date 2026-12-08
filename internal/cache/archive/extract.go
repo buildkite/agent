@@ -41,6 +41,13 @@ func ListArchive(ctx context.Context, zipFile *os.File, zipFileLen int64) ([]str
 // ExtractFiles extracts a cache archive to the given target paths, with
 // relative paths resolved against dir.
 func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths []string, dir string) (*ArchiveInfo, error) {
+	return ExtractFilesTo(ctx, zipFile, zipFileLen, paths, nil, dir)
+}
+
+// ExtractFilesTo extracts a cache archive, writing the contents of paths[i] to
+// dests[i] instead of the target itself. A nil dests extracts in place.
+// Relative paths are resolved against dir.
+func ExtractFilesTo(ctx context.Context, zipFile *os.File, zipFileLen int64, paths, dests []string, dir string) (*ArchiveInfo, error) {
 	_, span := trace.Start(ctx, "ExtractFiles")
 	defer span.End()
 
@@ -146,6 +153,13 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 		}
 		foundPaths[paths[matched]] = true
 
+		if dests != nil {
+			rel, err := filepath.Rel(configPaths[matched], dest)
+			if err != nil {
+				return "", err
+			}
+			return filepath.Join(dests[matched], rel), nil
+		}
 		return dest, nil
 	})
 	if err != nil {

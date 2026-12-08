@@ -38,9 +38,15 @@ jobs is fine, but restoring into a local directory that another job or process
 is using can delete its files. If a local target must be shared, coordinate
 exclusive access for the entire time the cache is in use, not only during restore.
 
-Cleanup is not transactional. If cleanup fails, extraction for that cache does
-not start, but target paths may already have been modified. These failures remain
-fatal even when --cache-fail-on-error is false.
+Restore extracts each target into a hidden staging path next to it (inside it,
+for a mount point), and replaces the targets only once every target of the cache
+has extracted. Until the old contents are removed, a target needs disk space for
+both its old and new contents. If extraction or replacement fails, the targets
+keep their old contents and the failure is treated like a cache miss, unless
+--cache-fail-on-error is set. If putting the old contents back also fails, the
+error says where they are, and the failure is fatal even when
+--cache-fail-on-error is false. A restore that is killed partway can leave
+.buildkite-cache-* staging paths behind.
 
 --download-timeout (or BUILDKITE_CACHE_RESTORE_DOWNLOAD_TIMEOUT) sets one shared
 download allowance for all selected caches. The default is off; an explicit flag
