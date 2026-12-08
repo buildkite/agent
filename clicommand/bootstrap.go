@@ -107,6 +107,7 @@ type BootstrapConfig struct {
 	PluginsPath                             string        `cli:"plugins-path" normalize:"filepath"`
 	CommandEval                             bool          `cli:"command-eval"`
 	PluginsEnabled                          bool          `cli:"plugins-enabled"`
+	ProgramStatusEnabled                    bool          `cli:"program-status-enabled"`
 	PluginValidation                        bool          `cli:"plugin-validation"`
 	PluginsAlwaysCloneFresh                 bool          `cli:"plugins-always-clone-fresh"`
 	LocalHooksEnabled                       bool          `cli:"local-hooks-enabled"`
@@ -332,6 +333,12 @@ var BootstrapCommand = &cli.Command{
 			Sources: cli.EnvVars("BUILDKITE_PLUGINS_ENABLED"),
 		},
 		&cli.BoolFlag{
+			Name:    "program-status-enabled",
+			Usage:   "Describe OSC 7501 program status reports in the job log, and report the job's progress as program status (default: true)",
+			Value:   true,
+			Sources: cli.EnvVars("BUILDKITE_PROGRAM_STATUS_ENABLED"),
+		},
+		&cli.BoolFlag{
 			Name:    "plugin-validation",
 			Usage:   "Validate plugin configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_PLUGIN_VALIDATION"),
@@ -554,6 +561,7 @@ var BootstrapCommand = &cli.Command{
 			PluginValidation:             cfg.PluginValidation,
 			Plugins:                      cfg.Plugins,
 			PluginsEnabled:               cfg.PluginsEnabled,
+			ProgramStatusEnabled:         cfg.ProgramStatusEnabled,
 			PluginsAlwaysCloneFresh:      cfg.PluginsAlwaysCloneFresh,
 			PluginsPath:                  cfg.PluginsPath,
 			PullRequest:                  cfg.PullRequest,

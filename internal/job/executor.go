@@ -57,8 +57,8 @@ type Executor struct {
 	// Shell is the shell environment for the executor
 	shell *shell.Shell
 
-	// programStatus strips program status reports from stdout. Nil unless the
-	// program-status experiment is enabled.
+	// programStatus strips program status reports from stdout. Nil unless
+	// ProgramStatusEnabled is set.
 	programStatus *process.ProgramStatusWriter
 
 	// canonicalRepository is the backend-supplied repository captured before
@@ -170,13 +170,13 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	// they will be flushed at the end of each hook
 	preRedactedStdout, preRedactedLogger := e.setupRedactors(tempLog, environ, stdout, stderr)
 
-	// Report the job's phases and hooks as program status records, if the
-	// experiment and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
+	// Report the job's phases and hooks as program status records, if
+	// ProgramStatusEnabled and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
 	// own reports go on the logger stream, attached to the end of a log line
 	// so they never come before a section header. They never pass through the
 	// program status writer below, which wraps stdout, so they don't get a
 	// description line: the log already has a header for each of them.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) &&
+	if e.ProgramStatusEnabled &&
 		programstatus.Enabled(environ.Get, term.IsTerminal(int(os.Stdout.Fd()))) {
 		t := &statusTrailer{w: preRedactedLogger.Writer}
 		preRedactedLogger.Writer = t // logger -> trailer -> redactor -> real stderr
@@ -186,7 +186,7 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	// Describe OSC 7501 program status reports in the job log. This must
 	// happen before redaction: the report's message is base64-encoded, so
 	// the redactor can only find secrets in it once it has been decoded.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) {
+	if e.ProgramStatusEnabled {
 		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout) // shell -> program status -> redactor
 		preRedactedStdout = e.programStatus
 	}

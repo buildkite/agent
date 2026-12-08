@@ -54,6 +54,7 @@ type AgentConfiguration struct {
 	SSHKeyscan                              bool
 	CommandEval                             bool
 	PluginsEnabled                          bool
+	ProgramStatusEnabled                    bool
 	PluginValidation                        bool
 	PluginsAlwaysCloneFresh                 bool
 	LocalHooksEnabled                       bool

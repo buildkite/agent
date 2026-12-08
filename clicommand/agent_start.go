@@ -197,6 +197,7 @@ type AgentStartConfig struct {
 	NoCommandEval           bool     `cli:"no-command-eval"`
 	NoLocalHooks            bool     `cli:"no-local-hooks"`
 	NoPlugins               bool     `cli:"no-plugins"`
+	NoProgramStatus         bool     `cli:"no-program-status"`
 	NoPluginValidation      bool     `cli:"no-plugin-validation"`
 	PluginsAlwaysCloneFresh bool     `cli:"plugins-always-clone-fresh"`
 	NoFeatureReporting      bool     `cli:"no-feature-reporting"`
@@ -659,6 +660,11 @@ var AgentStartCommand = &cli.Command{
 			Name:    "no-plugins",
 			Usage:   "Don't allow this agent to load plugins (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_NO_PLUGINS"),
+		},
+		&cli.BoolFlag{
+			Name:    "no-program-status",
+			Usage:   "Don't describe OSC 7501 program status reports in job logs, report the job's progress as program status, or set BUILDKITE_PROGRAM_STATUS=true in jobs (default: false)",
+			Sources: cli.EnvVars("BUILDKITE_NO_PROGRAM_STATUS"),
 		},
 		&cli.BoolFlag{
 			Name:    "no-plugin-validation",
@@ -1153,6 +1159,7 @@ var AgentStartCommand = &cli.Command{
 			SSHKeyscan:                              !cfg.NoSSHKeyscan,
 			CommandEval:                             !cfg.NoCommandEval,
 			PluginsEnabled:                          !cfg.NoPlugins,
+			ProgramStatusEnabled:                    !cfg.NoProgramStatus,
 			PluginValidation:                        !cfg.NoPluginValidation,
 			PluginsAlwaysCloneFresh:                 cfg.PluginsAlwaysCloneFresh,
 			LocalHooksEnabled:                       !cfg.NoLocalHooks,

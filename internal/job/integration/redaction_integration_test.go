@@ -8,7 +8,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/bintest/v3"
 )
@@ -212,8 +211,7 @@ func redactionTestCommandHook(t *testing.T, secret string) func(c *bintest.Call)
 func TestRedactorRedactsProgramStatusMessages(t *testing.T) {
 	t.Parallel()
 
-	ctx, _ := experiments.Enable(mainCtx, experiments.ProgramStatus)
-	tester, err := NewExecutorTester(ctx)
+	tester, err := NewExecutorTester(mainCtx)
 	if err != nil {
 		t.Fatalf("setting up executor tester: %v", err)
 	}

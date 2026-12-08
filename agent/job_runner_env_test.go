@@ -588,29 +588,31 @@ func TestCreateEnvironmentProgramStatus(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		experiment bool
-		jobEnv     map[string]string
-		want       string // "" means unset
+		name        string
+		enabled     bool
+		jobEnv      map[string]string
+		want        string // BUILDKITE_PROGRAM_STATUS; "" means unset
+		wantEnabled string // BUILDKITE_PROGRAM_STATUS_ENABLED
 	}{
-		{name: "experiment off", experiment: false, jobEnv: map[string]string{}, want: ""},
-		{name: "experiment on", experiment: true, jobEnv: map[string]string{}, want: "true"},
-		{name: "job turns it off", experiment: true, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS": "false"}, want: "false"},
+		{name: "enabled", enabled: true, jobEnv: map[string]string{}, want: "true", wantEnabled: "true"},
+		{name: "job turns reports off", enabled: true, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS": "false"}, want: "false", wantEnabled: "true"},
+		{name: "agent turns it off", enabled: false, jobEnv: map[string]string{}, want: "", wantEnabled: "false"},
+		{name: "job can't turn it back on", enabled: false, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS_ENABLED": "true"}, want: "", wantEnabled: "false"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			if test.experiment {
-				ctx, _ = experiments.Enable(ctx, experiments.ProgramStatus)
-			}
-			r := controlPlaneTestRunner(t, test.jobEnv, AgentConfiguration{})
-			got, err := r.createEnvironment(ctx)
+			r := controlPlaneTestRunner(t, test.jobEnv, AgentConfiguration{ProgramStatusEnabled: test.enabled})
+			got, err := r.createEnvironment(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := envutil.FromSlice(got).GetString("BUILDKITE_PROGRAM_STATUS", ""); got != test.want {
+			env := envutil.FromSlice(got)
+			if got := env.GetString("BUILDKITE_PROGRAM_STATUS", ""); got != test.want {
 				t.Errorf("BUILDKITE_PROGRAM_STATUS = %q, want %q", got, test.want)
+			}
+			if got := env.GetString("BUILDKITE_PROGRAM_STATUS_ENABLED", ""); got != test.wantEnabled {
+				t.Errorf("BUILDKITE_PROGRAM_STATUS_ENABLED = %q, want %q", got, test.wantEnabled)
 			}
 
 			// Docker steps that propagate the environment read the names to
@@ -619,8 +621,11 @@ func TestCreateEnvironmentProgramStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(strings.Split(string(data), "\n"), "BUILDKITE_PROGRAM_STATUS") {
-				t.Errorf("env file doesn't list BUILDKITE_PROGRAM_STATUS:\n%s", data)
+			lines := strings.Split(string(data), "\n")
+			for _, name := range []string{"BUILDKITE_PROGRAM_STATUS", "BUILDKITE_PROGRAM_STATUS_ENABLED"} {
+				if !slices.Contains(lines, name) {
+					t.Errorf("env file doesn't list %s:\n%s", name, data)
+				}
 			}
 		})
 	}

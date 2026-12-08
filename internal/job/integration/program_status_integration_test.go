@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/buildkite/agent/v4/agent/plugin"
-	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/bintest/v3"
 	"github.com/buildkite/osc7501"
 	"github.com/google/go-cmp/cmp"
@@ -23,8 +22,7 @@ func TestProgramStatusReportsPhasesAndHooks(t *testing.T) {
 		t.Skip("the plugin hook is a bash script")
 	}
 
-	ctx, _ := experiments.Enable(mainCtx, experiments.ProgramStatus)
-	tester, err := NewExecutorTester(ctx)
+	tester, err := NewExecutorTester(mainCtx)
 	if err != nil {
 		t.Fatalf("NewExecutorTester() error = %v", err)
 	}
@@ -101,8 +99,7 @@ func TestProgramStatusCancelledCommandIsIdle(t *testing.T) {
 		t.Skip("cancellation uses SIGINT")
 	}
 
-	ctx, _ := experiments.Enable(mainCtx, experiments.ProgramStatus)
-	tester, err := NewExecutorTester(ctx)
+	tester, err := NewExecutorTester(mainCtx)
 	if err != nil {
 		t.Fatalf("NewExecutorTester() error = %v", err)
 	}

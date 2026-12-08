@@ -166,6 +166,10 @@ type ExecutorConfig struct {
 	// Are plugins enabled?
 	PluginsEnabled bool
 
+	// Describe OSC 7501 program status reports in the job log, and report the
+	// job's phases and hooks as program status records?
+	ProgramStatusEnabled bool
+
 	// Should we always force a fresh clone of plugins, even if we have a local checkout?
 	PluginsAlwaysCloneFresh bool `env:"BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH"`
 
