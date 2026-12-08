@@ -2,10 +2,14 @@ package process_test
 
 import (
 	"bytes"
+	"encoding/base64"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/buildkite/agent/v4/internal/process"
+	"github.com/buildkite/agent/v4/internal/redact"
+	"github.com/buildkite/agent/v4/internal/replacer"
 	"github.com/buildkite/osc7501"
 	"github.com/google/go-cmp/cmp"
 )
@@ -24,16 +28,16 @@ func TestProgramStatusWriter(t *testing.T) {
 		noState   = "\x1b]7501;id=build:msg=TGlua2luZw==\x1b\\"
 	)
 
-	// Reports are written back without msg and title, always ending in ESC \.
+	// Reports are written back re-encoded, always ending in ESC \.
 	const (
-		compiling40Out = "\x1b]7501;state=working:id=build:progress=40:app=cargo\x1b\\"
-		compiling60Out = "\x1b]7501;state=working:id=build:progress=60:app=cargo\x1b\\"
-		linkingOut     = "\x1b]7501;state=working:id=build:app=cargo\x1b\\"
-		testsDoneOut   = "\x1b]7501;state=done:id=build/test\x1b\\"
+		compiling40Out = "\x1b]7501;state=working:id=build:progress=40:app=cargo:msg=Q29tcGlsaW5n\x1b\\"
+		compiling60Out = "\x1b]7501;state=working:id=build:progress=60:app=cargo:msg=Q29tcGlsaW5n\x1b\\"
+		linkingOut     = "\x1b]7501;state=working:id=build:app=cargo:msg=TGlua2luZw==\x1b\\"
+		testsDoneOut   = "\x1b]7501;state=done:id=build/test:title=VGVzdHM=\x1b\\"
 	)
 
 	var out bytes.Buffer
-	w := process.NewProgramStatusWriter(&out)
+	w := process.NewProgramStatusWriter(&out, redactor())
 	var reports []osc7501.Report
 	w.SetReportHandler(func(r osc7501.Report) { reports = append(reports, r) })
 
@@ -81,7 +85,7 @@ func TestProgramStatusWriterRepeatedClear(t *testing.T) {
 	)
 
 	var out bytes.Buffer
-	w := process.NewProgramStatusWriter(&out)
+	w := process.NewProgramStatusWriter(&out, redactor())
 	for _, chunk := range []string{clearAll, building, clearAll, building} {
 		if _, err := w.Write([]byte(chunk)); err != nil {
 			t.Fatalf("w.Write(%q) error = %v", chunk, err)
@@ -108,7 +112,7 @@ func TestProgramStatusWriterFlush(t *testing.T) {
 	t.Parallel()
 
 	var out bytes.Buffer
-	w := process.NewProgramStatusWriter(&out)
+	w := process.NewProgramStatusWriter(&out, redactor())
 
 	// An unterminated sequence is held back until Flush releases it unchanged.
 	const partial = "\x1b]7501;state=working:msg=QQ=="
@@ -150,7 +154,7 @@ func TestProgramStatusWriterFlushResets(t *testing.T) {
 			t.Parallel()
 
 			var out bytes.Buffer
-			w := process.NewProgramStatusWriter(&out)
+			w := process.NewProgramStatusWriter(&out, redactor())
 			if _, err := w.Write([]byte(tt.before)); err != nil {
 				t.Fatalf("w.Write(%q) error = %v", tt.before, err)
 			}
@@ -172,7 +176,7 @@ func TestProgramStatusWriterMidLine(t *testing.T) {
 
 	const (
 		report = "\x1b]7501;state=done:id=a:msg=QQ==\x07"
-		out    = "\x1b]7501;state=done:id=a\x1b\\"
+		out    = "\x1b]7501;state=done:id=a:msg=QQ==\x1b\\"
 		line   = "\x1b[90m# Program status: state=done id=a msg=\"A\"\x1b[0m\n"
 	)
 
@@ -187,7 +191,7 @@ func TestProgramStatusWriterMidLine(t *testing.T) {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 			var buf bytes.Buffer
-			w := process.NewProgramStatusWriter(&buf)
+			w := process.NewProgramStatusWriter(&buf, redactor())
 			if _, err := w.Write([]byte(test.input)); err != nil {
 				t.Fatalf("w.Write() error = %v", err)
 			}
@@ -198,11 +202,115 @@ func TestProgramStatusWriterMidLine(t *testing.T) {
 	}
 }
 
+func TestProgramStatusWriterRedaction(t *testing.T) {
+	t.Parallel()
+
+	const (
+		envSecret = "hunter2-correct-horse"
+		token     = "bkua_0123456789abcdefghijklmnopqrstuvwxyzABCD"
+	)
+	tests := []struct {
+		name               string
+		redact             func(string) string
+		title, msg         string
+		wantTitle, wantMsg string // decoded from the report written back
+		wantLine           string // the start of the description line
+		secrets            []string
+	}{
+		{
+			name:      "secrets",
+			redact:    redactor(envSecret),
+			title:     "deploy " + token,
+			msg:       "token " + envSecret,
+			wantTitle: "deploy [REDACTED]",
+			wantMsg:   "token [REDACTED]",
+			wantLine:  `# Program status: state=error id=build title="deploy [REDACTED]" msg="token [REDACTED]"`,
+			secrets:   []string{envSecret, token},
+		},
+		{
+			name:      "no secrets",
+			redact:    redactor(envSecret),
+			title:     "Tests",
+			msg:       "Compiling",
+			wantTitle: "Tests",
+			wantMsg:   "Compiling",
+			wantLine:  `# Program status: state=error id=build title="Tests" msg="Compiling"`,
+		},
+		{
+			// The report is written back without its text, which only appears
+			// in the description line for the redactor downstream.
+			name:     "no redactor",
+			title:    "deploy " + token,
+			msg:      "token " + envSecret,
+			wantLine: `# Program status: state=error id=build title="deploy ` + token + `" msg="token ` + envSecret + `"`,
+		},
+		{
+			// "[REDACTED]" is longer than the secret, so the text no longer
+			// fits the protocol limits and is cut on a rune boundary.
+			name:      "truncated",
+			redact:    redactor("secret"),
+			title:     "secreta" + strings.Repeat("é", 92),   // 191 bytes, max 192
+			msg:       "secreta" + strings.Repeat("é", 1020), // 2047 bytes, max 2048
+			wantTitle: "[REDACTED]a" + strings.Repeat("é", 90),
+			wantMsg:   "[REDACTED]a" + strings.Repeat("é", 1018),
+			wantLine:  `# Program status: state=error id=build title="[REDACTED]a` + strings.Repeat("é", 92) + `"`,
+			secrets:   []string{"secret"},
+		},
+		{
+			// A secret that isn't valid UTF-8 could leave half a rune.
+			name:     "secret ends partway through a rune",
+			redact:   redactor("secret\xc3"),
+			msg:      "secreté!",
+			wantMsg:  "[REDACTED]\uFFFD!",
+			wantLine: `# Program status: state=error id=build msg="[REDACTED]` + "\uFFFD" + `!"`,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			report := osc7501.Report{State: "error", ID: "build", Title: test.title, Msg: test.msg}
+			var buf bytes.Buffer
+			w := process.NewProgramStatusWriter(&buf, test.redact)
+			if _, err := w.Write(report.Encode()); err != nil {
+				t.Fatalf("w.Write() error = %v", err)
+			}
+			out := buf.String()
+
+			var got []osc7501.Report
+			scanner := osc7501.Scanner{W: &bytes.Buffer{}, OnReport: func(r osc7501.Report) { got = append(got, r) }}
+			if _, err := scanner.Write(buf.Bytes()); err != nil {
+				t.Fatalf("scanner.Write() error = %v", err)
+			}
+			want := []osc7501.Report{{State: "error", ID: "build", Progress: -1, Title: test.wantTitle, Msg: test.wantMsg}}
+			if diff := cmp.Diff(want, got); diff != "" {
+				t.Errorf("reports written back (-want +got):\n%s\nOutput: %q", diff, out)
+			}
+			if !strings.Contains(out, test.wantLine) {
+				t.Errorf("output = %q, want it to contain %q", out, test.wantLine)
+			}
+
+			var leaks []string
+			if len(test.secrets) > 0 {
+				leaks = append(leaks, base64.StdEncoding.EncodeToString([]byte(test.title)), base64.StdEncoding.EncodeToString([]byte(test.msg)))
+			}
+			for _, secret := range test.secrets {
+				leaks = append(leaks, secret, base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawStdEncoding.EncodeToString([]byte(secret)))
+			}
+			for _, leak := range leaks {
+				if strings.Contains(out, leak) {
+					t.Errorf("output = %q, want it not to contain %q", out, leak)
+				}
+			}
+		})
+	}
+}
+
 func TestProgramStatusWriterLineError(t *testing.T) {
 	t.Parallel()
 
 	wantErr := errors.New("disk full")
-	w := process.NewProgramStatusWriter(failingLineWriter{err: wantErr})
+	w := process.NewProgramStatusWriter(failingLineWriter{err: wantErr}, redactor())
 
 	// The report is the last output, so only this Write can return the error.
 	if _, err := w.Write([]byte("\x1b]7501;state=done\x07")); !errors.Is(err, wantErr) {
@@ -219,4 +327,17 @@ func (f failingLineWriter) Write(p []byte) (int, error) {
 		return 0, f.err
 	}
 	return len(p), nil
+}
+
+// redactor returns a function that redacts needles and Buildkite tokens, like
+// the job executor's.
+func redactor(needles ...string) func(string) string {
+	return func(s string) string {
+		var out strings.Builder
+		r := replacer.New(&out, needles, redact.Redacted)
+		r.AddPrefixes(redact.TokenPrefixes()...)
+		_, _ = r.Write([]byte(s))
+		_ = r.Flush()
+		return out.String()
+	}
 }
