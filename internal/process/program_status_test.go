@@ -100,6 +100,38 @@ func TestProgramStatusWriterFlush(t *testing.T) {
 	}
 }
 
+// Flush ends the line only when a report was the last thing written, so the
+// next section header in the log starts a new line.
+func TestProgramStatusWriterFlushEndsLineAfterReport(t *testing.T) {
+	t.Parallel()
+
+	const (
+		report = "\x1b]7501;state=done\a"
+		out    = "\x1b]7501;state=done\x1b\\"
+	)
+	tests := []struct{ name, input, want string }{
+		{"report last", "text" + report, "text" + out + "\n"},
+		{"text after report", report + "text", out + "text"},
+		{"invalid report after report", report + "\x1b]7501;id=a\a", out + "\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			w := process.NewProgramStatusWriter(&buf, redactor())
+			if _, err := w.Write([]byte(test.input)); err != nil {
+				t.Fatalf("w.Write() error = %v", err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatalf("w.Flush() error = %v", err)
+			}
+			if diff := cmp.Diff(test.want, buf.String()); diff != "" {
+				t.Errorf("output diff (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
 // After Flush, output from the next process starts afresh: it doesn't
 // complete a sequence the previous process left unfinished.
 func TestProgramStatusWriterFlushResets(t *testing.T) {

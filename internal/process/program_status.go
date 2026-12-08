@@ -14,22 +14,28 @@ import (
 // report, so a redactor downstream can't find secrets in them. Reports that
 // fail to parse, and queries, are removed and not written back.
 //
+// If a report is the last thing written before Flush, Flush ends the line, so
+// whatever is logged next, such as a section header, starts a new line. The
+// log viewer only recognises a header at the start of a line, and the report
+// is invisible, so the program may not have ended the line itself.
+//
 // See https://www.superlogical.com/rex/docs/build/program-status
 type ProgramStatusWriter struct {
-	mu       sync.Mutex
-	out      io.Writer
-	scanner  osc7501.Scanner
-	strip    stripWriter
-	redact   func(string) string
-	writeErr error // from writing a report back
-	onReport func(osc7501.Report)
+	mu         sync.Mutex
+	out        io.Writer
+	scanner    osc7501.Scanner
+	strip      stripWriter
+	redact     func(string) string
+	writeErr   error // from writing a report back
+	lastReport bool  // the last thing written was a report
+	onReport   func(osc7501.Report)
 }
 
 // NewProgramStatusWriter returns a ProgramStatusWriter that writes to out.
 // redact removes secrets from a report's title and message.
 func NewProgramStatusWriter(out io.Writer, redact func(string) string) *ProgramStatusWriter {
 	w := &ProgramStatusWriter{out: out, redact: redact}
-	w.strip = stripWriter{w: out}
+	w.strip = stripWriter{w: textWriter{w}}
 	w.scanner = osc7501.Scanner{W: &w.strip, OnReport: w.writeReport}
 	return w
 }
@@ -67,7 +73,13 @@ func (w *ProgramStatusWriter) Flush() error {
 	// Stripper.Flush resets the stripper, so reset the scanner to match.
 	w.scanner = osc7501.Scanner{W: &w.strip, OnReport: w.writeReport}
 	if held := w.strip.s.Flush(); len(held) > 0 {
+		w.lastReport = false
 		_, err := w.out.Write(held)
+		return err
+	}
+	if w.lastReport {
+		w.lastReport = false
+		_, err := io.WriteString(w.out, "\n")
 		return err
 	}
 	return nil
@@ -94,6 +106,15 @@ func (w *ProgramStatusWriter) writeReport(r osc7501.Report) {
 	if _, err := w.out.Write(r.Encode()); err != nil {
 		w.writeErr = err
 	}
+	w.lastReport = true
+}
+
+// textWriter writes the output around reports.
+type textWriter struct{ w *ProgramStatusWriter }
+
+func (t textWriter) Write(p []byte) (int, error) {
+	t.w.lastReport = false
+	return t.w.out.Write(p)
 }
 
 // stripWriter removes OSC 7501 sequences from what it writes to w.
