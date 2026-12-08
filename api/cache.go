@@ -209,8 +209,9 @@ type CacheStats struct {
 	TotalMs    int64  `json:"total_ms"`
 	ArchiveMs  int64  `json:"archive_ms"`
 	TransferMs int64  `json:"transfer_ms"`
-	// CleanupMs is how long a restore spent clearing the target paths before
-	// extracting. Nil on save, which has no cleanup phase.
+	// CleanupMs is how long a restore spent swapping the extracted files into
+	// the target paths and removing their old contents. Nil on save, which has
+	// no cleanup phase.
 	CleanupMs         *int64 `json:"cleanup_ms,omitempty"`
 	CompressedBytes   int64  `json:"compressed_bytes"`
 	UncompressedBytes int64  `json:"uncompressed_bytes"`

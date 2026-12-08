@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"sort"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -1101,53 +1102,132 @@ func TestCacheIntegration_RestoreOverlapAfterHomeChange(t *testing.T) {
 	}
 }
 
-// A cleanup failure after an earlier target was removed must not extract a
-// partial cache or become a harmless miss. Use a protected target to force a
-// deterministic failure rather than racing filesystem operations in CI.
-func TestCacheIntegration_CleanupFailureStopsBeforeExtraction(t *testing.T) {
-	first := t.TempDir()
-	second := t.TempDir()
-	storagePath := filepath.ToSlash(t.TempDir())
-	if !strings.HasPrefix(storagePath, "/") {
-		storagePath = "/" + storagePath // file:///C:/... on Windows
-	}
-	c := &client{
-		api: newMockAPIClient("local_file"), registry: "~", format: "zip",
-		bucketURL: (&url.URL{Scheme: "file", Path: storagePath}).String(),
-		caches: []configuration.Cache{{
-			Name: "test-cache", TargetPaths: []string{first, second},
-			CacheKey: []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "cleanup-failure"}},
-		}},
-	}
-	for _, dir := range []string{first, second} {
-		if err := os.WriteFile(filepath.Join(dir, "data"), []byte("saved"), 0o600); err != nil {
-			t.Fatal(err)
+// A restore that fails before or during the swap must leave every target with
+// its old contents and no staging copies, and is then a miss when fail-open.
+// Only a swap whose undo also fails stays fatal.
+func TestCacheIntegration_FailedRestoreLeavesTargetsUntouched(t *testing.T) {
+	failRename := func(t *testing.T, fail func(from, to string) bool) {
+		t.Cleanup(func() { rename = os.Rename })
+		rename = func(from, to string) error {
+			if fail(from, to) {
+				return &os.LinkError{Op: "rename", Old: from, New: to, Err: syscall.ENOTEMPTY}
+			}
+			return os.Rename(from, to)
 		}
 	}
-	if _, err := c.Save(t.Context(), "test-cache"); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(second, "data"), []byte("live"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	// The first target is removed; the second is now protected as cwd.
-	t.Chdir(second)
-	extracting := false
-	c.onProgress = func(_, stage, _ string, _, _ int) {
-		extracting = extracting || stage == "extracting"
-	}
-	err := restoreWithClient(t.Context(), logger.Discard, c, []string{"test-cache"}, 1, false)
-	if !errors.Is(err, errRestoreMutatedTargets) || !strings.Contains(err.Error(), "target paths may already have been modified") {
-		t.Fatalf("expected fatal partial-cleanup diagnostic: %v", err)
-	}
-	if extracting {
-		t.Error("extraction must not start after cleanup fails")
-	}
-	if _, err := os.Stat(first); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("first target should remain removed, not restored: %v", err)
-	}
-	if got, err := os.ReadFile(filepath.Join(second, "data")); err != nil || string(got) != "live" {
-		t.Fatalf("second target should not be overwritten from archive: %q, %v", got, err)
+	for _, tc := range []struct {
+		name string
+		// breakRestore runs after the old contents are in place.
+		breakRestore func(t *testing.T, first, second string)
+		wantErr      string
+		wantFatal    bool
+	}{
+		{name: "success"},
+		{
+			name: "protected target",
+			// The second target is now protected as cwd, so restore refuses it
+			// before extracting anything.
+			breakRestore: func(t *testing.T, _, second string) { t.Chdir(second) },
+			wantErr:      "protected directory",
+		},
+		{
+			name: "extraction fails midway",
+			// The first target extracts; the second can't, as its parent is
+			// now a dangling symlink.
+			breakRestore: func(t *testing.T, _, second string) {
+				if err := os.RemoveAll(filepath.Dir(second)); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink("missing", filepath.Dir(second)); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wantErr: "failed to extract cache",
+		},
+		{
+			name: "swap fails",
+			// The first target is already swapped and the second moved aside.
+			breakRestore: func(t *testing.T, _, second string) {
+				failRename(t, func(from, to string) bool { return to == second && strings.Contains(from, stagingPrefix+"new-") })
+			},
+			wantErr: "target paths were left unchanged",
+		},
+		{
+			name: "swap and undo fail",
+			breakRestore: func(t *testing.T, first, second string) {
+				// Moving the first target's new contents back out also fails.
+				failRename(t, func(from, to string) bool {
+					return (to == second && strings.Contains(from, stagingPrefix+"new-")) ||
+						(from == first && strings.Contains(to, stagingPrefix+"new-"))
+				})
+			},
+			wantErr:   "possibly another process is writing to the target",
+			wantFatal: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			base := t.TempDir()
+			first := filepath.Join(base, "a", "cache")
+			second := filepath.Join(base, "b", "cache")
+			storagePath := filepath.ToSlash(t.TempDir())
+			if !strings.HasPrefix(storagePath, "/") {
+				storagePath = "/" + storagePath // file:///C:/... on Windows
+			}
+			c := &client{
+				api: newMockAPIClient("local_file"), registry: "~", format: "zip",
+				bucketURL: (&url.URL{Scheme: "file", Path: storagePath}).String(),
+				caches: []configuration.Cache{{
+					Name: "test-cache", TargetPaths: []string{first, second},
+					CacheKey: []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "failed-restore"}},
+				}},
+			}
+			for _, dir := range []string{first, second} {
+				writeFile(t, filepath.Join(dir, "data"), "saved")
+			}
+			if _, err := c.Save(t.Context(), "test-cache"); err != nil {
+				t.Fatal(err)
+			}
+			for _, dir := range []string{first, second} {
+				writeFile(t, filepath.Join(dir, "data"), "live")
+				writeFile(t, filepath.Join(dir, "stale"), "live")
+			}
+			if tc.breakRestore != nil {
+				tc.breakRestore(t, first, second)
+			}
+
+			_, err := c.Restore(t.Context(), "test-cache")
+			if tc.wantErr == "" {
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("Restore error = %v, want %q", err, tc.wantErr)
+			}
+			if got := errors.Is(err, errRestoreMutatedTargets); got != tc.wantFatal {
+				t.Fatalf("fatal = %v, want %v: %v", got, tc.wantFatal, err)
+			}
+			if tc.wantFatal {
+				return
+			}
+			if err := restoreWithClient(t.Context(), logger.Discard, c, []string{"test-cache"}, 1, false); err != nil {
+				t.Fatalf("restore that left targets unchanged should be fail-open: %v", err)
+			}
+
+			want := "live"
+			if tc.wantErr == "" {
+				want = "saved"
+			}
+			if got := readFile(t, filepath.Join(first, "data")); got != want {
+				t.Errorf("first target data = %q, want %q", got, want)
+			}
+			_, staleErr := os.Stat(filepath.Join(first, "stale"))
+			if (staleErr == nil) != (want == "live") {
+				t.Errorf("first target stale file: %v", staleErr)
+			}
+			if entries, err := os.ReadDir(filepath.Dir(first)); err != nil || len(entries) != 1 {
+				t.Errorf("staging copies left beside the first target: %v, %v", entries, err)
+			}
+		})
 	}
 }
 
