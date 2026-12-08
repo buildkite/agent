@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"runtime"
 
 	"github.com/urfave/cli/v3"
 )
@@ -17,7 +18,7 @@ const bazelSetupDescription = `Usage:
 Description:
 
 Writes a Bazel configuration for remote execution and remote caching on
-Buildkite hosted agents. Pass it to Bazel with --bazelrc:
+Linux Buildkite hosted agents. Pass it to Bazel with --bazelrc:
 
     $ buildkite-agent bazel setup --bazelrc .buildkite.bazelrc
     $ bazel --bazelrc=.buildkite.bazelrc build //...
@@ -47,11 +48,18 @@ var BazelSetupCommand = &cli.Command{
 		},
 	),
 	Action: func(ctx context.Context, c *cli.Command) error {
+		if c.Args().Present() {
+			return errors.New("bazel setup doesn't accept positional arguments")
+		}
+
 		ctx, cfg, _, _, done := setupLoggerAndConfig[BazelSetupConfig](ctx, c)
 		defer done()
 
-		if os.Getenv("BUILDKITE_COMPUTE_TYPE") != "hosted" {
-			return errors.New("bazel setup is only available on Buildkite hosted agents")
+		if cfg.BazelRC == "" {
+			return errors.New("--bazelrc must be a file path")
+		}
+		if runtime.GOOS != "linux" || os.Getenv("BUILDKITE_COMPUTE_TYPE") != "hosted" {
+			return errors.New("bazel setup is only available on Linux Buildkite hosted agents")
 		}
 
 		// nsc writes the file atomically with mode 0600. Its stdout can repeat

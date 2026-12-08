@@ -11,8 +11,8 @@ import (
 )
 
 func TestBazelSetup(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("uses a shell script as a stand-in for nsc")
+	if runtime.GOOS != "linux" {
+		t.Skip("bazel setup only runs on Linux")
 	}
 
 	// The stand-in records its arguments, prints a secret to stdout like
@@ -25,6 +25,7 @@ if [ -n "$NSC_FAIL" ]; then echo "permission denied" >&2; exit 1; fi
 
 	for _, test := range []struct {
 		name        string
+		args        []string
 		computeType string
 		noNsc       bool
 		nscFails    bool
@@ -32,8 +33,10 @@ if [ -n "$NSC_FAIL" ]; then echo "permission denied" >&2; exit 1; fi
 		wantStderr  string
 	}{
 		{name: "hosted", computeType: "hosted"},
-		{name: "self-hosted", computeType: "self-hosted", wantErr: "only available on Buildkite hosted agents"},
+		{name: "self-hosted", computeType: "self-hosted", wantErr: "only available on Linux Buildkite hosted agents"},
 		{name: "nsc missing", computeType: "hosted", noNsc: true, wantErr: "Docker plugin"},
+		{name: "empty path", args: []string{"--bazelrc", ""}, computeType: "hosted", wantErr: "must be a file path"},
+		{name: "positional argument", args: []string{"extra"}, computeType: "hosted", wantErr: "positional arguments"},
 		{name: "nsc fails", computeType: "hosted", nscFails: true, wantErr: "setting up Bazel remote execution", wantStderr: "permission denied"},
 	} {
 		t.Run(test.name, func(t *testing.T) {
@@ -55,7 +58,11 @@ if [ -n "$NSC_FAIL" ]; then echo "permission denied" >&2; exit 1; fi
 			rc := filepath.Join(dir, "my config.bazelrc")
 			cmd := *BazelSetupCommand
 			app := &cli.Command{Commands: []*cli.Command{&cmd}}
-			err := app.Run(t.Context(), []string{"buildkite-agent", "setup", "--bazelrc", rc})
+			args := test.args
+			if len(args) == 0 || args[0] != "--bazelrc" {
+				args = append([]string{"--bazelrc", rc}, args...)
+			}
+			err := app.Run(t.Context(), append([]string{"buildkite-agent", "setup"}, args...))
 
 			if test.wantErr == "" && err != nil {
 				t.Fatalf("bazel setup error = %v, want nil", err)
@@ -64,15 +71,15 @@ if [ -n "$NSC_FAIL" ]; then echo "permission denied" >&2; exit 1; fi
 				t.Fatalf("bazel setup error = %v, want it to contain %q", err, test.wantErr)
 			}
 
-			args, readErr := os.ReadFile(argsFile)
-			if test.computeType != "hosted" || test.noNsc {
+			nscArgs, readErr := os.ReadFile(argsFile)
+			if test.wantErr != "" && !test.nscFails {
 				if readErr == nil {
-					t.Errorf("nsc ran with %q, want it not to run", args)
+					t.Errorf("nsc ran with %q, want it not to run", nscArgs)
 				}
 				return
 			}
-			if want := "bazel setup --bazelrc=" + rc + "\n"; string(args) != want {
-				t.Errorf("nsc arguments = %q, want %q", args, want)
+			if want := "bazel setup --bazelrc=" + rc + "\n"; string(nscArgs) != want {
+				t.Errorf("nsc arguments = %q, want %q", nscArgs, want)
 			}
 			if out := stdout(); strings.Contains(out, "secret-token") {
 				t.Errorf("stdout = %q, want nsc's stdout hidden", out)
