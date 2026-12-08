@@ -166,7 +166,7 @@ type ExecutorConfig struct {
 	// Are plugins enabled?
 	PluginsEnabled bool
 
-	// Describe OSC 7501 program status reports in the job log, and report the
+	// Process OSC 7501 program status reports in the job log, and report the
 	// job's phases and hooks as program status records?
 	ProgramStatusEnabled bool
 

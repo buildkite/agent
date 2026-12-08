@@ -199,6 +199,12 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 			wantMsg:   "Compiling",
 		},
 		{
+			name:    "no redactor",
+			title:   "deploy " + token,
+			msg:     "token " + envSecret,
+			secrets: []string{envSecret, token},
+		},
+		{
 			// "[REDACTED]" is longer than the secret, so the text no longer
 			// fits the protocol limits and is cut on a rune boundary.
 			name:      "truncated",

@@ -674,7 +674,7 @@ var AgentStartCommand = &cli.Command{
 		},
 		&cli.BoolFlag{
 			Name:    "no-program-status",
-			Usage:   "Don't describe OSC 7501 program status reports in job logs, report the job's progress as program status, or set BUILDKITE_PROGRAM_STATUS=true in jobs. Program status is off by default with the kubernetes and docker executors; set this to false to turn it on (default: false)",
+			Usage:   "Don't process OSC 7501 program status reports in job logs, report the job's progress as program status, or set BUILDKITE_PROGRAM_STATUS=true in jobs. Program status is off by default with the kubernetes and docker executors; set this to false to turn it on (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_NO_PROGRAM_STATUS"),
 		},
 		&cli.BoolFlag{

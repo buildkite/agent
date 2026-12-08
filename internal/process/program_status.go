@@ -32,7 +32,8 @@ type ProgramStatusWriter struct {
 }
 
 // NewProgramStatusWriter returns a ProgramStatusWriter that writes to out.
-// redact removes secrets from a report's title and message.
+// redact removes secrets from a report's title and message; if nil, reports
+// are written back without their title and message.
 func NewProgramStatusWriter(out io.Writer, redact func(string) string) *ProgramStatusWriter {
 	w := &ProgramStatusWriter{out: out, redact: redact}
 	w.strip = stripWriter{w: textWriter{w}}
@@ -40,9 +41,9 @@ func NewProgramStatusWriter(out io.Writer, redact func(string) string) *ProgramS
 	return w
 }
 
-// SetReportHandler installs a callback for every valid report, including
-// repeats and progress updates, and returns a function that restores the
-// previous handler. The callback runs before redaction and must not call w.
+// SetReportHandler installs a callback for every valid report and returns a
+// function that restores the previous handler. The callback runs before
+// redaction and must not call w.
 func (w *ProgramStatusWriter) SetReportHandler(handler func(osc7501.Report)) func() {
 	w.mu.Lock()
 	previous := w.onReport
@@ -97,10 +98,14 @@ func (w *ProgramStatusWriter) writeReport(r osc7501.Report) {
 	// here. The id and app are plain text, which the redactor downstream sees.
 	// Encode truncates the title and message to the protocol limits on a rune
 	// boundary, so text that grew when redacted still makes a valid report.
-	// A secret that ends partway through a rune would leave invalid UTF-8,
-	// which would make the report invalid.
-	r.Title = strings.ToValidUTF8(w.redact(r.Title), "\uFFFD")
-	r.Msg = strings.ToValidUTF8(w.redact(r.Msg), "\uFFFD")
+	if w.redact == nil {
+		r.Title, r.Msg = "", ""
+	} else {
+		// A secret that ends partway through a rune would leave invalid UTF-8,
+		// which would make the report invalid.
+		r.Title = strings.ToValidUTF8(w.redact(r.Title), "\uFFFD")
+		r.Msg = strings.ToValidUTF8(w.redact(r.Msg), "\uFFFD")
+	}
 
 	// The scanner can't return errors from this callback, so Write does.
 	if _, err := w.out.Write(r.Encode()); err != nil {
