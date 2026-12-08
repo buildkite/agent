@@ -13,6 +13,26 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+func TestVaultTransitSigningFlagEnvironment(t *testing.T) {
+	const variable = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
+	for _, want := range []string{"first/keys/pipeline@1", "second/keys/pipeline@2", ""} {
+		t.Setenv(variable, want)
+		cmd := &cli.Command{
+			Name:  "fixture",
+			Flags: []cli.Flag{vaultTransitSigningFlag()},
+			Action: func(_ context.Context, c *cli.Command) error {
+				if got := c.String("signing-vault-transit-key"); got != want {
+					t.Errorf("signing-vault-transit-key = %q, want %q", got, want)
+				}
+				return nil
+			},
+		}
+		if err := cmd.Run(t.Context(), []string{"fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestProtectedEnvConfigurationSources(t *testing.T) {
 	for _, source := range []string{"default", "flags", "environment", "config"} {
 		t.Run(source, func(t *testing.T) {

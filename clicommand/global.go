@@ -30,6 +30,18 @@ const (
 	ArtifactUploadConcurrencyEnvVar = "BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY"
 )
 
+var vaultTransitSigningFlagTemplate = cli.StringFlag{
+	Name:    "signing-vault-transit-key",
+	Usage:   "The Vault Transit ECDSA P-256 key version used to sign pipelines, in the format <mount>/keys/<name>@<version>. The signing process uses standard Vault connection and authentication settings. Vault signing does not configure verification; on agents that verify these signatures, set --verification-jwks-file to a JWKS containing the public key.",
+	Sources: cli.EnvVars("BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"),
+}
+
+func vaultTransitSigningFlag() *cli.StringFlag {
+	// Each command needs its own flag because urfave stores parsing state on it.
+	flag := vaultTransitSigningFlagTemplate
+	return &flag
+}
+
 var (
 	AgentAccessTokenFlag = &cli.StringFlag{
 		Name:    "agent-access-token",
