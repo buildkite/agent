@@ -2,6 +2,7 @@ package clicommand
 
 import (
 	"fmt"
+	"slices"
 
 	gcpsigner "github.com/buildkite/agent/v4/internal/cryptosigner/gcp"
 	"github.com/buildkite/agent/v4/logger"
@@ -11,13 +12,43 @@ import (
 	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
+// weakenedSigningKeyWarningID is the --disable-warnings-for ID that turns off
+// pipeline upload's warning about a weakened signing key.
+const weakenedSigningKeyWarningID = "weakened-signing-key"
+
 // warnIfSigningKeyWeakened warns when a pipeline signing key uses an algorithm,
 // or for RSA a key size, that recent advances in cryptanalysis may have
 // weakened.
 func warnIfSigningKeyWeakened(l logger.Logger, key signature.Key) {
-	if reason := keyWeakness(key); reason != "" {
-		l.Warnf("The signing key %s %s, so we recommend moving to %s.", keyName(key), reason, recommendedKey(key))
+	if warning := signingKeyWeakenedWarning(key); warning != "" {
+		l.Warnf("%s.", warning)
 	}
+}
+
+// warnIfUploadSigningKeyWeakened is warnIfSigningKeyWeakened for pipeline
+// upload, which runs in every job that uploads a signed pipeline. Teams that
+// have seen the warning can turn it off with --disable-warnings-for, so it
+// doesn't repeat in every build log; agent start still warns about each
+// weakened key the agent trusts.
+func warnIfUploadSigningKeyWeakened(l logger.Logger, key signature.Key, disabledWarnings []string) {
+	if slices.Contains(disabledWarnings, weakenedSigningKeyWarningID) {
+		return
+	}
+
+	if warning := signingKeyWeakenedWarning(key); warning != "" {
+		l.Warnf("%s. You can disable this warning by passing the `--disable-warnings-for %s` flag", warning, weakenedSigningKeyWarningID)
+	}
+}
+
+// signingKeyWeakenedWarning returns the warning for a weakened signing key,
+// without a final full stop, or "" if key isn't weakened.
+func signingKeyWeakenedWarning(key signature.Key) string {
+	reason := keyWeakness(key)
+	if reason == "" {
+		return ""
+	}
+
+	return fmt.Sprintf("The signing key %s %s, so we recommend moving to %s", keyName(key), reason, recommendedKey(key))
 }
 
 // warnIfVerificationKeysWeakened warns about each weakened key the agent will

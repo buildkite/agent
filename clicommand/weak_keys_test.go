@@ -121,3 +121,25 @@ func TestRecommendedKey(t *testing.T) {
 		})
 	}
 }
+
+func TestWarnIfUploadSigningKeyWeakened(t *testing.T) {
+	t.Parallel()
+
+	priv, _, err := jwkutil.NewKeyPair("old-eddsa", jwa.EdDSA())
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, _ := priv.Key(0)
+
+	l := logger.NewBuffer()
+	warnIfUploadSigningKeyWeakened(l, key, nil)
+	if len(l.Messages) != 1 || !strings.Contains(l.Messages[0], `"old-eddsa" (EdDSA) uses a 256-bit elliptic curve`) || !strings.Contains(l.Messages[0], "--disable-warnings-for weakened-signing-key") {
+		t.Errorf("warnings = %q, want one about the key that says how to disable it", l.Messages)
+	}
+
+	l = logger.NewBuffer()
+	warnIfUploadSigningKeyWeakened(l, key, []string{"other-warning", "weakened-signing-key"})
+	if len(l.Messages) != 0 {
+		t.Errorf("warnings with weakened-signing-key disabled = %q, want none", l.Messages)
+	}
+}
