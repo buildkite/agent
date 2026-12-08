@@ -130,9 +130,10 @@ func setMetaDataBatch(ctx context.Context, cfg MetaDataSetBatchConfig, l logger.
 		roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
 	).DoWithContext(ctx, func(r *roko.Retrier) error {
 		resp, err := client.SetMetaDataBatch(ctx, cfg.Job, batch)
-		if resp != nil && (resp.StatusCode == 401 || resp.StatusCode == 404) {
-			r.Break()
+		if api.BreakOnNonRetryable(r, resp, err) {
+			return err
 		}
+
 		if err != nil {
 			l.Warnf("%s (%s)", err, r)
 			return err
