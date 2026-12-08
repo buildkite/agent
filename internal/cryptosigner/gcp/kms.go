@@ -15,7 +15,7 @@ import (
 	"io"
 
 	kms "cloud.google.com/go/kms/apiv1"
-	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwa"
 	"google.golang.org/api/option"
 	"google.golang.org/protobuf/types/known/wrapperspb"
 

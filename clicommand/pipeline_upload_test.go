@@ -26,7 +26,7 @@ import (
 	"github.com/buildkite/go-pipeline/warning"
 	"github.com/google/go-cmp/cmp"
 	"github.com/google/go-cmp/cmp/cmpopts"
-	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwa"
 	"github.com/urfave/cli/v3"
 )
 
@@ -189,6 +189,46 @@ steps:
 		if err := signature.VerifyStep(t.Context(), step, pubSet, "fake-repo", signature.WithEnv(uploaded.Env.ToMap())); err != nil {
 			t.Errorf("signature.VerifyStep(%q) error = %v, want success", step.Label, err)
 		}
+	}
+}
+
+// TestPipelineUploadRejectsMLDSAKeys checks that pipeline upload refuses to sign
+// with ML-DSA keys, which go-pipeline supports but Buildkite can't store
+// signatures from yet.
+func TestPipelineUploadRejectsMLDSAKeys(t *testing.T) {
+	privSet, _, err := jwkutil.NewKeyPair("pq-key", jwa.MLDSA87())
+	if err != nil {
+		t.Fatalf("jwkutil.NewKeyPair(ML-DSA-87) error = %v", err)
+	}
+	jwksBytes, err := json.Marshal(privSet)
+	if err != nil {
+		t.Fatalf("marshaling JWKS: %v", err)
+	}
+	jwksPath := filepath.Join(t.TempDir(), "signing-jwks.json")
+	if err := os.WriteFile(jwksPath, jwksBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Chdir(t.TempDir())
+	t.Setenv("BUILDKITE_REPO", "fake-repo")
+	if err := os.WriteFile("pipeline.yml", []byte("steps:\n  - command: echo hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	cmd := *PipelineUploadCommand
+	app := &cli.Command{Name: "buildkite-agent", Commands: []*cli.Command{&cmd}, Writer: &stdout, ErrWriter: io.Discard}
+	err = app.Run(t.Context(), []string{
+		"buildkite-agent", "upload", "--dry-run",
+		"--agent-access-token", "unused-token",
+		"--jwks-file", jwksPath,
+		"pipeline.yml",
+	})
+	if err == nil || !strings.Contains(err.Error(), "signing pipelines with ML-DSA-87 keys isn't supported yet") {
+		t.Errorf("pipeline upload error = %v, want an unsupported ML-DSA error", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("pipeline upload output = %q, want nothing", stdout.String())
 	}
 }
 

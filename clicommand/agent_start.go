@@ -44,7 +44,7 @@ import (
 	"github.com/buildkite/agent/v4/status"
 	"github.com/buildkite/agent/v4/version"
 	"github.com/buildkite/shellwords"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 	"github.com/urfave/cli/v3"
 )
 
@@ -1118,9 +1118,16 @@ var AgentStartCommand = &cli.Command{
 
 		if cfg.SigningJWKSFile != "" {
 			// The actual JWKS itself doesn't get used until `buildkite-agent pipeline upload` is called, but validate it here anyway
-			_, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
+			signingJWKS, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
 			if err != nil {
 				l.Fatalf("Signing JWKS failed validation: %v", err)
+			}
+
+			for i := range signingJWKS.Len() {
+				key, _ := signingJWKS.Key(i)
+				if err := checkSigningKey(key); err != nil {
+					l.Fatalf("Signing JWKS failed validation: %v", err)
+				}
 			}
 		}
 
@@ -1272,6 +1279,8 @@ var AgentStartCommand = &cli.Command{
 		if cfg.Endpoint != DefaultEndpoint {
 			l.Infof("Connecting to custom endpoint %s", redact.URLCredentials(cfg.Endpoint))
 		}
+
+		warnIfVerificationKeysWeakened(l, verificationJWKS)
 
 		if !agentConf.SSHKeyscan {
 			l.Infof("Strict SSH host key checking has been enabled")
