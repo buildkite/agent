@@ -334,7 +334,7 @@ var BootstrapCommand = &cli.Command{
 		},
 		&cli.BoolFlag{
 			Name:    "program-status-enabled",
-			Usage:   "Describe OSC 7501 program status reports in the job log, and report the job's progress as program status (default: true)",
+			Usage:   "Process OSC 7501 program status reports in the job log, and report the job's progress as program status (default: true)",
 			Value:   true,
 			Sources: cli.EnvVars("BUILDKITE_PROGRAM_STATUS_ENABLED"),
 		},

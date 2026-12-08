@@ -44,10 +44,9 @@ func TestProgramStatusWriter(t *testing.T) {
 	for _, chunk := range []string{
 		// A report split across writes, arriving mid-line.
 		"progress: 40%", compiling40[:9], compiling40[9:],
-		// Only progress changed: no line.
 		"\r\n", compiling60,
-		// At the start of a line, after a colour code: no extra newline.
 		"\x1b[32m", linking,
+		// An invalid report is removed.
 		"\x1b[0m", noState, testsDone,
 	} {
 		if _, err := w.Write([]byte(chunk)); err != nil {
@@ -56,12 +55,9 @@ func TestProgramStatusWriter(t *testing.T) {
 	}
 
 	want := "progress: 40%" + compiling40Out +
-		"\n\x1b[90m# Program status: state=working id=build progress=40 app=cargo msg=\"Compiling\"\x1b[0m\n" +
 		"\r\n" + compiling60Out +
 		"\x1b[32m" + linkingOut +
-		"\x1b[90m# Program status: state=working id=build app=cargo msg=\"Linking\"\x1b[0m\n" +
-		"\x1b[0m" + testsDoneOut +
-		"\x1b[90m# Program status: state=done id=build/test title=\"Tests\"\x1b[0m\n"
+		"\x1b[0m" + testsDoneOut
 	if diff := cmp.Diff(want, out.String()); diff != "" {
 		t.Errorf("output diff (-want +got):\n%s", diff)
 	}
@@ -73,38 +69,6 @@ func TestProgramStatusWriter(t *testing.T) {
 	}
 	if diff := cmp.Diff(wantReports, reports); diff != "" {
 		t.Errorf("reports (-want +got):\n%s", diff)
-	}
-}
-
-func TestProgramStatusWriterRepeatedClear(t *testing.T) {
-	t.Parallel()
-
-	const (
-		clearAll = "\x1b]7501;state=clear\x07"
-		building = "\x1b]7501;state=working:id=build\x07"
-	)
-
-	var out bytes.Buffer
-	w := process.NewProgramStatusWriter(&out, redactor())
-	for _, chunk := range []string{clearAll, building, clearAll, building} {
-		if _, err := w.Write([]byte(chunk)); err != nil {
-			t.Fatalf("w.Write(%q) error = %v", chunk, err)
-		}
-	}
-
-	// The second clear repeats the first, so it gets no line, but it still
-	// clears build, so the build report after it does.
-	const (
-		clearLine    = "\x1b[90m# Program status: state=clear\x1b[0m\n"
-		buildingLine = "\x1b[90m# Program status: state=working id=build\x1b[0m\n"
-	)
-	const (
-		clearAllOut = "\x1b]7501;state=clear\x1b\\"
-		buildingOut = "\x1b]7501;state=working:id=build\x1b\\"
-	)
-	want := clearAllOut + clearLine + buildingOut + buildingLine + clearAllOut + buildingOut + buildingLine
-	if diff := cmp.Diff(want, out.String()); diff != "" {
-		t.Errorf("output diff (-want +got):\n%s", diff)
 	}
 }
 
@@ -133,6 +97,38 @@ func TestProgramStatusWriterFlush(t *testing.T) {
 	}
 	if got, want := out.String(), "before"+partial; got != want {
 		t.Errorf("output after second Flush = %q, want %q", got, want)
+	}
+}
+
+// Flush ends the line only when a report was the last thing written, so the
+// next section header in the log starts a new line.
+func TestProgramStatusWriterFlushEndsLineAfterReport(t *testing.T) {
+	t.Parallel()
+
+	const (
+		report = "\x1b]7501;state=done\a"
+		out    = "\x1b]7501;state=done\x1b\\"
+	)
+	tests := []struct{ name, input, want string }{
+		{"report last", "text" + report, "text" + out + "\n"},
+		{"text after report", report + "text", out + "text"},
+		{"invalid report after report", report + "\x1b]7501;id=a\a", out + "\n"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			var buf bytes.Buffer
+			w := process.NewProgramStatusWriter(&buf, redactor())
+			if _, err := w.Write([]byte(test.input)); err != nil {
+				t.Fatalf("w.Write() error = %v", err)
+			}
+			if err := w.Flush(); err != nil {
+				t.Fatalf("w.Flush() error = %v", err)
+			}
+			if diff := cmp.Diff(test.want, buf.String()); diff != "" {
+				t.Errorf("output diff (-want +got):\n%s", diff)
+			}
+		})
 	}
 }
 
@@ -171,37 +167,6 @@ func TestProgramStatusWriterFlushResets(t *testing.T) {
 	}
 }
 
-func TestProgramStatusWriterMidLine(t *testing.T) {
-	t.Parallel()
-
-	const (
-		report = "\x1b]7501;state=done:id=a:msg=QQ==\x07"
-		out    = "\x1b]7501;state=done:id=a:msg=QQ==\x1b\\"
-		line   = "\x1b[90m# Program status: state=done id=a msg=\"A\"\x1b[0m\n"
-	)
-
-	tests := []struct {
-		name, input, want string
-	}{
-		{"mid-line", "text" + report, "text" + out + "\n" + line},
-		{"line start", "text\n" + report, "text\n" + out + line},
-		{"after re-encoded report", "text" + report + "more" + report[:0], "text" + out + "\n" + line + "more"},
-	}
-	for _, test := range tests {
-		t.Run(test.name, func(t *testing.T) {
-			t.Parallel()
-			var buf bytes.Buffer
-			w := process.NewProgramStatusWriter(&buf, redactor())
-			if _, err := w.Write([]byte(test.input)); err != nil {
-				t.Fatalf("w.Write() error = %v", err)
-			}
-			if diff := cmp.Diff(test.want, buf.String()); diff != "" {
-				t.Errorf("output diff (-want +got):\n%s", diff)
-			}
-		})
-	}
-}
-
 func TestProgramStatusWriterRedaction(t *testing.T) {
 	t.Parallel()
 
@@ -214,7 +179,6 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 		redact             func(string) string
 		title, msg         string
 		wantTitle, wantMsg string // decoded from the report written back
-		wantLine           string // the start of the description line
 		secrets            []string
 	}{
 		{
@@ -224,7 +188,6 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 			msg:       "token " + envSecret,
 			wantTitle: "deploy [REDACTED]",
 			wantMsg:   "token [REDACTED]",
-			wantLine:  `# Program status: state=error id=build title="deploy [REDACTED]" msg="token [REDACTED]"`,
 			secrets:   []string{envSecret, token},
 		},
 		{
@@ -234,15 +197,12 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 			msg:       "Compiling",
 			wantTitle: "Tests",
 			wantMsg:   "Compiling",
-			wantLine:  `# Program status: state=error id=build title="Tests" msg="Compiling"`,
 		},
 		{
-			// The report is written back without its text, which only appears
-			// in the description line for the redactor downstream.
-			name:     "no redactor",
-			title:    "deploy " + token,
-			msg:      "token " + envSecret,
-			wantLine: `# Program status: state=error id=build title="deploy ` + token + `" msg="token ` + envSecret + `"`,
+			name:    "no redactor",
+			title:   "deploy " + token,
+			msg:     "token " + envSecret,
+			secrets: []string{envSecret, token},
 		},
 		{
 			// "[REDACTED]" is longer than the secret, so the text no longer
@@ -253,16 +213,14 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 			msg:       "secreta" + strings.Repeat("é", 1020), // 2047 bytes, max 2048
 			wantTitle: "[REDACTED]a" + strings.Repeat("é", 90),
 			wantMsg:   "[REDACTED]a" + strings.Repeat("é", 1018),
-			wantLine:  `# Program status: state=error id=build title="[REDACTED]a` + strings.Repeat("é", 92) + `"`,
 			secrets:   []string{"secret"},
 		},
 		{
 			// A secret that isn't valid UTF-8 could leave half a rune.
-			name:     "secret ends partway through a rune",
-			redact:   redactor("secret\xc3"),
-			msg:      "secreté!",
-			wantMsg:  "[REDACTED]\uFFFD!",
-			wantLine: `# Program status: state=error id=build msg="[REDACTED]` + "\uFFFD" + `!"`,
+			name:    "secret ends partway through a rune",
+			redact:  redactor("secret\xc3"),
+			msg:     "secreté!",
+			wantMsg: "[REDACTED]\uFFFD!",
 		},
 	}
 	for _, test := range tests {
@@ -286,8 +244,8 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 			if diff := cmp.Diff(want, got); diff != "" {
 				t.Errorf("reports written back (-want +got):\n%s\nOutput: %q", diff, out)
 			}
-			if !strings.Contains(out, test.wantLine) {
-				t.Errorf("output = %q, want it to contain %q", out, test.wantLine)
+			if strings.Contains(out, "# Program status:") {
+				t.Errorf("output = %q, want no program status comment line", out)
 			}
 
 			var leaks []string
@@ -306,11 +264,11 @@ func TestProgramStatusWriterRedaction(t *testing.T) {
 	}
 }
 
-func TestProgramStatusWriterLineError(t *testing.T) {
+func TestProgramStatusWriterReportError(t *testing.T) {
 	t.Parallel()
 
 	wantErr := errors.New("disk full")
-	w := process.NewProgramStatusWriter(failingLineWriter{err: wantErr}, redactor())
+	w := process.NewProgramStatusWriter(failingReportWriter{err: wantErr}, redactor())
 
 	// The report is the last output, so only this Write can return the error.
 	if _, err := w.Write([]byte("\x1b]7501;state=done\x07")); !errors.Is(err, wantErr) {
@@ -318,12 +276,12 @@ func TestProgramStatusWriterLineError(t *testing.T) {
 	}
 }
 
-// failingLineWriter fails to write program status lines, and accepts
+// failingReportWriter fails to write program status reports, and accepts
 // everything else.
-type failingLineWriter struct{ err error }
+type failingReportWriter struct{ err error }
 
-func (f failingLineWriter) Write(p []byte) (int, error) {
-	if bytes.Contains(p, []byte("# Program status:")) {
+func (f failingReportWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("\x1b]7501;")) {
 		return 0, f.err
 	}
 	return len(p), nil

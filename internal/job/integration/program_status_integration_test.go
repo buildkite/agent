@@ -86,11 +86,6 @@ func TestProgramStatusReportsPhasesAndHooks(t *testing.T) {
 	if want := "~~~ Running agent pre-command hook\x1b]7501;"; !strings.Contains(tester.Output, want) {
 		t.Errorf("output doesn't contain %q. Full output: %q", want, tester.Output)
 	}
-
-	// The agent's own reports already have a header in the log.
-	if strings.Contains(tester.Output, "# Program status:") {
-		t.Errorf("output describes the agent's own reports. Full output: %s", tester.Output)
-	}
 }
 
 func TestProgramStatusCancelledCommandIsIdle(t *testing.T) {
@@ -164,7 +159,9 @@ func TestProgramStatusDisabled(t *testing.T) {
 	}
 	defer tester.Close()
 
-	const report = "\x1b]7501;state=working:id=build:app=cargo:msg=Q29tcGlsaW5n\x1b\\"
+	// The program status writer re-encodes reports ending in ESC \, so one
+	// ending in BEL only stays unchanged if the writer is off.
+	const report = "\x1b]7501;state=working:id=build:app=cargo:msg=Q29tcGlsaW5n\a"
 	tester.ExpectGlobalHook("command").Once().AndCallFunc(func(c *bintest.Call) {
 		_, _ = io.WriteString(c.Stdout, report+"\n")
 		c.Exit(0)
@@ -175,10 +172,34 @@ func TestProgramStatusDisabled(t *testing.T) {
 	if !strings.Contains(tester.Output, report) {
 		t.Errorf("output doesn't contain the program's report unchanged. Full output: %q", tester.Output)
 	}
-	if strings.Contains(tester.Output, "# Program status:") {
-		t.Errorf("output describes a report. Full output: %q", tester.Output)
-	}
 	if strings.Contains(tester.Output, "app=buildkite-agent") {
 		t.Errorf("output contains the agent's own reports. Full output: %q", tester.Output)
+	}
+}
+
+// A report at the end of a hook's output, with no newline after it, mustn't
+// put the next section header partway through a line, where the log viewer
+// wouldn't recognise it.
+func TestProgramStatusReportEndingOutputKeepsHeaderOnNewLine(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatalf("NewExecutorTester() error = %v", err)
+	}
+	defer tester.Close()
+
+	tester.ExpectGlobalHook("command").Once().AndCallFunc(func(c *bintest.Call) {
+		_, _ = io.WriteString(c.Stdout, "\x1b]7501;state=done:id=build:app=cargo\a")
+		c.Exit(0)
+	})
+	tester.ExpectGlobalHook("post-command").Once().AndExitWith(0)
+
+	// Without debug logging, the header is the next thing the agent logs.
+	tester.RunAndCheck(t, "BUILDKITE_PROGRAM_STATUS=true", "BUILDKITE_PROGRAM_STATUS_ENABLED=true", "BUILDKITE_AGENT_DEBUG=false")
+
+	const want = "\x1b]7501;state=done:id=build:app=cargo\x1b\\\n~~~ Running agent post-command hook"
+	if !strings.Contains(tester.Output, want) {
+		t.Errorf("output doesn't contain %q. Full output: %q", want, tester.Output)
 	}
 }

@@ -57,7 +57,7 @@ type Executor struct {
 	// Shell is the shell environment for the executor
 	shell *shell.Shell
 
-	// programStatus redacts and describes program status reports in stdout.
+	// programStatus redacts program status reports in stdout.
 	// Nil unless ProgramStatusEnabled is set.
 	programStatus *process.ProgramStatusWriter
 
@@ -173,9 +173,7 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	// Report the job's phases and hooks as program status records, if
 	// ProgramStatusEnabled and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
 	// own reports go on the logger stream, attached to the end of a log line
-	// so they never come before a section header. They never pass through the
-	// program status writer below, which wraps stdout, so they don't get a
-	// description line: the log already has a header for each of them.
+	// so they never come before a section header.
 	if e.ProgramStatusEnabled &&
 		programstatus.Enabled(environ.Get, term.IsTerminal(int(os.Stdout.Fd()))) {
 		t := &statusTrailer{w: preRedactedLogger.Writer}
@@ -183,9 +181,9 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 		e.status = newJobStatus(t, e.cancelCh)
 	}
 
-	// Describe OSC 7501 program status reports in the job log. This must
-	// happen before redaction: the report's title and message are
-	// base64-encoded, so the writer redacts them once it has decoded them.
+	// Redact the title and message of OSC 7501 program status reports. This
+	// must happen before redaction: the title and message are base64-encoded,
+	// so the log redactor can't see secrets in them.
 	if e.ProgramStatusEnabled {
 		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout, e.redactText) // shell -> program status -> redactor
 		preRedactedStdout = e.programStatus

@@ -274,14 +274,8 @@ func TestRedactorRedactsProgramStatusMessages(t *testing.T) {
 		t.Errorf("program status reports (-want +got):\n%s\nFull output: %s", diff, tester.Output)
 	}
 
-	for _, line := range []string{
-		`# Program status: state=error id=deploy app=bk title="Deploying" msg="Nothing secret here"`,
-		`# Program status: state=error id=deploy app=bk title="deploy [REDACTED]" msg="token [REDACTED]"`,
-		`# Program status: state=error id=deploy app=bk title="Deploying" msg="password [REDACTED]"`,
-	} {
-		if !strings.Contains(tester.Output, line) {
-			t.Errorf("expected output to contain %q, but it didn't. Full output: %s", line, tester.Output)
-		}
+	if strings.Contains(tester.Output, "# Program status:") {
+		t.Errorf("expected output not to contain program status comment lines. Full output: %s", tester.Output)
 	}
 
 	if len(secrets) != 3 || secrets[0] == "" {
