@@ -178,6 +178,12 @@ var KubernetesBootstrapCommand = &cli.Command{
 		// We keep this env var because some users depend on it as a k8s environment detection mechanism.
 		environ.Set("BUILDKITE_KUBERNETES_EXEC", "true")
 
+		// Program status is off by default on Kubernetes. The agent container
+		// normally sets this, but an older agent doesn't.
+		if _, exists := environ.Get("BUILDKITE_PROGRAM_STATUS_ENABLED"); !exists {
+			environ.Set("BUILDKITE_PROGRAM_STATUS_ENABLED", "false")
+		}
+
 		if _, exists := environ.Get("BUILDKITE_BUILD_CHECKOUT_PATH"); !exists {
 			// The OG agent runs as a long-live worker, therefore it set a checkout path dynamically to cater
 			// for different workloads.

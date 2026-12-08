@@ -152,3 +152,33 @@ func TestProgramStatusCancelledCommandIsIdle(t *testing.T) {
 		t.Errorf("command record ended %q, want %q. Full output: %s", got, osc7501.StateIdle, tester.Output)
 	}
 }
+
+// With program status turned off, the agent sends no reports of its own and
+// leaves reports from programs untouched, even if the job turns reports on.
+func TestProgramStatusDisabled(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatalf("NewExecutorTester() error = %v", err)
+	}
+	defer tester.Close()
+
+	const report = "\x1b]7501;state=working:id=build:app=cargo:msg=Q29tcGlsaW5n\x1b\\"
+	tester.ExpectGlobalHook("command").Once().AndCallFunc(func(c *bintest.Call) {
+		_, _ = io.WriteString(c.Stdout, report+"\n")
+		c.Exit(0)
+	})
+
+	tester.RunAndCheck(t, "BUILDKITE_PROGRAM_STATUS=true", "BUILDKITE_PROGRAM_STATUS_ENABLED=false")
+
+	if !strings.Contains(tester.Output, report) {
+		t.Errorf("output doesn't contain the program's report unchanged. Full output: %q", tester.Output)
+	}
+	if strings.Contains(tester.Output, "# Program status:") {
+		t.Errorf("output describes a report. Full output: %q", tester.Output)
+	}
+	if strings.Contains(tester.Output, "app=buildkite-agent") {
+		t.Errorf("output contains the agent's own reports. Full output: %q", tester.Output)
+	}
+}
