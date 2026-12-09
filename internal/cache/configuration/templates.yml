@@ -1,0 +1,72 @@
+# Built-in cache templates, selected in cache.yml with `template: <name>`.
+#
+# Each template uses the cache.yml syntax. Expansion puts the cache's name in
+# front of the template's cache_key, so caches built from the same template keep
+# separate entries. A cache that sets its own cache_key or target_paths replaces
+# the template's value for that field.
+#
+# The templates follow the Buildkite Cache docs: key on the platform and the
+# lockfile, mark the part before the lockfile checksum with fallback_limit so a
+# lockfile change restores the previous dependencies, and cache a dependency or
+# package manager download directory.
+templates:
+  node-npm:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: package-lock.json }
+    target_paths:
+      - ~/.npm
+
+  # Yarn Classic's download cache on Linux. Yarn 2 and later store it elsewhere,
+  # so set target_paths to the output of `yarn config get cacheFolder`.
+  node-yarn:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: yarn.lock }
+    target_paths:
+      - ~/.cache/yarn
+
+  # Bundler installs here when BUNDLE_PATH is vendor/bundle.
+  ruby:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: Gemfile.lock }
+    target_paths:
+      - vendor/bundle
+
+  # Go's default module and build cache directories on Linux. On other
+  # platforms, point GOMODCACHE and GOCACHE at these paths or set target_paths.
+  # Give build and test jobs separate caches, because they leave different
+  # artifacts in the build cache.
+  go:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: "go.{mod,sum}" }
+    target_paths:
+      - ~/go/pkg/mod
+      - ~/.cache/go-build
+
+  # The go template plus golangci-lint's default cache directory on Linux. It's
+  # separate because save fails when a target path doesn't exist.
+  go-lint:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: "go.{mod,sum}" }
+    target_paths:
+      - ~/go/pkg/mod
+      - ~/.cache/go-build
+      - ~/.cache/golangci-lint
+
+  # mise's default data directory on Linux, which holds the installed tools.
+  mise:
+    cache_key:
+      - { agent: os }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: "mise.{toml,lock}" }
+    target_paths:
+      - ~/.local/share/mise

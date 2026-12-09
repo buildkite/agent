@@ -9,6 +9,40 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+// cacheTemplatesHelp is shared by the cache save and restore help text.
+const cacheTemplatesHelp = `A cache can set template instead of writing its own cache_key and target_paths.
+The built-in templates are node-npm, node-yarn, ruby, go, go-lint and mise. A
+template's cache_key starts with the cache's name, so caches that use the same
+template keep separate entries. Setting cache_key or target_paths on the cache
+replaces the template's value for that field:
+
+    caches:
+      - name: npm
+        template: node-npm
+      - name: go_test
+        template: go
+      - name: go_build
+        template: go
+      - name: gems
+        template: ruby
+        target_paths:
+          - vendor/gems
+
+Every template keys on the OS, architecture and lockfile checksum, and falls
+back to the newest entry for the same OS and architecture when the lockfile
+changes. The lockfiles and target paths are:
+
+    node-npm   package-lock.json  ~/.npm
+    node-yarn  yarn.lock          ~/.cache/yarn (Yarn Classic)
+    ruby       Gemfile.lock       vendor/bundle (set BUNDLE_PATH)
+    go         go.mod, go.sum     ~/go/pkg/mod, ~/.cache/go-build
+    go-lint    go.mod, go.sum     as go, plus ~/.cache/golangci-lint
+    mise       mise.toml, .lock   ~/.local/share/mise
+
+The go, go-lint and mise paths are the tools' Linux defaults. On other
+platforms, point GOMODCACHE, GOCACHE, GOLANGCI_LINT_CACHE or MISE_DATA_DIR at
+them, or set target_paths.`
+
 // CacheConfig includes cache-related shared options for easy inclusion across
 // cache command config structs (via embedding).
 type CacheConfig struct {

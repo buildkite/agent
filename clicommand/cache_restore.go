@@ -93,6 +93,8 @@ but making checksum optional:
         target_paths:
           - node_modules
 
+` + cacheTemplatesHelp + `
+
 Cache Restoration Results:
 
 The command groups restore results by cache, showing each attempted key and scope
