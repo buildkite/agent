@@ -1463,6 +1463,58 @@ func TestCheckoutHeadRejectsAppendFetchFlags(t *testing.T) {
 	}
 }
 
+func TestCheckoutHeadWithAppendCommitVerification(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"strict", "off", "fail-closed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
+			tester.MockAgent(t).Expect("meta-data", "exists", job.CommitMetadataKey).
+				Min(0).Max(bintest.InfiniteTimes).AndExitWith(0)
+			tester.RunAndCheck(t)
+
+			checkout := &gitRepository{Path: tester.CheckoutDir()}
+			stale, err := checkout.RevParse("HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := tester.Repo.RevParse("update-test-txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale == want {
+				t.Fatal("fixture must have distinct default and requested branch tips")
+			}
+
+			err = tester.Run(t,
+				"BUILDKITE_GIT_COMMIT_VERIFICATION="+mode,
+				"BUILDKITE_COMMIT=HEAD",
+				"BUILDKITE_BRANCH=update-test-txt",
+				"BUILDKITE_PULL_REQUEST=false",
+				"BUILDKITE_GIT_FETCH_FLAGS=--append",
+			)
+			if mode == "fail-closed" {
+				if err != nil {
+					t.Fatalf("checkout error = %v; output:\n%s", err, tester.Output)
+				}
+			} else {
+				if err == nil || !strings.Contains(tester.Output, "cannot use --append (-a) with BUILDKITE_COMMIT=HEAD") {
+					t.Fatalf("expected append rejection, got %v; output:\n%s", err, tester.Output)
+				}
+				want = stale
+			}
+			if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+				t.Errorf("checkout HEAD = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
 func TestMalformedGitFlagsKeepExistingCheckout(t *testing.T) {
 	t.Parallel()
 
@@ -2895,7 +2947,7 @@ func TestCommitVerificationFailClosed(t *testing.T) {
 			{name: "verified ancestor", env: []string{"BUILDKITE_BRANCH=update-test-txt"}},
 			{name: "off branch", commitRef: "update-test-txt", wantError: "is not on branch", strictFail: true},
 			{name: "unavailable branch", env: []string{"BUILDKITE_BRANCH=deleted-branch"}, wantError: "unable to fetch branch"},
-			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}, wantError: "commit is HEAD"},
+			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}},
 			{name: "tag", env: []string{"BUILDKITE_TAG=v1.0.0"}, wantError: "tag build"},
 			{name: "pull request", env: []string{"BUILDKITE_PULL_REQUEST=123"}, wantError: "pull request build"},
 			{name: "custom refspec", env: []string{"BUILDKITE_REFSPEC=refs/heads/main"}, wantError: "custom refspec"},

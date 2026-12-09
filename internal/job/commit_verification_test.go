@@ -187,6 +187,24 @@ func TestVerifyCommit(t *testing.T) {
 			wantErr: ErrCommitVerificationUnavailable,
 		},
 		{
+			name: "fails closed when commit is HEAD and branch is empty",
+			config: ExecutorConfig{
+				GitCommitVerification: GitCommitVerificationFailClosed,
+				Commit:                "HEAD",
+			},
+			wantErr: ErrCommitVerificationUnavailable,
+		},
+		{
+			name: "fails closed when commit is HEAD for a PR build",
+			config: ExecutorConfig{
+				GitCommitVerification: GitCommitVerificationFailClosed,
+				Commit:                "HEAD",
+				Branch:                "main",
+				PullRequest:           "123",
+			},
+			wantErr: ErrCommitVerificationUnavailable,
+		},
+		{
 			name: "skips for PR builds",
 			config: ExecutorConfig{
 				GitCommitVerification: "strict",
@@ -232,6 +250,60 @@ func TestVerifyCommit(t *testing.T) {
 	}
 
 	// Git-dependent tests — these need a real repo to verify against
+	t.Run("fail-closed pins HEAD to the branch tip", func(t *testing.T) {
+		ctx := t.Context()
+
+		sh, repoURL, commit := newFileBackedRepo(t, ctx, "verify-head")
+		stale := commit("a.txt")
+		if err := sh.Command("git", "push", "origin", "HEAD:refs/heads/feature").Run(ctx); err != nil {
+			t.Fatalf("git push error = %v", err)
+		}
+		tip := commit("b.txt")
+		// Push via the URL to leave origin/feature stale as well as local HEAD.
+		if err := sh.Command("git", "push", repoURL, "HEAD:refs/heads/feature").Run(ctx); err != nil {
+			t.Fatalf("git push error = %v", err)
+		}
+		if err := sh.Command("git", "checkout", "--detach", stale).Run(ctx); err != nil {
+			t.Fatalf("git checkout error = %v", err)
+		}
+
+		e := &Executor{
+			shell: sh,
+			ExecutorConfig: ExecutorConfig{
+				GitCommitVerification: GitCommitVerificationFailClosed,
+				Commit:                "HEAD",
+				Branch:                "feature",
+			},
+		}
+		pin, verified, err := mustNewGitCheckoutAttempt(t, e).verifyCommit(ctx)
+		if pin != tip || !verified || err != nil {
+			t.Errorf("verifyCommit() = %q, %t, %v; want %q, true, nil", pin, verified, err, tip)
+		}
+	})
+
+	t.Run("fail-closed rejects HEAD when the branch can't be fetched", func(t *testing.T) {
+		ctx := t.Context()
+
+		sh, _, commit := newFileBackedRepo(t, ctx, "verify-head-missing")
+		commit("a.txt")
+		if err := sh.Command("git", "push", "origin", "HEAD:refs/heads/feature").Run(ctx); err != nil {
+			t.Fatalf("git push error = %v", err)
+		}
+
+		e := &Executor{
+			shell: sh,
+			ExecutorConfig: ExecutorConfig{
+				GitCommitVerification: GitCommitVerificationFailClosed,
+				Commit:                "HEAD",
+				Branch:                "no-such-branch",
+			},
+		}
+		pin, verified, err := mustNewGitCheckoutAttempt(t, e).verifyCommit(ctx)
+		if pin != "" || verified || !errors.Is(err, ErrCommitVerificationUnavailable) {
+			t.Errorf("verifyCommit() = %q, %t, %v; want empty pin, false, %v", pin, verified, err, ErrCommitVerificationUnavailable)
+		}
+	})
+
 	t.Run("passes when commit is on branch", func(t *testing.T) {
 		t.Setenv("GIT_AUTHOR_NAME", "Buildkite Agent")
 		t.Setenv("GIT_AUTHOR_EMAIL", "agent@example.com")

@@ -166,7 +166,7 @@ func (e *Executor) validateRepositoryAllowedForCheckout(repository string) error
 // checkout runs checkout hook or default checkout logic
 func (e *Executor) checkout(ctx context.Context, defaultCheckout func(context.Context, int) error) error {
 	if e.GitCommitVerification == GitCommitVerificationFailClosed {
-		reason := commitVerificationSkipReason(e.Commit, e.Branch, e.Tag, e.PullRequest, e.RefSpec)
+		reason := e.commitVerificationSkipReason()
 		switch {
 		case e.SkipCheckout:
 			reason = "checkout is skipped"
