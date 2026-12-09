@@ -71,22 +71,14 @@ var AnnotationRemoveCommand = &cli.Command{
 		client := api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
 
 		// Retry the removal a few times before giving up
-		if err := roko.NewRetrier(
+		r := roko.NewRetrier(
 			roko.WithMaxAttempts(5),
 			roko.WithStrategy(roko.Constant(1*time.Second)),
 			roko.WithJitter(),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
-			// Attempt to remove the annotation
+		)
+		if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 			resp, err := client.AnnotationRemove(ctx, cfg.Job, cfg.Context, cfg.Scope)
-
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return err
-			}
-			return nil
+			return struct{}{}, resp, err
 		}); err != nil {
 			return fmt.Errorf("failed to remove annotation: %w", err)
 		}

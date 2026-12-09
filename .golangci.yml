@@ -2,8 +2,17 @@ version: "2"
 
 linters:
   enable:
+    - forbidigo
     - usetesting
   settings:
+    forbidigo:
+      analyze-types: true
+      forbid:
+        - pattern: ^roko\.(Retrier\.Do(WithContext)?|DoFunc\d?)$
+          pkg: ^github\.com/buildkite/roko$
+          msg: >-
+            Retry Buildkite API calls with api.Retry, which stops on errors that retrying won't fix, such as a 400.
+            For anything else, add `//nolint:forbidigo // <what this retries>`.
     usetesting:
       os-create-temp: false
       os-mkdir-temp: false
@@ -12,3 +21,11 @@ linters:
       os-chdir: false
       context-background: true
       context-todo: false
+  exclusions:
+    rules:
+      # These retry things other than Buildkite API calls, such as Git, plugins,
+      # S3, Kubernetes and cloud instance metadata.
+      - path: ^(internal/job/|internal/cache/store/|internal/e2e/|kubernetes/|agent/tags\.go$)
+        linters: [forbidigo]
+      - path: _test\.go$
+        linters: [forbidigo]

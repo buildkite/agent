@@ -484,21 +484,12 @@ func (a *AgentWorker) Heartbeat(ctx context.Context) error {
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 	)
 
-	beat, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.Heartbeat, error) {
-		b, resp, err := a.apiClient.Heartbeat(ctx)
-		if err != nil {
-			// A response we couldn't decode is not the API telling us to stop,
-			// whatever status it arrived with, so check the error as well.
-			if resp != nil && !api.IsRetryableStatus(resp) && !api.IsRetryableError(err) {
-				r.Break()
-				return nil, &errUnrecoverable{action: "Heartbeat", response: resp, err: err}
-			}
-
-			a.logger.Warnf("%s (%s)", err, r)
-			return nil, err
-		}
-		return b, nil
+	beat, resp, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) (*api.Heartbeat, *api.Response, error) {
+		return a.apiClient.Heartbeat(ctx)
 	})
+	if err != nil && resp != nil && !api.IsRetryable(resp, err) {
+		err = &errUnrecoverable{action: "Heartbeat", response: resp, err: err}
+	}
 
 	a.stats.Lock()
 	defer a.stats.Unlock()

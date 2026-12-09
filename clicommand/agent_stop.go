@@ -59,29 +59,20 @@ func stop(ctx context.Context, cfg AgentStopConfig, l logger.Logger) error {
 	client := api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
 
 	// Retry the build cancellation a few times before giving up
-	if err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(5),
 		roko.WithStrategy(roko.Constant(1*time.Second)),
 		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		// Attempt to cancel the build
+	)
+	if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 		resp, err := client.Stop(ctx, &api.AgentStopRequest{
 			Force: cfg.Force,
 		})
-
-		if api.BreakOnNonRetryable(r, resp, err) {
-			return err
-		}
-		if err != nil {
-			l.Warnf("%s (%s)", err, r)
-			return err
-		}
-
-		l.Infof("Successfully stopped agent")
-		return nil
+		return struct{}{}, resp, err
 	}); err != nil {
 		return fmt.Errorf("failed to stop agent: %w", err)
 	}
 
+	l.Infof("Successfully stopped agent")
 	return nil
 }

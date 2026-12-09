@@ -12,7 +12,6 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/archive"
 	"github.com/buildkite/agent/v4/internal/cache/store"
-	"github.com/buildkite/roko"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -25,7 +24,7 @@ import (
 //
 // Transient API errors (429, 5xx, connection reset/timeout/EOF) on
 // CacheEntryPeekExists, CacheRegistry, CacheEntryCreate, and CacheEntryCommit
-// are retried automatically per api.BreakOnNonRetryable. Non-retryable errors
+// are retried automatically per api.IsRetryable. Non-retryable errors
 // (4xx other than 429) cause the operation to fail immediately.
 //
 // Progress callbacks (if configured) are invoked at each stage with the
@@ -96,29 +95,17 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 		c.callProgress(cacheID, "checking_exists", "Checking if cache already exists", 0, 0)
 
 		// Check if cache already exists
-		var (
-			peekApiResp *api.Response
-			exists      bool
-		)
-
-		err = roko.NewRetrier(
-			roko.WithMaxAttempts(5),
-			roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-			roko.WithJitter(),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
-			var err error
-			_, exists, peekApiResp, err = c.api.CacheEntryPeekExists(ctx, c.registry, api.CacheEntryPeekReq{
+		var exists bool
+		_, _, err = api.Retry(ctx, newRetrier(), slogWarnf("cache peek failed, retrying"), func(ctx context.Context) (struct{}, *api.Response, error) {
+			var (
+				resp *api.Response
+				err  error
+			)
+			_, exists, resp, err = c.api.CacheEntryPeekExists(ctx, c.registry, api.CacheEntryPeekReq{
 				TargetPaths: cacheConfig.TargetPaths,
 				CacheKey:    cacheKey,
 			})
-			if api.BreakOnNonRetryable(r, peekApiResp, err) {
-				return err
-			}
-			if err != nil {
-				slog.Warn("cache peek failed, retrying", "err", err, "retrier", r.String())
-				return err
-			}
-			return nil
+			return struct{}{}, resp, err
 		})
 		if err != nil {
 			span.RecordError(err)
@@ -144,26 +131,8 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	c.callProgress(cacheID, "fetching_registry", "Looking up cache registry", 0, 0)
 
 	// Get cache registry information
-	var (
-		registryApiResp *api.Response
-		registryResp    api.CacheRegistryResp
-	)
-
-	err = roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		var err error
-		registryResp, registryApiResp, err = c.api.CacheRegistry(ctx, c.registry)
-		if api.BreakOnNonRetryable(r, registryApiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache registry lookup failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		return nil
+	registryResp, _, err := api.Retry(ctx, newRetrier(), slogWarnf("cache registry lookup failed, retrying"), func(ctx context.Context) (api.CacheRegistryResp, *api.Response, error) {
+		return c.api.CacheRegistry(ctx, c.registry)
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -219,18 +188,8 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	// Create cache entry.
 	// Retry-safe: server generates a fresh upload_uuid per call; orphaned temp
 	// rows + presigned URLs self-expire.
-	var (
-		createApiResp *api.Response
-		createResp    api.CacheEntryCreateResp
-	)
-
-	err = roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		var err error
-		createResp, createApiResp, err = c.api.CacheEntryCreate(ctx, c.registry, api.CacheEntryCreateReq{
+	createResp, _, err := api.Retry(ctx, newRetrier(), slogWarnf("cache entry create failed, retrying"), func(ctx context.Context) (api.CacheEntryCreateResp, *api.Response, error) {
+		return c.api.CacheEntryCreate(ctx, c.registry, api.CacheEntryCreateReq{
 			TargetPaths: cacheConfig.TargetPaths,
 			CacheKey:    cacheKey,
 			Blobs: []api.CacheBlob{{
@@ -240,14 +199,6 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 			}},
 			Platform: c.platform,
 		})
-		if api.BreakOnNonRetryable(r, createApiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache entry create failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		return nil
 	})
 	if err != nil {
 		span.RecordError(err)
@@ -331,29 +282,14 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	// Commit cache.
 	// Retry-safe: server-side put_item is an unconditional overwrite with
 	// deterministic content.
-	var commitApiResp *api.Response
-
-	err = roko.NewRetrier(
-		roko.WithMaxAttempts(5),
-		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		var err error
+	_, _, err = api.Retry(ctx, newRetrier(), slogWarnf("cache entry commit failed, retrying"), func(ctx context.Context) (api.CacheEntryCommitResp, *api.Response, error) {
 		// ETags is intentionally unset in M1: the agent-managed (local) store
 		// adapter doesn't require multipart e-tags. It's populated only for
 		// backend-managed multipart uploads, which land in a later milestone.
-		_, commitApiResp, err = c.api.CacheEntryCommit(ctx, c.registry, api.CacheEntryCommitReq{
+		return c.api.CacheEntryCommit(ctx, c.registry, api.CacheEntryCommitReq{
 			UploadID: createResp.UploadID,
 			Stats:    stats,
 		})
-		if api.BreakOnNonRetryable(r, commitApiResp, err) {
-			return err
-		}
-		if err != nil {
-			slog.Warn("cache entry commit failed, retrying", "err", err, "retrier", r.String())
-			return err
-		}
-		return nil
 	})
 	if err != nil {
 		span.RecordError(err)

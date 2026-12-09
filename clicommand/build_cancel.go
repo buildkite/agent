@@ -57,27 +57,18 @@ func cancelBuild(ctx context.Context, cfg BuildCancelConfig, l logger.Logger) er
 	client := api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
 
 	// Retry the build cancellation a few times before giving up
-	if err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(5),
 		roko.WithStrategy(roko.Constant(1*time.Second)),
 		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		// Attempt to cancel the build
-		build, resp, err := client.CancelBuild(ctx, cfg.Build)
-
-		if api.BreakOnNonRetryable(r, resp, err) {
-			return err
-		}
-		if err != nil {
-			l.Warnf("%s (%s)", err, r)
-			return err
-		}
-
-		l.Infof("Successfully cancelled build %s", build.UUID)
-		return nil
-	}); err != nil {
+	)
+	build, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.Build, *api.Response, error) {
+		return client.CancelBuild(ctx, cfg.Build)
+	})
+	if err != nil {
 		return fmt.Errorf("failed to cancel build: %w", err)
 	}
 
+	l.Infof("Successfully cancelled build %s", build.UUID)
 	return nil
 }

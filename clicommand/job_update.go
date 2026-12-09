@@ -79,19 +79,12 @@ var JobUpdateCommand = &cli.Command{
 
 		attrs := map[string]string{cfg.Attribute: cfg.Value}
 
-		if err := roko.NewRetrier(
+		r := roko.NewRetrier(
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
-			_, resp, err := client.UpdateJob(ctx, cfg.Job, attrs)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return err
-			}
-			return nil
+		)
+		if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.JobUpdateResponse, *api.Response, error) {
+			return client.UpdateJob(ctx, cfg.Job, attrs)
 		}); err != nil {
 			return fmt.Errorf("failed to update job: %w", err)
 		}

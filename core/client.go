@@ -79,7 +79,9 @@ func (c *Client) AcquireJob(ctx context.Context, jobID string) (*api.Job, error)
 		roko.WithSleepFunc(c.RetrySleepFunc),
 	)
 
-	return roko.DoFunc(timeoutCtx, r, func(r *roko.Retrier) (*api.Job, error) {
+	// This classifies every status itself, rather than using api.Retry, because 423 Locked is retryable here,
+	// and each status gets its own log message and error.
+	return roko.DoFunc(timeoutCtx, r, func(r *roko.Retrier) (*api.Job, error) { //nolint:forbidigo // See above.
 		aj, resp, err := c.APIClient.AcquireJob(
 			timeoutCtx, jobID,
 			api.Header{Name: "X-Buildkite-Lock-Acquire-Job", Value: "1"},
@@ -165,17 +167,16 @@ func handleRetriableJobAcquisitionError(warning string, resp *api.Response, r *r
 func (c *Client) Connect(ctx context.Context) error {
 	c.Logger.Infof("Connecting to Buildkite...")
 
-	return roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(10),
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 		roko.WithSleepFunc(c.RetrySleepFunc),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		_, err := c.APIClient.Connect(ctx)
-		if err != nil {
-			c.Logger.Warnf("%s (%s)", err, r)
-		}
-		return err
+	)
+	_, _, err := api.Retry(ctx, r, c.Logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
+		resp, err := c.APIClient.Connect(ctx)
+		return struct{}{}, resp, err
 	})
+	return err
 }
 
 // Disconnect notifies the Buildkite API that this agent worker/session is
@@ -183,16 +184,14 @@ func (c *Client) Connect(ctx context.Context) error {
 // disconnect as fast as possible.
 func (c *Client) Disconnect(ctx context.Context) error {
 	c.Logger.Infof("Disconnecting...")
-	err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(4),
 		roko.WithStrategy(roko.Constant(1*time.Second)),
 		roko.WithSleepFunc(c.RetrySleepFunc),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		if _, err := c.APIClient.Disconnect(ctx); err != nil {
-			c.Logger.Warnf("%s (%s)", err, r) // e.g. POST https://...: 500 (Attempt 0/4 Retrying in ..)
-			return err
-		}
-		return nil
+	)
+	_, _, err := api.Retry(ctx, r, c.Logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
+		resp, err := c.APIClient.Disconnect(ctx)
+		return struct{}{}, resp, err
 	})
 	if err != nil {
 		// none of the retries worked
@@ -222,23 +221,19 @@ func (c *Client) FinishJob(ctx context.Context, job *api.Job, finishedAt time.Ti
 	ctx, cancel := context.WithTimeout(ctx, 1*time.Hour)
 	defer cancel()
 
-	return roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
 		roko.WithMaxAttempts(12), // 12 attempts ≈ 10 minutes of total sleep
 		roko.WithJitter(),
 		roko.WithSleepFunc(c.RetrySleepFunc),
-	).DoWithContext(ctx, func(retrier *roko.Retrier) error {
-		response, err := c.APIClient.FinishJob(ctx, job, ignoreAgentInDispatches)
-		if err != nil {
-			// Non-retryable responses (e.g. 422, or 401 when job tokens are being used) mean the job has been cancelled or
-			// otherwise already finished. We should stop trying and go find more work to do.
-			if !api.BreakOnNonRetryable(retrier, response, err) {
-				c.Logger.Warnf("%s (%s)", err, retrier)
-			}
-		}
-
-		return err
+	)
+	// Non-retryable responses (e.g. 422, or 401 when job tokens are being used) mean the job has been cancelled or
+	// otherwise already finished. Retry stops trying, so we can go find more work to do.
+	_, _, err := api.Retry(ctx, r, c.Logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
+		resp, err := c.APIClient.FinishJob(ctx, job, ignoreAgentInDispatches)
+		return struct{}{}, resp, err
 	})
+	return err
 }
 
 // Register takes an APIClient and registers it with the Buildkite API
@@ -273,14 +268,17 @@ func (c *Client) Register(ctx context.Context, req api.AgentRegisterRequest) (*a
 		roko.WithSleepFunc(c.RetrySleepFunc),
 	)
 
-	registered, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.AgentRegisterResponse, error) {
+	// This doesn't use api.Retry, because it waits for a random part of the backoff on top of Retry-After.
+	registered, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.AgentRegisterResponse, error) { //nolint:forbidigo // See above.
 		if err := ctx.Err(); err != nil {
 			r.Break()
 			return nil, err
 		}
 		registered, resp, err := c.APIClient.Register(ctx, &req)
 		if err != nil {
-			if !api.BreakOnNonRetryable(r, resp, err) {
+			if !api.IsRetryable(resp, err) {
+				r.Break()
+			} else {
 				// Add the randomized backoff after Retry-After's minimum wait
 				// so a shared server hint does not synchronize agents' retries.
 				// Server-directed waits may exceed the 30s cap, but not the deadline.
@@ -335,28 +333,19 @@ func (c *Client) Register(ctx context.Context, req api.AgentRegisterRequest) (*a
 func (c *Client) StartJob(ctx context.Context, job *api.Job, startedAt time.Time) error {
 	job.StartedAt = startedAt.UTC().Format(time.RFC3339Nano)
 
-	return roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(7),
 		roko.WithStrategy(roko.Exponential(2*time.Second, 0)),
 		roko.WithSleepFunc(c.RetrySleepFunc),
-	).DoWithContext(ctx, func(rtr *roko.Retrier) error {
-		response, err := c.APIClient.StartJob(ctx, job)
-		if err != nil {
-			if response != nil && api.IsRetryableStatus(response) {
-				c.Logger.Warnf("%s (%s)", err, rtr)
-				return err
-			}
-			if api.IsRetryableError(err) {
-				c.Logger.Warnf("%s (%s)", err, rtr)
-				return err
-			}
-
-			c.Logger.Warnf("Buildkite rejected the call to start the job (%s)", err)
-			rtr.Break()
-		}
-
-		return err
+	)
+	_, resp, err := api.Retry(ctx, r, c.Logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
+		resp, err := c.APIClient.StartJob(ctx, job)
+		return struct{}{}, resp, err
 	})
+	if err != nil && !api.IsRetryable(resp, err) {
+		c.Logger.Warnf("Buildkite rejected the call to start the job (%s)", err)
+	}
+	return err
 }
 
 // UploadChunk uploads a log chunk. If a valid chunk cannot be
@@ -373,24 +362,20 @@ func (c *Client) UploadChunk(ctx context.Context, jobID string, chunk *api.Chunk
 	ctx, cancel := context.WithTimeout(ctx, 1*time.Hour)
 	defer cancel()
 
-	return roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
 		roko.WithMaxAttempts(12), // 12 attempts ≈ 10 minutes of total sleep
 		roko.WithJitter(),
 		roko.WithSleepFunc(c.RetrySleepFunc),
-	).DoWithContext(ctx, func(retrier *roko.Retrier) error {
-		response, err := c.APIClient.UploadChunk(ctx, jobID, chunk)
-		if err != nil {
-			if response != nil && (response.StatusCode >= 400 && response.StatusCode <= 499) {
-				c.Logger.Warnf("Buildkite rejected the chunk upload (%s)", err)
-				retrier.Break()
-				return err
-			}
-			c.Logger.Warnf("%s (%s)", err, retrier)
-		}
-
-		return err
+	)
+	_, resp, err := api.Retry(ctx, r, c.Logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
+		resp, err := c.APIClient.UploadChunk(ctx, jobID, chunk)
+		return struct{}{}, resp, err
 	})
+	if err != nil && !api.IsRetryable(resp, err) {
+		c.Logger.Warnf("Buildkite rejected the chunk upload (%s)", err)
+	}
+	return err
 }
 
 func cacheRegisterSystemInfo(l logger.Logger) {
