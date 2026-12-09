@@ -1,6 +1,10 @@
 package job
 
-import "context"
+import (
+	"context"
+
+	"github.com/buildkite/agent/v4/internal/experiments"
+)
 
 // remoteMirrorTarget is the remote mirror chosen for one site.
 type remoteMirrorTarget struct {
@@ -48,6 +52,11 @@ type speculativePlan struct {
 	// and never grants a remote-mirror hit or bypasses canonical commit
 	// fetching.
 	cloneKit cloneKitSource
+	// seed is set when the Git accelerator is the remote mirror and the
+	// git-accelerator-clonekit experiment is on, so a fresh clone that uses
+	// the accelerator may start from its CloneKit seed. It never makes a
+	// second speculative source: a failed seed falls back to the accelerator.
+	seed bool
 }
 
 func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, source remoteMirrorSource) speculativePlan {
@@ -66,6 +75,7 @@ func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previou
 		remoteMirror: target,
 		skipReason:   skipReason,
 		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, cloneKitMirrorURL, checkoutExists),
+		seed:         source.accelerator != nil && experiments.IsEnabled(ctx, experiments.GitAcceleratorCloneKit),
 	}
 }
 
