@@ -7,6 +7,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -159,10 +160,8 @@ func Retry[T any](
 			return t, err
 		}
 
-		if resp != nil {
-			if delay, parseErr := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); parseErr == nil && delay >= 0 {
-				r.SetNextInterval(delay)
-			}
+		if delay, ok := retryAfter(resp); ok {
+			r.SetNextInterval(delay)
 		}
 
 		warnf("%s (%s)", err, r)
@@ -170,4 +169,23 @@ func Retry[T any](
 	})
 
 	return t, resp, err
+}
+
+// retryAfter returns how long resp's Retry-After header asks to wait, in either
+// of its forms: a number of seconds or an HTTP date.
+func retryAfter(resp *Response) (time.Duration, bool) {
+	if resp == nil {
+		return 0, false
+	}
+
+	header := resp.Header.Get("Retry-After")
+	if seconds, err := strconv.ParseUint(header, 10, 32); err == nil {
+		return time.Duration(seconds) * time.Second, true
+	}
+
+	if date, err := http.ParseTime(header); err == nil {
+		return max(time.Until(date), 0), true
+	}
+
+	return 0, false
 }

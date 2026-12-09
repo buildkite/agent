@@ -189,3 +189,32 @@ func TestRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestRetry_RetryAfterHTTPDate(t *testing.T) {
+	t.Parallel()
+
+	var slept time.Duration
+	r := roko.NewRetrier(
+		roko.WithMaxAttempts(2),
+		roko.WithStrategy(roko.Constant(time.Second)),
+		roko.WithSleepFunc(func(d time.Duration) { slept = d }),
+	)
+
+	header := http.Header{"Retry-After": {time.Now().Add(time.Hour).UTC().Format(http.TimeFormat)}}
+	calls := 0
+	_, _, err := Retry(t.Context(), r, t.Logf, func(context.Context) (struct{}, *Response, error) {
+		calls++
+		if calls == 1 {
+			return struct{}{}, &Response{Response: &http.Response{StatusCode: http.StatusServiceUnavailable, Header: header}}, errors.New("unavailable")
+		}
+		return struct{}{}, &Response{Response: &http.Response{StatusCode: http.StatusOK}}, nil
+	})
+	if err != nil {
+		t.Fatalf("Retry(...) error = %v", err)
+	}
+
+	// HTTP dates have whole-second precision, so the wait is just under an hour.
+	if slept <= 59*time.Minute || slept > time.Hour {
+		t.Errorf("Retry(...) slept %v, want about 1h", slept)
+	}
+}
