@@ -207,7 +207,7 @@ requests trust the CA file Git uses for the accelerator (`GIT_SSL_CAINFO`, or
 else `http.sslCAInfo`) in addition to the system roots, and use Git's proxy
 (`http.proxy`, or else the `https_proxy` and `no_proxy` environment variables).
 They don't follow redirects or turn off TLS verification. Building the seed
-has a 30-second limit, and the seed is staged in a hidden directory next to the
+has a 2-minute limit, and the seed is staged in a hidden directory next to the
 checkout, which the next seeded checkout removes if a job is killed.
 
 Each checkout logs and traces `git.remote_mirror.seed`: `hit` when the seed

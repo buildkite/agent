@@ -26,7 +26,10 @@ import (
 // without it every later fetch would download the seed's history again.
 const acceleratorCloneKitSeedRef = "refs/buildkite-agent/clonekit/seed"
 
-var acceleratorCloneKitTimeout = 30 * time.Second
+// acceleratorCloneKitTimeout limits downloading and verifying the seed. It
+// is longer than origin CloneKit's limit because the seed replaces a whole
+// clone (about a minute for nodejs/node), and a timeout wastes all of it.
+var acceleratorCloneKitTimeout = 2 * time.Minute
 
 // cloneKitSeedOutcome is how a fresh clone used the accelerator's CloneKit
 // seed.
