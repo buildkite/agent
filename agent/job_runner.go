@@ -559,6 +559,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 		// without complaints.
 		const agentCfgVars = `BUILDKITE_GIT_CHECKOUT_FLAGS
 BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY
+BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES
 BUILDKITE_GIT_CLEAN_FLAGS
 BUILDKITE_GIT_CLONE_FLAGS
 BUILDKITE_GIT_CLONE_MIRROR_FLAGS
@@ -789,6 +790,12 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	}
 	if r.conf.AgentConfiguration.ArtifactUploadConcurrency > 0 {
 		setEnv("BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY", strconv.Itoa(r.conf.AgentConfiguration.ArtifactUploadConcurrency))
+	}
+
+	// This is an overridable default, unlike most agent settings. Add it
+	// after writing the upstream-only env files, and preserve explicit empties.
+	if _, exists := env["BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"]; !exists {
+		env["BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"] = r.conf.AgentConfiguration.ObjectAttributes
 	}
 
 	// propagate CancelSignal to bootstrap, unless it's the default SIGTERM
