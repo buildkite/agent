@@ -98,9 +98,15 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
+	if err := e.restoreGitSnapshot(ctx, checkoutPath, remoteMirror); err != nil {
+		return err
+	}
+
 	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirror)); err != nil {
 		return err
 	}
+
+	e.saveGitSnapshot(ctx)
 
 	if err := e.sendCommitToBuildkite(ctx); err != nil {
 		e.shell.OptionalWarningf("git-commit-resolution-failed", "Couldn't send commit information to Buildkite: %v", err)

@@ -70,6 +70,11 @@ type ExecutorConfig struct {
 	// Whether to enable Git LFS operations during checkout
 	GitLFSEnabled bool `env:"BUILDKITE_GIT_LFS_ENABLED"`
 
+	// Restore the repository from a Git snapshot in Buildkite Cache before the
+	// default checkout, and save it afterwards, instead of using the Git mirror.
+	// See checkout_git_snapshot.go.
+	GitSnapshotsBuildkiteCache bool `env:"BUILDKITE_GIT_SNAPSHOTS_BUILDKITE_CACHE"`
+
 	// If the commit was part of a pull request, this will container the PR number
 	PullRequest string
 

@@ -65,6 +65,7 @@ type BootstrapConfig struct {
 	PullRequestUsingMergeRefspec            bool          `cli:"pull-request-using-merge-refspec"`
 	GitSubmodules                           bool          `cli:"git-submodules"`
 	GitLFSEnabled                           bool          `cli:"git-lfs-enabled"`
+	GitSnapshotsBuildkiteCache              bool          `cli:"git-snapshots-buildkite-cache"`
 	SSHKeyscan                              bool          `cli:"ssh-keyscan"`
 	AgentName                               string        `cli:"agent" validate:"required"`
 	Queue                                   string        `cli:"queue"`
@@ -372,6 +373,11 @@ var BootstrapCommand = &cli.Command{
 			Sources: cli.EnvVars("BUILDKITE_GIT_LFS_ENABLED"),
 		},
 		&cli.BoolFlag{
+			Name:    "git-snapshots-buildkite-cache",
+			Usage:   "Restore the repository from a Git snapshot in Buildkite Cache before checkout, and save it afterwards, instead of using the Git mirror (default: false)",
+			Sources: cli.EnvVars("BUILDKITE_GIT_SNAPSHOTS_BUILDKITE_CACHE"),
+		},
+		&cli.BoolFlag{
 			Name:    "pty",
 			Usage:   "Run jobs within a pseudo terminal (default: true)",
 			Value:   true,
@@ -540,6 +546,7 @@ var BootstrapCommand = &cli.Command{
 			GitCloneMirrorFlags:          cfg.GitCloneMirrorFlags,
 			GitFetchFlags:                cfg.GitFetchFlags,
 			GitLFSEnabled:                cfg.GitLFSEnabled,
+			GitSnapshotsBuildkiteCache:   cfg.GitSnapshotsBuildkiteCache,
 			GitSparseCheckoutPaths:       cfg.GitSparseCheckoutPaths,
 			GitSparseCheckoutMode:        sparseCheckoutMode.String(),
 			GitSSHKey:                    cfg.GitSSHKey,
