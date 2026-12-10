@@ -103,6 +103,10 @@ type Runner struct {
 
 // Run runs the socket server.
 func (r *Runner) Run(ctx context.Context) error {
+	// Whichever way Run returns, the job is over: close done so that
+	// livenessCheck and anything else waiting on Done can stop.
+	defer func() { _ = r.Terminate() }()
+
 	if err := r.server.Register(r); err != nil {
 		return fmt.Errorf("registering kubernetes RPC server: %w", err)
 	}
@@ -196,6 +200,7 @@ func (r *Runner) livenessCheck(ctx context.Context) {
 	// 100ms chosen for snappiness; we should easily be able to scan all
 	// clients quickly.
 	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
 
 	for {
 		select {
@@ -369,19 +374,22 @@ func (r *Runner) Register(id int, reply *RegisterResponse) error {
 		return fmt.Errorf("unrecognized client id: %d", id)
 	}
 
-	r.markStarted()
-	r.startCounter <- struct{}{}
-
 	client := r.clients[id]
 	client.mu.Lock()
-	defer client.mu.Unlock()
-
 	if client.State != StateNotYetConnected {
+		client.mu.Unlock()
 		return fmt.Errorf("client id %d already registered", id)
 	}
 	r.logger.Infof("client %d connected", id)
 	client.LastHeardFrom = time.Now()
 	client.State = StateConnected
+	client.mu.Unlock()
+
+	// Only count each client once, after it has been validated, so that a
+	// duplicate registration can neither satisfy startupCheck early nor block
+	// on a full startCounter.
+	r.markStarted()
+	r.startCounter <- struct{}{}
 
 	reply.Env = r.conf.Env
 	return nil
