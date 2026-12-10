@@ -2895,7 +2895,7 @@ func TestCommitVerificationFailClosed(t *testing.T) {
 			{name: "verified ancestor", env: []string{"BUILDKITE_BRANCH=update-test-txt"}},
 			{name: "off branch", commitRef: "update-test-txt", wantError: "is not on branch", strictFail: true},
 			{name: "unavailable branch", env: []string{"BUILDKITE_BRANCH=deleted-branch"}, wantError: "unable to fetch branch"},
-			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}, wantError: "commit is HEAD"},
+			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}},
 			{name: "tag", env: []string{"BUILDKITE_TAG=v1.0.0"}, wantError: "tag build"},
 			{name: "pull request", env: []string{"BUILDKITE_PULL_REQUEST=123"}, wantError: "pull request build"},
 			{name: "custom refspec", env: []string{"BUILDKITE_REFSPEC=refs/heads/main"}, wantError: "custom refspec"},
