@@ -44,20 +44,29 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	if err := e.validateRepositoryAllowedForCheckout(e.Repository); err != nil {
 		return err
 	}
-	remoteMirror := remoteMirrorSource{url: e.GitRemoteMirrorURL}
-	rejectedMirror := remoteMirror.url != "" && e.validateRepositoryAllowedForCheckout(remoteMirror.url) != nil
-	if rejectedMirror {
-		remoteMirror.url = ""
-	}
-	if remoteMirror.url == "" && e.GitAcceleratorURL != "" && experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
-		remoteMirror = e.gitAcceleratorSource()
-	}
-	if rejectedMirror {
-		fallback := "canonical repository"
-		if remoteMirror.accelerator != nil {
-			fallback = "Git accelerator"
+	var remoteMirror remoteMirrorSource
+	if e.GitSnapshots {
+		// Git snapshots replace every kind of mirror for the job. The backend's
+		// settings stay as they are for other jobs.
+		if e.GitRemoteMirrorURL != "" || e.GitAcceleratorURL != "" {
+			e.shell.Commentf("Git snapshots are enabled; not using the remote Git mirror or Git accelerator for this job")
 		}
-		e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using %s: %s", fallback, redact.URLCredentials(e.GitRemoteMirrorURL))
+	} else {
+		remoteMirror = remoteMirrorSource{url: e.GitRemoteMirrorURL}
+		rejectedMirror := remoteMirror.url != "" && e.validateRepositoryAllowedForCheckout(remoteMirror.url) != nil
+		if rejectedMirror {
+			remoteMirror.url = ""
+		}
+		if remoteMirror.url == "" && e.GitAcceleratorURL != "" && experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+			remoteMirror = e.gitAcceleratorSource()
+		}
+		if rejectedMirror {
+			fallback := "canonical repository"
+			if remoteMirror.accelerator != nil {
+				fallback = "Git accelerator"
+			}
+			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using %s: %s", fallback, redact.URLCredentials(e.GitRemoteMirrorURL))
+		}
 	}
 
 	// Environment and pre-checkout hooks can change BUILDKITE_REPO. Refresh the
@@ -98,9 +107,15 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
+	if err := e.restoreGitSnapshot(ctx, checkoutPath); err != nil {
+		return err
+	}
+
 	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirror)); err != nil {
 		return err
 	}
+
+	e.saveGitSnapshot(ctx)
 
 	if err := e.sendCommitToBuildkite(ctx); err != nil {
 		e.shell.OptionalWarningf("git-commit-resolution-failed", "Couldn't send commit information to Buildkite: %v", err)
