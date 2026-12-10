@@ -441,21 +441,21 @@ func TestAgentStartPausedConfiguration(t *testing.T) {
 		want   string
 	}{
 		{name: "missing value", args: []string{"--start-paused-timeout-in-minutes"}, want: "needs an argument"},
-		{name: "zero", args: []string{"--start-paused-timeout-in-minutes=0"}, want: "whole minutes from 1 to 10080"},
-		{name: "negative", args: []string{"--start-paused-timeout-in-minutes=-1"}, want: "whole minutes from 1 to 10080"},
-		{name: "above cap", args: []string{"--start-paused-timeout-in-minutes=10081"}, want: "whole minutes from 1 to 10080"},
+		{name: "zero", args: []string{"--start-paused-timeout-in-minutes=0"}, want: "positive whole number of minutes"},
+		{name: "negative", args: []string{"--start-paused-timeout-in-minutes=-1"}, want: "positive whole number of minutes"},
+		{name: "duration overflow", args: []string{"--start-paused-timeout-in-minutes=153722868"}, want: "fits in a duration"},
 		{name: "CLI malformed", args: []string{"--start-paused-timeout-in-minutes=1h"}, want: "1h"},
 		{name: "CLI empty", args: []string{"--start-paused-timeout-in-minutes="}, want: "invalid syntax"},
 		{name: "CLI overflow", args: []string{"--start-paused-timeout-in-minutes=999999999999999999999"}, want: "999999999999999999999"},
 		{name: "env malformed minutes", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "1.5"}, want: "1.5"},
-		{name: "env zero", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "0"}, want: "whole minutes from 1 to 10080"},
-		{name: "env empty", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, want: "whole minutes from 1 to 10080"},
+		{name: "env zero", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "0"}, want: "positive whole number of minutes"},
+		{name: "env empty", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, want: "positive whole number of minutes"},
 		{name: "acquire", args: []string{"--start-paused-timeout-in-minutes=60", "--acquire-job=job-123"}, want: "cannot be used with --acquire-job"},
 		{name: "file minutes", config: "start-paused-timeout-in-minutes=1h", want: "1h"},
 		{name: "file fractional", config: "start-paused-timeout-in-minutes=1.5", want: "1.5"},
-		{name: "file zero", config: "start-paused-timeout-in-minutes=0", want: "whole minutes from 1 to 10080"},
-		{name: "file empty", config: "start-paused-timeout-in-minutes=", want: "whole minutes from 1 to 10080"},
-		{name: "file overflow", config: "start-paused-timeout-in-minutes=999999999999999999999", want: "whole minutes from 1 to 10080"},
+		{name: "file zero", config: "start-paused-timeout-in-minutes=0", want: "positive whole number of minutes"},
+		{name: "file empty", config: "start-paused-timeout-in-minutes=", want: "positive whole number of minutes"},
+		{name: "file overflow", config: "start-paused-timeout-in-minutes=999999999999999999999", want: "positive whole number of minutes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -511,7 +511,7 @@ func TestAgentStartPausedAcknowledgement(t *testing.T) {
 		code  int
 		want  string
 	}{
-		{name: "rejected", spawn: 1, code: 422, body: `{"message":"startup pause unavailable"}`, want: "startup pause unavailable"},
+		{name: "server maximum exceeded", spawn: 1, code: 422, body: `{"message":"pause exceeds server maximum"}`, want: "pause exceeds server maximum"},
 		{name: "unsupported server", spawn: 1, code: 201, body: `{}`, want: "did not acknowledge"},
 		{name: "missing deadline", spawn: 1, code: 201, body: `{"start_paused_at":"2026-11-08T01:00:00Z"}`, want: "did not acknowledge"},
 		{name: "zero start", spawn: 1, code: 201, body: `{"start_paused_at":"0001-01-01T00:00:00Z","start_paused_until":"0001-01-01T01:00:00Z"}`, want: "did not acknowledge"},
@@ -532,12 +532,12 @@ func TestAgentStartPausedAcknowledgement(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				w.WriteHeader(tc.code)
 				if tc.spawn == 2 && n == 1 {
-					_, _ = io.WriteString(w, `{"start_paused_at":"2026-11-08T01:00:00Z","start_paused_until":"2026-11-08T02:00:00Z"}`)
+					_, _ = io.WriteString(w, `{"start_paused_at":"2026-11-08T01:00:00Z","start_paused_until":"2026-12-08T01:00:00Z"}`)
 					return
 				}
 				_, _ = io.WriteString(w, tc.body)
 			})
-			err := runPausedAgentStart(t, handler, "", nil, "--experiment=start-paused", "--start-paused-timeout-in-minutes=60", fmt.Sprintf("--spawn=%d", tc.spawn), "--hooks-path", hooks)
+			err := runPausedAgentStart(t, handler, "", nil, "--experiment=start-paused", "--start-paused-timeout-in-minutes=43200", fmt.Sprintf("--spawn=%d", tc.spawn), "--hooks-path", hooks)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("error = %v, want %q", err, tc.want)
 			}
@@ -562,7 +562,7 @@ func TestAgentStartPausedPayload(t *testing.T) {
 		{name: "default off"},
 		{name: "experiment alone", args: []string{"--experiment=start-paused"}},
 		{name: "CLI minimum", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=1"}, minutes: 1},
-		{name: "file maximum", config: "experiment=start-paused\nstart-paused-timeout-in-minutes=10080", minutes: 10080},
+		{name: "file large duration", config: "experiment=start-paused\nstart-paused-timeout-in-minutes=43200", minutes: 43200},
 		{name: "CLI overrides malformed file", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=60"}, config: "start-paused-timeout-in-minutes=1h", minutes: 60},
 		{name: "env overrides file", env: map[string]string{"BUILDKITE_AGENT_EXPERIMENT": "start-paused", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, config: "start-paused-timeout-in-minutes=1h", minutes: 7},
 		{name: "CLI overrides env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, minutes: 3},

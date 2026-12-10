@@ -26,9 +26,10 @@ Allows v4 agents to request a finite pause when registering:
 buildkite-agent start --experiment=start-paused --start-paused-timeout-in-minutes=60
 ```
 
-Both the experiment and startup pause default off. An explicit positive duration
-requests a pause; absent duration means ordinary startup. Invalid supplied durations
-fail before registration. The experiment alone does not pause an agent. A pause
+Both the experiment and startup pause default off. Supply a positive whole number
+of minutes to request a pause; absent duration means ordinary startup. The agent
+rejects values it cannot represent as a duration. The server sets the maximum
+pause and returns HTTP 422 if the request exceeds it. The experiment alone does not pause an agent. A pause
 request without the experiment fails before registration.
 The existing `BUILDKITE_AGENT_EXPERIMENT=start-paused` environment variable or
 `experiment="start-paused"` config setting can also enable the experiment.

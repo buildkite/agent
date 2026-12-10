@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/signal"
@@ -441,7 +442,7 @@ var AgentStartCommand = &cli.Command{
 		},
 		&cli.IntFlag{
 			Name:        "start-paused-timeout-in-minutes",
-			Usage:       "Register paused for 1–10080 whole minutes; requires --experiment=start-paused and server organization enablement; automatically resumes even if the host has not been repaired (no default)",
+			Usage:       "Register paused for a positive number of whole minutes (server sets the maximum); requires --experiment=start-paused and server organization enablement; automatically resumes even if the host has not been repaired (no default)",
 			Sources:     cli.EnvVars("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"),
 			HideDefault: true,
 		},
@@ -883,7 +884,7 @@ var AgentStartCommand = &cli.Command{
 		))
 		defer done()
 
-		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be whole minutes from 1 to 10080, for example 60. See buildkite-agent start --help"
+		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
 		durationSet := c.IsSet("start-paused-timeout-in-minutes")
 		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
 			return errors.New(pauseDurationGuidance)
@@ -902,8 +903,7 @@ var AgentStartCommand = &cli.Command{
 			if cfg.AcquireJob != "" {
 				return errors.New("--start-paused-timeout-in-minutes cannot be used with --acquire-job; remove one option")
 			}
-			// Matches the server's Agent::MAX_DISPATCH_PAUSED_TIMEOUT_IN_MINUTES.
-			if cfg.StartPausedTimeoutInMinutes < 1 || cfg.StartPausedTimeoutInMinutes > 10080 {
+			if cfg.StartPausedTimeoutInMinutes < 1 || int64(cfg.StartPausedTimeoutInMinutes) > math.MaxInt64/int64(time.Minute) {
 				return errors.New(pauseDurationGuidance)
 			}
 			if !experiments.IsEnabled(ctx, experiments.StartPaused) {
