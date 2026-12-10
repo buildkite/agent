@@ -33,6 +33,7 @@ const (
 	PreBootstrapHookTimeout        = "pre-bootstrap-hook-timeout"
 	PTYRaw                         = "pty-raw"
 	LegacyPostHookOrder            = "legacy-post-hook-order"
+	StartPaused                    = "start-paused"
 	ZipPlugins                     = "zip-plugins"
 
 	// Promoted or removed experiments - un-export these to ensure no new code
@@ -68,6 +69,7 @@ var (
 		PostBootstrapHook:              {},
 		PreBootstrapHookTimeout:        {},
 		PTYRaw:                         {},
+		StartPaused:                    {},
 		ZipPlugins:                     {},
 	}
 
