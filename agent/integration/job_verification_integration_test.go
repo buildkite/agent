@@ -88,6 +88,40 @@ var (
 		Token: "bkaj_job-token",
 	}
 
+	jobWithCheckoutSkip = api.Job{
+		ChunksMaxSizeBytes: 1024,
+		ID:                 defaultJobID,
+		Step: pipeline.CommandStep{
+			Command:  "echo hello world",
+			Checkout: &pipeline.Checkout{Skip: new(true)},
+		},
+		Env: map[string]string{
+			"BUILDKITE_COMMAND":       "echo hello world",
+			"BUILDKITE_PLUGINS":       "",
+			"BUILDKITE_REPO":          defaultRepositoryURL,
+			"BUILDKITE_SKIP_CHECKOUT": "true",
+			"DEPLOY":                  "0",
+		},
+		Token: "bkaj_job-token",
+	}
+
+	jobWithCheckoutSkipNotDelivered = api.Job{
+		ChunksMaxSizeBytes: 1024,
+		ID:                 defaultJobID,
+		Step: pipeline.CommandStep{
+			Command:  "echo hello world",
+			Checkout: &pipeline.Checkout{Skip: new(true)},
+		},
+		Env: map[string]string{
+			"BUILDKITE_COMMAND":       "echo hello world",
+			"BUILDKITE_PLUGINS":       "",
+			"BUILDKITE_REPO":          defaultRepositoryURL,
+			"BUILDKITE_SKIP_CHECKOUT": "false",
+			"DEPLOY":                  "0",
+		},
+		Token: "bkaj_job-token",
+	}
+
 	jobWithNullPlugins = api.Job{
 		ChunksMaxSizeBytes: 1024,
 		ID:                 defaultJobID,
@@ -411,6 +445,29 @@ func TestJobVerification(t *testing.T) {
 			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().Once().AndExitWith(0) },
 			expectedExitStatus:       "0",
 			expectedSignalReason:     "",
+		},
+		{
+			name:                     "when job has checkout.skip and a valid signature, it runs the job",
+			agentConf:                agent.AgentConfiguration{VerificationFailureBehaviour: agent.VerificationBehaviourBlock},
+			job:                      jobWithCheckoutSkip,
+			repositoryURL:            defaultRepositoryURL,
+			signingKey:               symmetricJWKFor(t, signingKeyLlamas),
+			verificationJWKS:         jwksFromKeys(t, symmetricJWKFor(t, signingKeyLlamas)),
+			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().Once().AndExitWith(0) },
+			expectedExitStatus:       "0",
+			expectedSignalReason:     "",
+		},
+		{
+			name:                     "when job has checkout.skip but the job does not skip checkout, it refuses the job",
+			agentConf:                agent.AgentConfiguration{VerificationFailureBehaviour: agent.VerificationBehaviourBlock},
+			job:                      jobWithCheckoutSkipNotDelivered,
+			repositoryURL:            defaultRepositoryURL,
+			signingKey:               symmetricJWKFor(t, signingKeyLlamas),
+			verificationJWKS:         jwksFromKeys(t, symmetricJWKFor(t, signingKeyLlamas)),
+			mockBootstrapExpectation: func(bt *bintest.Mock) { bt.Expect().NotCalled() },
+			expectedExitStatus:       "-1",
+			expectedSignalReason:     agent.SignalReasonSignatureRejected,
+			expectLogsContain:        []string{"+++ ⛔"},
 		},
 		{
 			name:                     "when job signature is valid and plugins is null, it runs the job",
