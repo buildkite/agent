@@ -168,6 +168,46 @@ func TestCacheValidate(t *testing.T) {
 			wantErr: true,
 			errMsg:  "refers to an entire home, working, or root directory",
 		},
+		{
+			// A bare $ stays literal, so existing paths such as these keep working.
+			name: "variable reference and literal dollar signs",
+			cache: Cache{
+				Name:        "valid_id",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"${GOMODCACHE}/cache", "build$v1", `C:\$Recycle.Bin\x`, "a$"},
+			},
+			wantErr: false,
+		},
+		{
+			name: "unterminated variable reference",
+			cache: Cache{
+				Name:        "valid_id",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"${GOMODCACHE"},
+			},
+			wantErr: true,
+			errMsg:  "target_paths[0]: unterminated ${",
+		},
+		{
+			name: "empty variable reference",
+			cache: Cache{
+				Name:        "valid_id",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"mods", "a${}b"},
+			},
+			wantErr: true,
+			errMsg:  "target_paths[1]: invalid variable reference ${}",
+		},
+		{
+			name: "shell default syntax is not supported",
+			cache: Cache{
+				Name:        "valid_id",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"${GOMODCACHE:-/tmp/mods}"},
+			},
+			wantErr: true,
+			errMsg:  "invalid variable reference ${GOMODCACHE:-/tmp/mods}",
+		},
 	}
 
 	for _, tt := range tests {
