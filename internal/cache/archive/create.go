@@ -71,6 +71,12 @@ func BuildArchive(ctx context.Context, paths []string, key string) (*ArchiveInfo
 
 		plans = append(plans, plan{mapping: mapping, chroot: chroot, prefix: prefix})
 		manifest.Mappings[mapping.Namespace] = mapping.Anchor
+		if mapping.root != "" {
+			if manifest.Roots == nil {
+				manifest.Roots = make(map[string]Root)
+			}
+			manifest.Roots[mapping.Namespace] = Root{Template: mapping.Path, Path: mapping.root}
+		}
 	}
 
 	// Reject overlapping targets: they archive shared files twice and collide on

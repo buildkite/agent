@@ -494,6 +494,54 @@ func TestV2_HomePortability(t *testing.T) {
 	assertFileContent(t, filepath.Join(homeB, ".cache", "x.txt"), "data")
 }
 
+// TestTemplateTargetsRestoreWhereTheyPointNow checks that a target configured
+// with environment variables restores to wherever the same configured path
+// points at restore time, matched by configured path rather than position.
+func TestTemplateTargetsRestoreWhereTheyPointNow(t *testing.T) {
+	mustTrace(t)
+	setHomeDir(t, t.TempDir())
+
+	saved := t.TempDir()
+	t.Setenv("MODS", filepath.Join(saved, "agent-1", "mods"))
+	t.Setenv("BUILDS", filepath.Join(saved, "agent-1", "builds"))
+	writeTestFile(t, filepath.Join(saved, "agent-1", "mods", "m.txt"), "mods")
+	writeTestFile(t, filepath.Join(saved, "agent-1", "builds", "sub", "b.txt"), "builds")
+
+	info, err := BuildArchive(t.Context(), []string{"${MODS}", "$BUILDS"}, "template")
+	if err != nil {
+		t.Fatalf("BuildArchive: %v", err)
+	}
+	defer func() { _ = os.Remove(info.ArchivePath) }()
+	if err := os.RemoveAll(filepath.Join(saved, "agent-1")); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+
+	restored := t.TempDir()
+	t.Setenv("MODS", filepath.Join(restored, "agent-2", "mods"))
+	t.Setenv("BUILDS", filepath.Join(restored, "agent-2", "builds"))
+
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"$BUILDS", "${MODS}"}); err != nil {
+		t.Fatalf("ExtractFiles: %v", err)
+	}
+
+	assertFileContent(t, filepath.Join(restored, "agent-2", "mods", "m.txt"), "mods")
+	assertFileContent(t, filepath.Join(restored, "agent-2", "builds", "sub", "b.txt"), "builds")
+
+	// A config that names only one of the templates restores only that one.
+	only := t.TempDir()
+	t.Setenv("MODS", filepath.Join(only, "mods"))
+	t.Setenv("BUILDS", filepath.Join(only, "builds"))
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"${MODS}"}); err != nil {
+		t.Fatalf("ExtractFiles: %v", err)
+	}
+	assertFileContent(t, filepath.Join(only, "mods", "m.txt"), "mods")
+	for _, dir := range []string{filepath.Join(only, "builds"), filepath.Join(saved, "agent-1")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s should not be restored, stat err = %v", dir, err)
+		}
+	}
+}
+
 // TestV2_ExtractMatchesSpellingVariantsAndSkipsUnconfigured checks that restore
 // matches on the normalised resolved path (so "~/.cache" matches a config that
 // spells it as an absolute path) and skips namespaces absent from local config.

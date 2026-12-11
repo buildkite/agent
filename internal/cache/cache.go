@@ -224,6 +224,8 @@ func saveWithClient(ctx context.Context, l logger.Logger, c cacheOps, cacheIDs [
 					}
 
 					switch {
+					case result.SkipReason != "":
+						l.Infof("%s", result.SkipReason)
 					case result.UploadSkipped:
 						l.WithFields(
 							logger.StringField("cache_id", cacheID),

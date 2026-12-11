@@ -11,6 +11,7 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/archive"
+	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/internal/cache/store"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -69,6 +70,11 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	result.Key = cacheID
 
 	cacheKey, err := c.resolveCacheKey(cacheConfig)
+	if errors.Is(err, configuration.ErrUnsetVariable) {
+		result.SkipReason = skipReason(err)
+		span.SetStatus(codes.Ok, "cache skipped")
+		return result, nil
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to resolve cache key")
@@ -338,18 +344,14 @@ func checkPathsExist(paths []string) error {
 	}
 
 	for _, path := range paths {
-		// Handle ~ expansion
-		if len(path) > 0 && path[0] == '~' {
-			homeDir, err := os.UserHomeDir()
-			if err != nil {
-				return fmt.Errorf("failed to get home directory: %w", err)
-			}
-			path = homeDir + path[1:]
+		resolved, err := archive.ResolveConfigPath(path)
+		if err != nil {
+			return err
 		}
 
 		// Check if the path exists
-		if _, err := os.Stat(path); os.IsNotExist(err) {
-			return fmt.Errorf("path does not exist: %s", path)
+		if _, err := os.Stat(resolved); os.IsNotExist(err) {
+			return fmt.Errorf("path does not exist: %s", resolved)
 		}
 	}
 

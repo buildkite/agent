@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -114,6 +115,23 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 		// zip-slip payloads (e.g. "_0/../../etc/passwd") before they escape.
 		if !isUnder(dest, base) {
 			return "", fmt.Errorf("entry %q escapes its anchor %q", file.Name, base)
+		}
+
+		// A target configured with environment variables restores to wherever
+		// the same configured path points here, which can differ from where it
+		// was saved (e.g. a per-agent build directory).
+		if root, ok := manifest.Roots[namespace]; ok {
+			i := slices.Index(paths, root.Template)
+			if i == -1 {
+				return discard(file.Name), nil
+			}
+			savedRoot := filepath.Join(base, filepath.FromSlash(root.Path))
+			rel, err := filepath.Rel(savedRoot, dest)
+			if err != nil || !isUnder(dest, savedRoot) {
+				return "", fmt.Errorf("entry %q escapes its target %q", file.Name, root.Template)
+			}
+			foundPaths[paths[i]] = true
+			return filepath.Join(configPaths[i], rel), nil
 		}
 
 		// Restore an entry only if it falls under a configured target; otherwise discard

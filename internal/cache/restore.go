@@ -15,6 +15,7 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/archive"
+	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/internal/cache/store"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -105,6 +106,11 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	}
 
 	cacheKey, err := c.resolveCacheKey(cacheConfig)
+	if errors.Is(err, configuration.ErrUnsetVariable) {
+		result.NotRestoredReason = skipReason(err)
+		span.SetStatus(codes.Ok, "cache skipped")
+		return result, nil
+	}
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to resolve cache key")

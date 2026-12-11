@@ -206,7 +206,13 @@ func (k KeyPart) Resolve(env map[string]string) (string, error) {
 	case SourceEnv:
 		v = lookupEnv(env, k.Arg)
 	case SourceChecksum:
-		v, err = checksumDigest(k.Patterns)
+		patterns := make([]string, len(k.Patterns))
+		for i, pattern := range k.Patterns {
+			if patterns[i], err = ExpandEnv(pattern, env); err != nil {
+				return "", fmt.Errorf("cache_key: checksum: %w", err)
+			}
+		}
+		v, err = checksumDigest(patterns)
 	default:
 		return "", fmt.Errorf("cache_key: unknown source %q", k.Source)
 	}

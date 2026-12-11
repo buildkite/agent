@@ -24,6 +24,19 @@ var ErrUnrecognizedFormat = errors.New("unrecognized cache archive format")
 type Manifest struct {
 	Version  int               `json:"version"`
 	Mappings map[string]string `json:"mappings"`
+	// Roots records, for each namespace whose target path names environment
+	// variables, the configured path and where it pointed when saved. Agents
+	// that predate it ignore the field and the entries: their configured paths
+	// can't match where the entries were saved.
+	Roots map[string]Root `json:"roots,omitempty"`
+}
+
+// Root is where a target configured with environment variables was saved.
+type Root struct {
+	// Template is the target path as configured, such as "${GOMODCACHE}".
+	Template string `json:"template"`
+	// Path is the slash-separated target path relative to its anchor.
+	Path string `json:"path"`
 }
 
 // writeManifest converts manifest into json, creates a

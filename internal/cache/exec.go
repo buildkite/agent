@@ -50,6 +50,10 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	// Resolve the key before the command can change its inputs, and pin it as literal parts so the save uses the
 	// same key. Literal parts are all mandatory: replaying a fallback's output would misrepresent what ran.
 	key, err := c.resolveCacheKey(cacheConfig)
+	if errors.Is(err, configuration.ErrUnsetVariable) {
+		l.Infof("Skipping cache %q: %v; running the command without caching", name, err)
+		return command(stdout, stderr)
+	}
 	if err != nil {
 		return RunUncached(l, cfg.FailOnError, fmt.Errorf("failed to resolve cache key for %q: %w", name, err), stdout, stderr, command)
 	}
