@@ -107,6 +107,10 @@ unset or empty variable is skipped:
         target_paths:
           - ${GOMODCACHE}
 
+There is no escape for a literal $. A $ followed by a name, a digit, { or one of
+*#$@!?- always starts a variable reference, so a path such as build$v1 refers to
+the variable v1, and the cache is skipped unless v1 is set.
+
 Cache Restoration Results:
 
 The command groups restore results by cache, showing each attempted key and scope
