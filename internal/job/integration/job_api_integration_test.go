@@ -8,8 +8,10 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"os"
 	"testing"
 
+	"github.com/buildkite/agent/v4/internal/job"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/bintest/v3"
 )
@@ -147,4 +149,74 @@ func TestBootstrapRunsJobAPI(t *testing.T) {
 	})
 
 	tester.RunAndCheck(t)
+}
+
+func TestCacheSavesRunAfterSuccessfulCommand(t *testing.T) {
+	t.Parallel()
+
+	for _, tt := range []struct {
+		name        string
+		commandExit int
+		dirRemoved  bool
+		wantSave    bool
+	}{
+		{name: "command succeeds", commandExit: 0, wantSave: true},
+		{name: "command fails", commandExit: 1, wantSave: false},
+		{name: "save directory removed", commandExit: 0, dirRemoved: true, wantSave: false},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatalf("NewExecutorTester() error = %v", err)
+			}
+			defer tester.Close()
+
+			saveDir := t.TempDir()
+			tester.ExpectGlobalHook("pre-command").Once().AndCallFunc(func(c *bintest.Call) {
+				client, err := jobapi.NewClient(mainCtx, c.GetEnv("BUILDKITE_AGENT_JOB_API_SOCKET"), c.GetEnv("BUILDKITE_AGENT_JOB_API_TOKEN"))
+				if err == nil {
+					err = client.CacheSaveCreate(mainCtx, saveDir, []string{"--name", "go_modules"}, map[string]string{"CACHE_VERSION": "v1"})
+				}
+				if err != nil {
+					t.Errorf("CacheSaveCreate() error = %v", err)
+					c.Exit(1)
+					return
+				}
+				c.Exit(0)
+			})
+			tester.ExpectGlobalHook("command").Once().AndCallFunc(func(c *bintest.Call) {
+				if tt.dirRemoved {
+					if err := os.Remove(saveDir); err != nil {
+						t.Errorf("os.Remove(saveDir) = %v", err)
+					}
+				}
+				c.Exit(tt.commandExit)
+			})
+
+			agent := tester.MockAgent(t)
+			agent.Expect("meta-data", "exists", job.CommitMetadataKey).Optionally().AndExitWith(0)
+			save := agent.Expect("cache", "save", "--name", "go_modules")
+			if tt.wantSave {
+				save.Once().AndCallFunc(func(c *bintest.Call) {
+					if c.Dir != saveDir {
+						t.Errorf("cache save ran in %q, want %q", c.Dir, saveDir)
+					}
+					if got := c.GetEnv("CACHE_VERSION"); got != "v1" {
+						t.Errorf("cache save ran with CACHE_VERSION=%q, want %q", got, "v1")
+					}
+					c.Exit(0)
+				})
+			} else {
+				save.NotCalled()
+			}
+
+			err = tester.Run(t)
+			if got := tt.commandExit != 0; (err != nil) != got {
+				t.Fatalf("tester.Run() error = %v, want error %t", err, got)
+			}
+			tester.CheckMocks(t)
+		})
+	}
 }

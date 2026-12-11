@@ -50,6 +50,15 @@ func (e EnvDeleteResponse) Normalize() {
 	sort.Strings(e.Deleted)
 }
 
+// CacheSaveRequest is the request and response body for the POST /cache-saves
+// endpoint: run buildkite-agent cache save with Args in Dir after the command,
+// if it succeeds, with Env set on top of the job's environment.
+type CacheSaveRequest struct {
+	Dir  string            `json:"dir"`
+	Args []string          `json:"args"`
+	Env  map[string]string `json:"env,omitempty"`
+}
+
 // WorkdirSetRequest is the request body for the PUT /workdir endpoint
 type WorkdirSetRequest struct {
 	Workdir string `json:"workdir"`

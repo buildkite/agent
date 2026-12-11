@@ -18,6 +18,7 @@ const (
 	redactURL         = "http://job/api/current-job/v0/redact"
 	promiseFailureURL = "http://job/api/current-job/v0/promise-failure"
 	capturedErrorsURL = "http://job/api/current-job/v0/errors"
+	cacheSavesURL     = "http://job/api/current-job/v0/cache-saves"
 )
 
 var (
@@ -130,6 +131,15 @@ func (c *Client) SetWorkdir(ctx context.Context, dir string) (string, error) {
 		return "", err
 	}
 	return resp.Workdir, nil
+}
+
+// CacheSaveCreate asks the job executor to run buildkite-agent cache save with
+// args in dir after the command, if the command succeeds, with env set on top
+// of the job's environment.
+func (c *Client) CacheSaveCreate(ctx context.Context, dir string, args []string, env map[string]string) error {
+	req := CacheSaveRequest{Dir: dir, Args: args, Env: env}
+	var resp CacheSaveRequest
+	return c.client.Do(ctx, http.MethodPost, cacheSavesURL, &req, &resp)
 }
 
 // RedactionCreate creates a redaction in the job executor.

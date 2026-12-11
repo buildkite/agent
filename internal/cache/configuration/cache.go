@@ -2,6 +2,7 @@ package configuration
 
 import (
 	"fmt"
+	"os"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -101,4 +102,28 @@ func isValidPath(path string) bool {
 	// Additional platform-specific validation could go here
 	// For now, just check it's not empty and doesn't contain null bytes
 	return strings.TrimSpace(path) != ""
+}
+
+// EnvNames returns the environment variables the cache reads: env key parts,
+// and variables named in target_paths and checksum patterns.
+func (c Cache) EnvNames() []string {
+	var names []string
+	collect := func(s string) {
+		os.Expand(s, func(name string) string {
+			names = append(names, name)
+			return ""
+		})
+	}
+	for _, part := range c.CacheKey {
+		if part.Source == SourceEnv {
+			names = append(names, part.Arg)
+		}
+		for _, pattern := range part.Patterns {
+			collect(pattern)
+		}
+	}
+	for _, path := range c.TargetPaths {
+		collect(path)
+	}
+	return names
 }
