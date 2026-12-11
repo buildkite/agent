@@ -354,9 +354,6 @@ func TestAgentShutdownHook(t *testing.T) {
 }
 
 func TestAgentStartRegistrationRejected(t *testing.T) {
-	// Prevent token scrubbing from re-executing the test process.
-	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
-
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -395,25 +392,7 @@ func TestAgentStartRegistrationRejected(t *testing.T) {
 			}))
 			defer server.Close()
 
-			configPath := filepath.Join(t.TempDir(), "buildkite-agent.cfg")
-			if err := os.WriteFile(configPath, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// Clone the command: Run mutates it.
-			cmd := *AgentStartCommand
-			app := &cli.Command{
-				Name:           "buildkite-agent",
-				Commands:       []*cli.Command{&cmd},
-				ExitErrHandler: func(context.Context, *cli.Command, error) {},
-			}
-			err := app.Run(t.Context(), []string{
-				"buildkite-agent", "start",
-				"--config", configPath,
-				"--token", "test-token",
-				"--endpoint", server.URL,
-				"--build-path", t.TempDir(),
-				"--acquire-job", "job-123",
-			})
+			err := runAgentStart(t, server, "", nil, "--token", "test-token", "--acquire-job", "job-123")
 			if err == nil {
 				t.Fatal("agent start succeeded, want registration failure")
 			}
