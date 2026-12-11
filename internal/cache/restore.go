@@ -375,9 +375,13 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	// Extract files
 	archiveInfo, err := c.extractCache(ctx, archiveFile, transferInfo.BytesTransferred, cacheConfig.TargetPaths)
 	if err != nil {
+		err = fmt.Errorf("failed to extract cache: %w", err)
+		if ifEmpty {
+			err = errors.Join(err, removePartialTargets(ctx, cacheConfig.TargetPaths))
+		}
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to extract cache")
-		return result, errors.Join(errRestoreMutatedTargets, fmt.Errorf("failed to extract cache: %w", err))
+		return result, errors.Join(errRestoreMutatedTargets, err)
 	}
 
 	// Populate archive metrics
@@ -832,6 +836,26 @@ func makeTreeWritable(ctx context.Context, clean string) error {
 		return fmt.Errorf("cleanPath: error preparing %q for removal: %w", clean, err)
 	}
 	return nil
+}
+
+// removePartialTargets removes what a failed if-empty extract left in its
+// targets. They were all missing or empty when checked, and a partly filled
+// target would otherwise make every later if-empty restore skip it. It runs
+// even when ctx is cancelled, since a cancelled job is a common cause of a
+// failed extract.
+func removePartialTargets(ctx context.Context, paths []string) error {
+	ctx = context.WithoutCancel(ctx)
+	var errs []error
+	for _, path := range paths {
+		resolved, err := archive.ResolveConfigPath(path)
+		if err == nil {
+			err = cleanPath(ctx, resolved)
+		}
+		if err != nil {
+			errs = append(errs, fmt.Errorf("failed to remove partly restored target %q: %w", path, err))
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // firstPopulatedTarget returns the first configured target path that exists
