@@ -718,6 +718,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		setEnv("BUILDKITE_GIT_SUBMODULES", fmt.Sprint(r.conf.AgentConfiguration.GitSubmodules))
 		setEnv("BUILDKITE_SKIP_CHECKOUT", fmt.Sprint(r.conf.AgentConfiguration.SkipCheckout))
 		setEnv("BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS", fmt.Sprint(r.conf.AgentConfiguration.GitSkipFetchExistingCommits))
+		setEnv("BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD", fmt.Sprint(r.conf.AgentConfiguration.GitCommitVerificationResolveHead))
 		setEnv("BUILDKITE_GIT_FETCH_BASE_BRANCH", cmp.Or(r.conf.AgentConfiguration.GitFetchBaseBranch, job.GitFetchBaseBranchOff))
 		// A zero timeout means no checkout timeout; emit it anyway under strict so
 		// a job-supplied value can't reintroduce one past the agent config.
@@ -733,6 +734,9 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		// This is here now to make it ready for if/when we add skip_checkout to the core app
 		if r.conf.AgentConfiguration.SkipCheckout {
 			setCheckoutEnv("BUILDKITE_SKIP_CHECKOUT", "true")
+		}
+		if r.conf.AgentConfiguration.GitCommitVerificationResolveHead {
+			setCheckoutEnv("BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD", "true")
 		}
 		if r.conf.AgentConfiguration.GitSkipFetchExistingCommits {
 			setCheckoutEnv("BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS", "true")
