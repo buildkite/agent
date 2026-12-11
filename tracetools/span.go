@@ -3,6 +3,7 @@ package tracetools
 import (
 	"context"
 
+	"github.com/buildkite/agent/v4/api"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/codes"
@@ -29,6 +30,17 @@ var noopTracer = noop.NewTracerProvider().Tracer("buildkite-agent")
 // common/repeated setup on the span to keep code a little more DRY. If an
 // unknown tracing backend is specified, it will return a non-recording span.
 func StartSpanFromContext(ctx context.Context, operation, tracingBackend string) (trace.Span, context.Context) {
+	span, ctx := startSpanFromContext(ctx, operation, tracingBackend)
+	return recordJobTiming(ctx, span, operation, nil)
+}
+
+// StartHookSpanFromContext retains bounded hook context separately from customer attributes.
+func StartHookSpanFromContext(ctx context.Context, operation, tracingBackend string, hook api.JobTimingHook) (trace.Span, context.Context) {
+	span, ctx := startSpanFromContext(ctx, operation, tracingBackend)
+	return recordJobTiming(ctx, span, "hook", &hook)
+}
+
+func startSpanFromContext(ctx context.Context, operation, tracingBackend string) (trace.Span, context.Context) {
 	switch tracingBackend {
 	case BackendOpenTelemetry:
 		ctx, span := otel.Tracer("buildkite-agent").Start(ctx, operation)
