@@ -32,6 +32,8 @@ func (s *Server) router() chi.Router {
 
 		r.Put("/workdir", s.setWorkdir)
 
+		r.Post("/cache-saves", s.createCacheSave)
+
 		r.Post("/redact", s.redact)
 		r.Post("/redactions", s.createRedaction)
 

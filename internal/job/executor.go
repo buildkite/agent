@@ -364,6 +364,12 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 			tracetools.RecordError(span, commandErr)
 		}
 
+		// Save caches registered with cache restore --save-on-success, unless
+		// the command or a hook failed.
+		if err := e.cacheSavePhase(ctx, phaseErr == nil); err != nil {
+			phaseErr = err
+		}
+
 		// Only upload artifacts as part of the command phase.
 		// The artifacts might be relevant for debugging job timeouts, so it can
 		// run during the grace period.

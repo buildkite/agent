@@ -72,6 +72,10 @@ type Server struct {
 	// process exits. Guarded by mtx.
 	pendingWorkdir string
 
+	// cacheSaves are the cache saves requested via the /cache-saves endpoint,
+	// for the executor to run if the command succeeds. Guarded by mtx.
+	cacheSaves []CacheSaveRequest
+
 	// promiseFailures coalesces concurrent and repeated promise-failure calls.
 	promiseFailures     *promiseFailureCoordinator
 	reportCapturedError CapturedErrorReporter
@@ -130,6 +134,16 @@ func (s *Server) TakePendingWorkdir() (string, bool) {
 	wd := s.pendingWorkdir
 	s.pendingWorkdir = ""
 	return wd, true
+}
+
+// TakeCacheSaves returns the cache saves requested via the /cache-saves
+// endpoint, in request order, and clears them.
+func (s *Server) TakeCacheSaves() []CacheSaveRequest {
+	s.mtx.Lock()
+	defer s.mtx.Unlock()
+	saves := s.cacheSaves
+	s.cacheSaves = nil
+	return saves
 }
 
 // Start starts the server in a goroutine, returning an error if the server can't be started

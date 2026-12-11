@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strconv"
 	"syscall"
 	"time"
 
@@ -65,6 +66,13 @@ You can also restore specific caches by providing their names:
 
     $ buildkite-agent cache restore --name "node"
 
+With --save-on-success, the job saves the same caches with the same options
+once the command and its post-command hooks succeed, as if
+buildkite-agent cache save ran from the directory restore ran in. A plugin
+then needs no post-command hook to save its caches. This uses the Job API.
+
+    $ buildkite-agent cache restore --name "node" --save-on-success
+
 The cache is retrieved from BUILDKITE_AGENT_CACHE_STORE_URL (or --cache-store-url),
 downloaded directly using the agent's ambient credentials. The registry is
 selected by BUILDKITE_AGENT_CACHE_REGISTRY (or --registry); '~' selects the
@@ -107,6 +115,7 @@ type CacheRestoreConfig struct {
 	APIConfig
 	CacheConfig
 	DownloadTimeout time.Duration `cli:"download-timeout"`
+	SaveOnSuccess   bool          `cli:"save-on-success"`
 }
 
 var CacheRestoreCommand = &cli.Command{
@@ -118,6 +127,10 @@ var CacheRestoreCommand = &cli.Command{
 			Name:    "download-timeout",
 			Usage:   "Shared download-active time limit across selected caches (Go duration; 0 disables)",
 			Sources: cli.EnvVars("BUILDKITE_CACHE_RESTORE_DOWNLOAD_TIMEOUT"),
+		},
+		&cli.BoolFlag{
+			Name:  "save-on-success",
+			Usage: "Save the same caches after the command, if it succeeds",
 		},
 	}),
 	Action: func(ctx context.Context, c *cli.Command) error {
@@ -147,6 +160,15 @@ var CacheRestoreCommand = &cli.Command{
 			return err
 		}
 
+		if cfg.SaveOnSuccess {
+			if err := registerSaveOnSuccess(ctx, cfg, cacheConfigFile); err != nil {
+				if cfg.FailOnError {
+					return err
+				}
+				l.Warnf("%v; continuing without failing the build", err)
+			}
+		}
+
 		// Build cache configuration
 		cacheCfg := cache.Config{
 			Registry:               cfg.Registry,
@@ -167,4 +189,37 @@ var CacheRestoreCommand = &cli.Command{
 		}
 		return nil
 	},
+}
+
+// registerSaveOnSuccess asks the job executor to save the caches this restore
+// selected, with the same options, after the command if it succeeds.
+func registerSaveOnSuccess(ctx context.Context, cfg CacheRestoreConfig, cacheConfigFile string) error {
+	dir, err := os.Getwd()
+	if err != nil {
+		return fmt.Errorf("couldn't register caches to save on success: %w", err)
+	}
+	// Relative to dir, which the executor saves from.
+	args := []string{
+		"--cache-config-file", cacheConfigFile,
+		"--registry", cfg.Registry,
+		"--concurrency", strconv.Itoa(cfg.Concurrency),
+	}
+	if cfg.BucketURL != "" {
+		args = append(args, "--cache-store-url", cfg.BucketURL)
+	}
+	if cfg.FailOnError {
+		args = append(args, "--cache-fail-on-error")
+	}
+	for _, name := range cfg.Names {
+		args = append(args, "--name", name)
+	}
+
+	client, err := jobapi.NewDefaultClient(ctx)
+	if err == nil {
+		err = client.CacheSaveCreate(ctx, dir, args)
+	}
+	if err != nil {
+		return fmt.Errorf("couldn't register caches to save on success through the Job API: %w", err)
+	}
+	return nil
 }
