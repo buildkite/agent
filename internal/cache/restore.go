@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log/slog"
 	"os"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/archive"
+	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/internal/cache/store"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/attribute"
@@ -111,6 +113,21 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 		return result, fmt.Errorf("failed to resolve cache key: %w", err)
 	}
 	result.Key = displayCacheKey(cacheKey)
+
+	ifEmpty := cacheConfig.RestoreMode == configuration.RestoreModeIfEmpty
+	if ifEmpty {
+		populated, err := firstPopulatedTarget(cacheConfig.TargetPaths)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "failed to inspect target path")
+			return result, err
+		}
+		if populated != "" {
+			result.NotRestoredReason = fmt.Sprintf("Cache not restored: target_paths %s is not empty (restore_mode: if-empty)", populated)
+			span.SetStatus(codes.Ok, "cache not restored (target not empty)")
+			return result, nil
+		}
+	}
 
 	span.SetAttributes(
 		attribute.String("cache.id", cacheID),
@@ -327,7 +344,13 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 
 	cleanupStart := time.Now()
 
-	for _, path := range cacheConfig.TargetPaths {
+	// An if-empty target had nothing to remove when checked, and removing it now
+	// could delete files another job sharing it has since written.
+	toClean := cacheConfig.TargetPaths
+	if ifEmpty {
+		toClean = nil
+	}
+	for _, path := range toClean {
 		// Resolve exactly as save/restore matching does.
 		extractedPath, err := archive.ResolveConfigPath(path)
 		if err != nil {
@@ -809,4 +832,40 @@ func makeTreeWritable(ctx context.Context, clean string) error {
 		return fmt.Errorf("cleanPath: error preparing %q for removal: %w", clean, err)
 	}
 	return nil
+}
+
+// firstPopulatedTarget returns the first configured target path that exists
+// and isn't empty: a non-empty file, or a directory with any entry.
+func firstPopulatedTarget(paths []string) (string, error) {
+	for _, path := range paths {
+		resolved, err := archive.ResolveConfigPath(path)
+		if err != nil {
+			return "", fmt.Errorf("failed to resolve target path %q: %w", path, err)
+		}
+		info, err := os.Stat(resolved)
+		switch {
+		case errors.Is(err, fs.ErrNotExist):
+			continue
+		case err != nil:
+			return "", fmt.Errorf("failed to inspect target path %q: %w", path, err)
+		case !info.IsDir():
+			if info.Size() > 0 {
+				return path, nil
+			}
+			continue
+		}
+		dir, err := os.Open(resolved)
+		if err != nil {
+			return "", fmt.Errorf("failed to inspect target path %q: %w", path, err)
+		}
+		_, err = dir.Readdirnames(1)
+		_ = dir.Close()
+		switch {
+		case err == nil:
+			return path, nil
+		case !errors.Is(err, io.EOF):
+			return "", fmt.Errorf("failed to inspect target path %q: %w", path, err)
+		}
+	}
+	return "", nil
 }

@@ -34,6 +34,27 @@ func TestCacheValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "restore_mode if-empty",
+			cache: Cache{
+				Name:        "shared",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"node_modules"},
+				RestoreMode: RestoreModeIfEmpty,
+			},
+			wantErr: false,
+		},
+		{
+			name: "unknown restore_mode",
+			cache: Cache{
+				Name:        "shared",
+				CacheKey:    literalKey,
+				TargetPaths: []string{"node_modules"},
+				RestoreMode: "if_empty",
+			},
+			wantErr: true,
+			errMsg:  `restore_mode "if_empty" is not supported`,
+		},
+		{
 			name: "invalid name with hyphen",
 			cache: Cache{
 				Name:        "node-modules",

@@ -14,7 +14,14 @@ type Cache struct {
 	CacheKey []KeyPart `yaml:"cache_key"`
 	// Target Paths to remove.
 	TargetPaths []string `yaml:"target_paths"`
+	// RestoreMode is empty to replace target_paths on restore, or
+	// RestoreModeIfEmpty.
+	RestoreMode string `yaml:"restore_mode"`
 }
+
+// RestoreModeIfEmpty restores only when every target path is missing or
+// empty, and never deletes anything, so targets can be shared with other jobs.
+const RestoreModeIfEmpty = "if-empty"
 
 // Validate validates the cache configuration and returns an error if invalid.
 func (c Cache) Validate() error {
@@ -62,6 +69,10 @@ func (c Cache) Validate() error {
 			}
 			seen[targetPath] = struct{}{}
 		}
+	}
+
+	if c.RestoreMode != "" && c.RestoreMode != RestoreModeIfEmpty {
+		errors = append(errors, fmt.Sprintf("restore_mode %q is not supported (supported: %s)", c.RestoreMode, RestoreModeIfEmpty))
 	}
 
 	if len(errors) > 0 {
