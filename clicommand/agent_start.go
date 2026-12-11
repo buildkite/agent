@@ -74,6 +74,19 @@ work is done.
 Example:
 
     $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
+
+To register with an OIDC token instead of an agent token, point
+--workload-identity-source at a file holding a token issued for an agent trust
+policy's audience. The agent rereads the file on every registration attempt, so
+the token can rotate:
+
+    $ buildkite-agent start --workload-identity-source file:///var/run/secrets/buildkite/token
+
+On AWS or GCP, the agent can get the token itself, using the AWS credentials or
+GCP service account available to it. Pass the trust policy's URN as the
+audience:
+
+    $ buildkite-agent start --workload-identity-source aws-sts --trust-policy urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>
 `
 
 const pingModePingOnly = "ping-only"
@@ -242,11 +255,13 @@ type AgentStartConfig struct {
 	PingMode string `cli:"ping-mode"`
 
 	// API config
-	DebugHTTP bool   `cli:"debug-http"`
-	TraceHTTP bool   `cli:"trace-http"`
-	Token     string `cli:"token" validate:"required"`
-	Endpoint  string `cli:"endpoint" validate:"required"`
-	NoHTTP2   bool   `cli:"no-http2"`
+	DebugHTTP              bool   `cli:"debug-http"`
+	TraceHTTP              bool   `cli:"trace-http"`
+	Token                  string `cli:"token"`
+	WorkloadIdentitySource string `cli:"workload-identity-source"`
+	TrustPolicy            string `cli:"trust-policy"`
+	Endpoint               string `cli:"endpoint" validate:"required"`
+	NoHTTP2                bool   `cli:"no-http2"`
 }
 
 // checkoutOverrideMode resolves the configured mode, forcing strict when command-eval is off.
@@ -842,6 +857,16 @@ var AgentStartCommand = &cli.Command{
 
 		// API Flags
 		AgentRegisterTokenFlag, // != AgentAccessToken
+		&cli.StringFlag{
+			Name:    "workload-identity-source",
+			Usage:   "Register with a workload identity instead of --token. One of file://PATH, to read an OIDC token issued for an agent trust policy's audience from PATH on every registration attempt; aws-sts, to get one from AWS STS GetWebIdentityToken; or gcp-metadata, to get one from the GCP metadata server. aws-sts and gcp-metadata need --trust-policy",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"),
+		},
+		&cli.StringFlag{
+			Name:    "trust-policy",
+			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_TRUST_POLICY"),
+		},
 		EndpointFlag,
 		NoHTTP2Flag,
 		DebugHTTPFlag,
@@ -909,6 +934,11 @@ var AgentStartCommand = &cli.Command{
 			if !experiments.IsEnabled(ctx, experiments.StartPaused) {
 				return errors.New("--start-paused-timeout-in-minutes requires --experiment=start-paused (BUILDKITE_AGENT_EXPERIMENT=start-paused, config experiment=start-paused); agent will not register")
 			}
+		}
+
+		workloadIdentity, err := workloadIdentitySource(ctx, cfg.Token, cfg.WorkloadIdentitySource, cfg.TrustPolicy)
+		if err != nil {
+			return err
 		}
 
 		// Resolve indirect registration tokens (fd://N from the re-exec
@@ -1441,7 +1471,11 @@ var AgentStartCommand = &cli.Command{
 
 		// Create the API apiClient
 		apiClient := api.NewClient(l, loadAPIClientConfig(cfg, "Token"))
-		client := &core.Client{APIClient: apiClient, Logger: l}
+		var registerClient core.APIClient = apiClient
+		if workloadIdentity != nil {
+			registerClient = workloadIdentityRegisterClient{Client: apiClient, source: workloadIdentity}
+		}
+		client := &core.Client{APIClient: registerClient, Logger: l}
 
 		// The registration request for all agents
 		registerReq := api.AgentRegisterRequest{
