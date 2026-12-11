@@ -174,6 +174,31 @@ func runExec(t *testing.T, apiClient *api.Client, cfg Config, cmd Command) (stdo
 	return o.String(), e.String(), err
 }
 
+// An agent that can't expand ${VAR} reads it as a literal path and discards the
+// entry's files on restore. A templated entry's log must have a name such an
+// agent doesn't look for, or it would replay the log and skip the command.
+func TestRunExec_TemplatedTargetsUseNewLogVersion(t *testing.T) {
+	reg, apiClient, cfg := setupExecTest(t)
+	writeFile(t, "cache.yml", `caches:
+  - name: build
+    cache_key:
+      - { checksum: input.txt }
+    target_paths: ["${OUT_DIR}"]
+`)
+	t.Setenv("OUT_DIR", "out")
+	b := &build{}
+
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if got := len(reg.stores); got != 1 {
+		t.Fatalf("got %d stores, want 1", got)
+	}
+	if got, want := reg.stores[0].TargetPaths, []string{"${OUT_DIR}", ".buildkite-cache-exec-build.v2.log"}; !slices.Equal(got, want) {
+		t.Errorf("saved entry target_paths = %q, want %q", got, want)
+	}
+}
+
 func TestRunExec_MissThenHit(t *testing.T) {
 	reg, apiClient, cfg := setupExecTest(t)
 	b := &build{}

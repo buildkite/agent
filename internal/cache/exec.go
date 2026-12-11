@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,7 +67,13 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	}
 
 	// The format version is in the name, which is part of the entry's address, so a new format never reads old entries.
-	logPath := ".buildkite-cache-exec-" + name + ".v1.log"
+	// Entries with ${VAR} targets use v2: an agent that can't expand them would discard their files but still find a
+	// v1 log, and skip the command without its outputs.
+	logVersion := "v1"
+	if slices.ContainsFunc(cacheConfig.TargetPaths, func(p string) bool { return strings.Contains(p, "${") }) {
+		logVersion = "v2"
+	}
+	logPath := ".buildkite-cache-exec-" + name + "." + logVersion + ".log"
 	cacheConfig.TargetPaths = append(slices.Clone(cacheConfig.TargetPaths), logPath)
 	defer func() { _ = os.Remove(logPath) }()
 
