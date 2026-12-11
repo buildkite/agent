@@ -2,6 +2,7 @@ package cache
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -21,24 +22,23 @@ import (
 	"go.opentelemetry.io/otel/codes"
 )
 
-// errRestoreMutatedTargets marks a restore failure that happened after the
-// target paths were cleaned or extraction had begun, leaving the workspace in a
-// partial state. Unlike a pre-mutation failure it is not equivalent to a cache
-// miss, so it stays fatal even when cache errors are otherwise fail-open —
-// continuing would run the build against half-restored targets.
+// errRestoreMutatedTargets marks a restore whose swap failed and could not be
+// undone, leaving some targets partly restored. Unlike other restore failures
+// it is not equivalent to a cache miss, so it stays fatal even when cache errors
+// are otherwise fail-open: continuing would run the build against half-restored
+// targets.
 var errRestoreMutatedTargets = errors.New("cache restore failed after modifying target paths")
 
-// restoreCleanupError preserves the filesystem cause and fatal mutation marker.
-// ENOTEMPTY is consistent with a concurrent writer, not proof of one: do not
-// retry destructive cleanup or tell the user their original files are intact.
-func restoreCleanupError(configured, resolved string, err error) error {
-	detail := ""
-	if errors.Is(err, syscall.ENOTEMPTY) {
-		detail = "; a directory remained non-empty during cleanup, possibly because another process is writing to the target; use a job-private target or ensure exclusive access for the entire time the cache is in use"
+// concurrentWriterHint explains an ENOTEMPTY or EEXIST from a restore rename or
+// removal. These are consistent with another process writing to the target,
+// not proof of one.
+const concurrentWriterHint = "; possibly another process is writing to the target; use a job-private target or ensure exclusive access for the entire time the cache is in use"
+
+func writerHint(err error) string {
+	if errors.Is(err, syscall.ENOTEMPTY) || errors.Is(err, syscall.EEXIST) {
+		return concurrentWriterHint
 	}
-	return errors.Join(errRestoreMutatedTargets, fmt.Errorf(
-		"failed to clean target_path %q (resolved to %q): %w%s; extraction was not started, but target paths may already have been modified",
-		configured, resolved, err, detail))
+	return ""
 }
 
 // Restore restores a cache from storage by ID.
@@ -47,8 +47,9 @@ func restoreCleanupError(configured, resolved string, err error) error {
 //  1. Validates the cache configuration
 //  2. Checks if the cache exists (tries exact key, then fallback keys)
 //  3. Downloads the cache archive from cloud storage
-//  4. Extracts files to their original paths
-//  5. Cleans up temporary files
+//  4. Extracts every target into a staging path beside it
+//  5. Renames the staged contents into place and removes the old contents
+//  6. Cleans up temporary files
 //
 // If no matching cache is found (including fallback keys), the function returns
 // early with CacheRestored=false. This is not an error condition.
@@ -314,48 +315,49 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 		return result, nil
 	}
 
-	// Reject unsafe mount layouts for every target before cleaning any of them.
-	for _, path := range resolvedTargets {
-		if _, err := cleanupMount(path); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "failed to inspect cache target")
-			return result, fmt.Errorf("failed to inspect cache target %q: %w", path, err)
-		}
-	}
-
-	c.callProgress(cacheID, "cleaning", "Cleaning paths", 0, 0)
-
-	cleanupStart := time.Now()
-
-	for _, path := range cacheConfig.TargetPaths {
-		// Resolve exactly as save/restore matching does.
-		extractedPath, err := archive.ResolveConfigPath(path)
+	// Check every target before changing any of them: reject unsafe mount
+	// layouts and targets that are or contain a protected directory.
+	targets := make([]*stagedTarget, len(resolvedTargets))
+	for i, path := range resolvedTargets {
+		t, err := newStagedTarget(path)
 		if err != nil {
+			removeStaging(ctx, targets)
 			span.RecordError(err)
-			span.SetStatus(codes.Error, "failed to resolve target path")
-			return result, errors.Join(errRestoreMutatedTargets, fmt.Errorf("failed to resolve target path %q: %w", path, err))
+			span.SetStatus(codes.Error, "failed to prepare cache target")
+			return result, fmt.Errorf("failed to prepare cache target %q: %w; target paths were left unchanged", path, err)
 		}
-
-		slog.Debug("cleaning path", "path", path, "extractedPath", extractedPath)
-
-		if err := cleanPath(ctx, extractedPath); err != nil {
-			span.RecordError(err)
-			span.SetStatus(codes.Error, "failed to clean path")
-			return result, restoreCleanupError(path, extractedPath, err)
-		}
+		targets[i] = t
 	}
-
-	cleanupMs := time.Since(cleanupStart).Milliseconds()
 
 	c.callProgress(cacheID, "extracting", "Extracting files from cache", 0, int(transferInfo.BytesTransferred))
 
-	// Extract files
-	archiveInfo, err := c.extractCache(ctx, archiveFile, transferInfo.BytesTransferred, cacheConfig.TargetPaths)
+	// Extract every target into its staging path before replacing any of them,
+	// so an extraction failure leaves all targets as they were.
+	staged := make([]string, len(targets))
+	for i, t := range targets {
+		staged[i] = t.staged
+	}
+	archiveInfo, err := c.extractCache(ctx, archiveFile, transferInfo.BytesTransferred, cacheConfig.TargetPaths, staged)
 	if err != nil {
+		removeStaging(ctx, targets)
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to extract cache")
-		return result, errors.Join(errRestoreMutatedTargets, fmt.Errorf("failed to extract cache: %w", err))
+		return result, fmt.Errorf("failed to extract cache: %w; target paths were left unchanged", err)
 	}
+
+	c.callProgress(cacheID, "cleaning", "Replacing target paths", 0, 0)
+
+	cleanupStart := time.Now()
+	if err := swapTargets(targets); err != nil {
+		if !errors.Is(err, errRestoreMutatedTargets) {
+			removeStaging(ctx, targets)
+		}
+		span.RecordError(err)
+		span.SetStatus(codes.Error, "failed to replace target paths")
+		return result, err
+	}
+	removeOldContents(ctx, targets)
+	cleanupMs := time.Since(cleanupStart).Milliseconds()
 
 	// Populate archive metrics
 	result.Archive = ArchiveMetrics{
@@ -617,8 +619,9 @@ func maybeRefreshRetention(ctx context.Context, blobStore store.Blob, fallback b
 	refresher.RefreshRetention(ctx, key, retention)
 }
 
-// extractCache extracts files from a cache archive
-func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSize int64, paths []string) (*archive.ArchiveInfo, error) {
+// extractCache extracts the contents of each target path in paths to the
+// matching path in staged.
+func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSize int64, paths, staged []string) (*archive.ArchiveInfo, error) {
 	tracer := otel.Tracer("github.com/buildkite/agent/v4/internal/cache")
 	ctx, span := tracer.Start(ctx, "Client.extractCache")
 	defer span.End()
@@ -639,7 +642,7 @@ func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSi
 	defer func() { _ = archiveFileHandle.Close() }()
 
 	// Extract files
-	archiveInfo, err := archive.ExtractFiles(ctx, archiveFileHandle, archiveSize, paths)
+	archiveInfo, err := archive.ExtractFilesTo(ctx, archiveFileHandle, archiveSize, paths, staged)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to extract archive")
@@ -655,11 +658,184 @@ func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSi
 	return archiveInfo, nil
 }
 
-// cleanPath removes a directory tree for a configured cache path, preserving
-// Linux mount roots while removing their contents.
-// It handles Go module cache directories that have 0555 permissions by
-// making them writable before removal.
-func cleanPath(ctx context.Context, dir string) error {
+// stagingPrefix starts the names restore gives the staged and old copies of a
+// target, which sit next to it (or, for a mount root, inside it).
+const stagingPrefix = ".buildkite-cache-"
+
+// rename is os.Rename, replaceable so tests can make a swap fail.
+var rename = os.Rename
+
+// stagedTarget is one target being restored. Its new contents are extracted to
+// staged, then swapTargets renames them into place and the old contents to old.
+// Both are on the target's filesystem, so each step is a single rename.
+type stagedTarget struct {
+	path    string
+	mounted bool
+	staged  string
+	old     string
+}
+
+// newStagedTarget checks that path can be replaced and picks its staging paths,
+// without changing path itself.
+func newStagedTarget(path string) (*stagedTarget, error) {
+	if err := checkRemovable(path); err != nil {
+		return nil, err
+	}
+	mounted, err := cleanupMount(path)
+	if err != nil {
+		return nil, err
+	}
+	t := &stagedTarget{path: path, mounted: mounted}
+	if !mounted {
+		// Beside the target, never in $TMPDIR: rename can't cross filesystems.
+		t.staged = filepath.Join(filepath.Dir(path), stagingPrefix+"new-"+rand.Text())
+		t.old = filepath.Join(filepath.Dir(path), stagingPrefix+"old-"+rand.Text())
+		return t, nil
+	}
+	// A mount root can't be renamed, and nothing can be renamed into it from
+	// outside, so stage inside it and swap its children instead.
+	if t.staged, err = os.MkdirTemp(path, stagingPrefix+"new-"); err != nil {
+		return nil, err
+	}
+	if t.old, err = os.MkdirTemp(path, stagingPrefix+"old-"); err != nil {
+		_ = os.Remove(t.staged)
+		return nil, err
+	}
+	return t, nil
+}
+
+// swap moves the target's old contents to t.old and its staged contents into
+// place, recording each rename through move.
+func (t *stagedTarget) swap(move func(from, to string) error) error {
+	if !t.mounted {
+		for _, m := range [][2]string{{t.path, t.old}, {t.staged, t.path}} {
+			if _, err := os.Lstat(m[0]); errors.Is(err, fs.ErrNotExist) {
+				continue // no old contents, or nothing for this target in the archive
+			} else if err != nil {
+				return err
+			}
+			if err := move(m[0], m[1]); err != nil {
+				return err
+			}
+		}
+		return nil
+	}
+
+	// The archive may hold a file or symlink at this target, which extraction
+	// put in place of the staging dir. Check before Chmod, which follows symlinks.
+	if info, err := os.Lstat(t.staged); err != nil {
+		return err
+	} else if !info.IsDir() {
+		return fmt.Errorf("cache holds a file or symlink, not a directory, for mount point %q", t.path)
+	}
+	// Extraction may have given the staging dir the archived root's mode, and
+	// entries can only be renamed out of a writable directory.
+	if err := os.Chmod(t.staged, 0o700); err != nil {
+		return err
+	}
+	newEntries, err := os.ReadDir(t.staged)
+	if err != nil {
+		return err
+	}
+	oldEntries, err := os.ReadDir(t.path)
+	if err != nil {
+		return err
+	}
+	for _, e := range oldEntries {
+		if p := filepath.Join(t.path, e.Name()); p != t.staged && p != t.old {
+			if err := move(p, filepath.Join(t.old, e.Name())); err != nil {
+				return err
+			}
+		}
+	}
+	for _, e := range newEntries {
+		if err := move(filepath.Join(t.staged, e.Name()), filepath.Join(t.path, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// swapTargets swaps every target only after all of them were extracted. The
+// swaps are not atomic as a group, so if a rename fails it renames everything
+// back in reverse order, leaving each target with its old contents. Only if
+// that also fails does it return errRestoreMutatedTargets.
+func swapTargets(targets []*stagedTarget) error {
+	var done [][2]string
+	move := func(from, to string) error {
+		if err := rename(from, to); err != nil {
+			return err
+		}
+		done = append(done, [2]string{from, to})
+		return nil
+	}
+	var err error
+	for _, t := range targets {
+		if err = t.swap(move); err != nil {
+			break
+		}
+	}
+	if err == nil {
+		return nil
+	}
+
+	var undoErrs []error
+	for i := len(done) - 1; i >= 0; i-- {
+		if uerr := rename(done[i][1], done[i][0]); uerr != nil {
+			undoErrs = append(undoErrs, uerr)
+		}
+	}
+	if len(undoErrs) == 0 {
+		return fmt.Errorf("failed to replace target paths: %w%s; target paths were left unchanged", err, writerHint(err))
+	}
+	undoErr := errors.Join(undoErrs...)
+	return errors.Join(errRestoreMutatedTargets, fmt.Errorf(
+		"failed to replace target paths: %w; moving the original contents back also failed, so target paths may be partly restored: %w%s",
+		err, undoErr, writerHint(undoErr)))
+}
+
+// removeStaging removes what restore created for targets that were not
+// swapped. It runs even when ctx is cancelled so it doesn't leave copies behind.
+func removeStaging(ctx context.Context, targets []*stagedTarget) {
+	ctx = context.WithoutCancel(ctx)
+	for _, t := range targets {
+		if t == nil {
+			continue
+		}
+		paths := []string{t.staged}
+		if t.mounted {
+			paths = append(paths, t.old)
+		}
+		for _, p := range paths {
+			if err := cleanPath(ctx, p); err != nil {
+				slog.Warn("failed to remove cache staging path; the target itself was not changed", "path", p, "err", err)
+			}
+		}
+	}
+}
+
+// removeOldContents deletes each target's old contents after a successful
+// swap. The restore has already succeeded, so failures are only warnings.
+func removeOldContents(ctx context.Context, targets []*stagedTarget) {
+	ctx = context.WithoutCancel(ctx)
+	for _, t := range targets {
+		paths := []string{t.old}
+		if t.mounted {
+			paths = append(paths, t.staged)
+		}
+		for _, p := range paths {
+			if err := cleanPath(ctx, p); err != nil {
+				slog.Warn("cache restored, but failed to remove the previous contents of the target"+writerHint(err),
+					"target", t.path, "path", p, "err", err)
+			}
+		}
+	}
+}
+
+// checkRemovable refuses paths restore must never remove: degenerate
+// spellings, drive and share roots, and anything that is or contains the
+// working directory, the home directory, or the filesystem root.
+func checkRemovable(dir string) error {
 	if dir == "" {
 		return fmt.Errorf("cleanPath: empty directory path")
 	}
@@ -681,9 +857,8 @@ func cleanPath(ctx context.Context, dir string) error {
 			return fmt.Errorf("cleanPath: refusing to remove volume root %q", clean)
 		}
 	}
-	mounted := false
-	// A final symlink is only unlinked by RemoveAll, so the guards below run only
-	// for a real (non-symlink) target; os.Lstat doesn't dereference it.
+	// A final symlink is only unlinked or renamed, never followed, so the
+	// guard runs only for a real (non-symlink) target.
 	if lstat, err := os.Lstat(clean); err == nil && lstat.Mode()&os.ModeSymlink == 0 {
 		// Refuse if the target is, or is an ancestor of, a protected dir (cwd,
 		// home, root) — removing it would delete that dir too. By file identity,
@@ -693,44 +868,29 @@ func cleanPath(ctx context.Context, dir string) error {
 				return fmt.Errorf("cleanPath: refusing to remove %q (it is or contains protected directory %q)", clean, p)
 			}
 		}
+	}
+	return nil
+}
 
-		// Module cache has 0555 directories; make them writable before removal.
-		if lstat.IsDir() {
-			var err error
-			mounted, err = cleanupMount(clean)
-			if err != nil {
-				return err
-			}
-			if err := makeTreeWritable(ctx, clean); err != nil {
-				return err
-			}
+// cleanPath removes a directory tree, file, or symlink. It handles Go module
+// cache directories that have 0555 permissions by making them writable before
+// removal.
+func cleanPath(ctx context.Context, dir string) error {
+	if err := checkRemovable(dir); err != nil {
+		return err
+	}
+	clean := filepath.Clean(dir)
+
+	// Module cache has 0555 directories; make them writable before removal.
+	if lstat, err := os.Lstat(clean); err == nil && lstat.IsDir() {
+		if err := makeTreeWritable(ctx, clean); err != nil {
+			return err
 		}
 	}
 
 	// Check context again before potentially long RemoveAll
 	if ctx.Err() != nil {
 		return ctx.Err()
-	}
-
-	if mounted {
-		root, err := os.OpenRoot(clean)
-		if err != nil {
-			return fmt.Errorf("cleanPath: open mounted target %q: %w", clean, err)
-		}
-		defer func() { _ = root.Close() }()
-		entries, err := fs.ReadDir(root.FS(), ".")
-		if err != nil {
-			return fmt.Errorf("cleanPath: read mounted target %q: %w", clean, err)
-		}
-		for _, entry := range entries {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
-			if err := root.RemoveAll(entry.Name()); err != nil {
-				return fmt.Errorf("cleanPath: remove contents of mounted target %q: %w", clean, err)
-			}
-		}
-		return nil
 	}
 
 	if err := os.RemoveAll(clean); err != nil {

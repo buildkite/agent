@@ -18,7 +18,6 @@ import (
 	"runtime"
 	"strings"
 	"sync/atomic"
-	"syscall"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -91,45 +90,6 @@ func TestDownloadCacheLocalArchiveAndCleanup(t *testing.T) {
 			entries, err := os.ReadDir(tempRoot)
 			if err != nil || len(entries) != 0 {
 				t.Fatalf("failed download left temporary files: %v, %v", entries, err)
-			}
-		})
-	}
-}
-
-func TestRestoreCleanupError(t *testing.T) {
-	for _, tc := range []struct {
-		name           string
-		cause          error
-		wantWriterHint bool
-	}{
-		{"non-empty directory", syscall.ENOTEMPTY, true},
-		{"permission denied", os.ErrPermission, false},
-		{"canceled", context.Canceled, false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			pathErr := &os.PathError{Op: "unlinkat", Path: "/shared/go-cache/76", Err: tc.cause}
-			// Match cleanPath's wrapping; detection must use errors.Is rather
-			// than a direct errno assertion or platform-dependent error text.
-			err := restoreCleanupError("~/go-cache", "/shared/go-cache", fmt.Errorf("cleanPath: %w", pathErr))
-			for _, text := range []string{"~/go-cache", "/shared/go-cache", pathErr.Error(), "extraction was not started", "may already have been modified"} {
-				if !strings.Contains(err.Error(), text) {
-					t.Errorf("error %q should contain %q", err, text)
-				}
-			}
-			for _, text := range []string{"possibly because another process", "job-private target", "exclusive access for the entire time"} {
-				if got := strings.Contains(err.Error(), text); got != tc.wantWriterHint {
-					t.Errorf("error contains %q = %v, want %v: %v", text, got, tc.wantWriterHint, err)
-				}
-			}
-			var gotPathErr *os.PathError
-			if !errors.Is(err, tc.cause) || !errors.As(err, &gotPathErr) || gotPathErr != pathErr {
-				t.Fatalf("filesystem cause was lost: %v", err)
-			}
-			mock := &mockCacheClient{restoreFunc: func(context.Context, string) (RestoreResult, error) {
-				return RestoreResult{}, err
-			}}
-			if got := restoreWithClient(t.Context(), logger.Discard, mock, []string{"cache"}, 1, false); !errors.Is(got, errRestoreMutatedTargets) {
-				t.Fatalf("cleanup failure must stay fatal when fail-open: %v", got)
 			}
 		})
 	}
@@ -1078,8 +1038,11 @@ func TestRestoreDownloadTimeoutDoesNotLimitExtraction(t *testing.T) {
 					if !errors.Is(err, context.Canceled) {
 						t.Fatalf("extraction job cancellation = %v", err)
 					}
-					if _, err := os.Stat("out/file"); !errors.Is(err, os.ErrNotExist) {
-						t.Fatalf("target should not be extracted after job cancellation: stat error = %v", err)
+					if got := readFile(t, "out/file"); got != "original" {
+						t.Fatalf("job cancellation during extraction changed the target: %q", got)
+					}
+					if entries, err := os.ReadDir("."); err != nil || len(entries) != 1 {
+						t.Fatalf("staging copies left after job cancellation: %v, %v", entries, err)
 					}
 					return
 				}
