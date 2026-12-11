@@ -71,6 +71,10 @@ type Executor struct {
 	// Only a successful ancestry check sets this, not a skipped or unavailable check.
 	commitVerified bool
 
+	// The job's Git snapshot restore, which the save after checkout completes.
+	// Nil when no snapshot was restored or seeded.
+	gitSnapshot *gitSnapshot
+
 	// Whether keyscan should be skipped for the primary repository because its
 	// SSH URL is rewritten to HTTPS. Plugins and submodules still use SSHKeyscan.
 	skipRepositorySSHKeyscan bool
