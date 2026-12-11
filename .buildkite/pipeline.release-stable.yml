@@ -108,13 +108,15 @@ steps:
 
   - group: ":docker: Publish Docker Images"
     steps:
-      - name: ":docker: Publish Docker Images to {{matrix.registry}}"
-        key: publish-docker-images
+      # Docker Hub has its own step so the Namespace overlay trigger can
+      # depend on it alone.
+      - name: ":docker: Publish Docker Images to docker.io"
+        key: publish-docker-hub-images
         command: ".buildkite/steps/publish-docker-images.sh"
         env:
           CODENAME: "stable"
-          REGISTRY: "{{matrix.registry}}"
-        plugins:
+          REGISTRY: "docker.io"
+        plugins: &docker_publish_plugins
           - aws-assume-role-with-web-identity#v1.4.0:
               role-arn: arn:aws:iam::032379705303:role/pipeline-buildkite-agent-release-stable
               session-tags:
@@ -125,10 +127,16 @@ steps:
           - ecr#v2.7.0:
               login: true
               account-ids: "445615400570"
+
+      - name: ":docker: Publish Docker Images to {{matrix.registry}}"
+        command: ".buildkite/steps/publish-docker-images.sh"
+        env:
+          CODENAME: "stable"
+          REGISTRY: "{{matrix.registry}}"
+        plugins: *docker_publish_plugins
         matrix:
           setup:
             registry:
-              - docker.io
               - ghcr.io
               - packages.buildkite.com
           adjustments:
@@ -154,12 +162,12 @@ steps:
           account-ids: "445615400570"
       - docker#v5.14.0: *release_tools
 
-  # The overlay build consumes the GitHub release and the docker.io images.
-  # Soft-failed like the trigger it uploads, as the agent release is already
-  # complete.
+  # The overlay build consumes the GitHub release (macOS) and the docker.io
+  # images (Linux). Soft-failed like the trigger it uploads, as the agent
+  # release is already complete.
   - name: ":pipeline: Upload Namespace agent overlay image trigger"
     depends_on:
       - github-release
-      - publish-docker-images
+      - publish-docker-hub-images
     command: ".buildkite/steps/trigger-namespace-agent-overlay-image.sh"
     soft_fail: true
