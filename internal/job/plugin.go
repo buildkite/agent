@@ -380,13 +380,20 @@ func (e *Executor) executePluginHook(ctx context.Context, name string, checkouts
 			e.shell.Warningf("Error configuring plugin environment: %s", err)
 		}
 
+		var pluginIndex *int
+		if len(e.jobTimingPluginIndices) > 0 {
+			if index := slices.Index(e.plugins, p.Plugin); index >= 0 && index < len(e.jobTimingPluginIndices) {
+				pluginIndex = &e.jobTimingPluginIndices[index]
+			}
+		}
 		if err := e.executeHook(ctx, HookConfig{
-			Scope:      HookScopePlugin,
-			Name:       name,
-			Path:       hookPath,
-			Env:        envMap,
-			PluginName: p.DisplayName(),
-			PluginID:   p.Plugin.Name(),
+			Scope:       HookScopePlugin,
+			Name:        name,
+			Path:        hookPath,
+			Env:         envMap,
+			PluginName:  p.DisplayName(),
+			PluginID:    p.Plugin.Name(),
+			PluginIndex: pluginIndex,
 			SpanAttributes: map[string]string{
 				"plugin.name":        p.Plugin.Name(),
 				"plugin.version":     p.Version,

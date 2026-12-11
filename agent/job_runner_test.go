@@ -172,7 +172,7 @@ func TestRemoveKubernetesPlugin(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			got, err := removeKubernetesPlugin([]byte(test.in))
+			got, _, err := removeKubernetesPlugin([]byte(test.in))
 			if err != nil {
 				t.Fatalf("removeKubernetesPlugin(%q) error = %v", test.in, err)
 			}

@@ -145,6 +145,7 @@ type AgentStartConfig struct {
 	LogFormat            string   `cli:"log-format"`
 	WriteJobLogsToStdout bool     `cli:"write-job-logs-to-stdout"`
 	JobLogsOTLP          bool     `cli:"job-logs-otlp"`
+	NoJobTimings         bool     `cli:"no-job-timings"`
 	DisableWarningsFor   []string `cli:"disable-warnings-for" normalize:"list"`
 
 	BuildPath            string   `cli:"build-path" normalize:"filepath" validate:"required"`
@@ -295,6 +296,10 @@ func (asc AgentStartConfig) Features(ctx context.Context) []string {
 	// the registration response (design:
 	// https://linear.app/buildkite/issue/A-1641).
 	features = append(features, "control-plane-otlp-tracing", "control-plane-otlp-job-logs")
+
+	if !asc.NoJobTimings {
+		features = append(features, "job-timings")
+	}
 
 	if asc.DisconnectAfterJob {
 		features = append(features, "disconnect-after-job")
@@ -494,6 +499,7 @@ var AgentStartCommand = &cli.Command{
 			Usage:   "Export job logs directly as OpenTelemetry log records using the OTEL_EXPORTER_OTLP_LOGS_* / OTEL_EXPORTER_OTLP_* environment configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_JOB_LOGS_OTLP"),
 		},
+		NoJobTimingsFlag,
 		&cli.StringFlag{
 			Name:    "shell",
 			Value:   DefaultShell(),
@@ -1255,6 +1261,7 @@ var AgentStartCommand = &cli.Command{
 			JobLogPath:                              cfg.JobLogPath,
 			WriteJobLogsToStdout:                    cfg.WriteJobLogsToStdout,
 			JobLogsOTLP:                             cfg.JobLogsOTLP,
+			NoJobTimings:                            cfg.NoJobTimings,
 			LogFormat:                               cfg.LogFormat,
 			Shell:                                   cfg.Shell,
 			HooksShell:                              cfg.HooksShell,
