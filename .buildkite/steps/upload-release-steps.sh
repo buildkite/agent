@@ -43,12 +43,6 @@ trigger_step() {
 YAML
 }
 
-wait_step() {
-  cat <<YAML
-  - wait
-YAML
-}
-
 edge_steps_yaml() {
   echo "steps:"
 
@@ -72,7 +66,7 @@ edge_steps_yaml() {
 }
 
 output_steps_yaml() {
-  wait_step
+  echo "steps:"
 
   case "${agent_version}" in
     *alpha*|*beta*|*rc*)
