@@ -81,6 +81,12 @@ policy's audience. The agent rereads the file on every registration attempt, so
 the token can rotate:
 
     $ buildkite-agent start --workload-identity-source file:///var/run/secrets/buildkite/token
+
+On AWS or GCP, the agent can get the token itself, using the AWS credentials or
+GCP service account available to it. Pass the trust policy's URN as the
+audience:
+
+    $ buildkite-agent start --workload-identity-source aws-sts --trust-policy urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>
 `
 
 const pingModePingOnly = "ping-only"
@@ -253,6 +259,7 @@ type AgentStartConfig struct {
 	TraceHTTP              bool   `cli:"trace-http"`
 	Token                  string `cli:"token"`
 	WorkloadIdentitySource string `cli:"workload-identity-source"`
+	TrustPolicy            string `cli:"trust-policy"`
 	Endpoint               string `cli:"endpoint" validate:"required"`
 	NoHTTP2                bool   `cli:"no-http2"`
 }
@@ -852,8 +859,13 @@ var AgentStartCommand = &cli.Command{
 		AgentRegisterTokenFlag, // != AgentAccessToken
 		&cli.StringFlag{
 			Name:    "workload-identity-source",
-			Usage:   "Register with a workload identity instead of --token. Use file://PATH to read an OIDC token, issued for an agent trust policy's audience, from PATH on every registration attempt",
+			Usage:   "Register with a workload identity instead of --token. One of file://PATH, to read an OIDC token issued for an agent trust policy's audience from PATH on every registration attempt; aws-sts, to get one from AWS STS GetWebIdentityToken; or gcp-metadata, to get one from the GCP metadata server. aws-sts and gcp-metadata need --trust-policy",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"),
+		},
+		&cli.StringFlag{
+			Name:    "trust-policy",
+			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_TRUST_POLICY"),
 		},
 		EndpointFlag,
 		NoHTTP2Flag,
@@ -924,7 +936,7 @@ var AgentStartCommand = &cli.Command{
 			}
 		}
 
-		workloadIdentityPath, err := workloadIdentityTokenPath(cfg.Token, cfg.WorkloadIdentitySource)
+		workloadIdentity, err := workloadIdentitySource(ctx, cfg.Token, cfg.WorkloadIdentitySource, cfg.TrustPolicy)
 		if err != nil {
 			return err
 		}
@@ -1460,8 +1472,8 @@ var AgentStartCommand = &cli.Command{
 		// Create the API apiClient
 		apiClient := api.NewClient(l, loadAPIClientConfig(cfg, "Token"))
 		var registerClient core.APIClient = apiClient
-		if workloadIdentityPath != "" {
-			registerClient = workloadIdentityRegisterClient{Client: apiClient, tokenPath: workloadIdentityPath}
+		if workloadIdentity != nil {
+			registerClient = workloadIdentityRegisterClient{Client: apiClient, source: workloadIdentity}
 		}
 		client := &core.Client{APIClient: registerClient, Logger: l}
 

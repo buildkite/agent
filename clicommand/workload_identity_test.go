@@ -23,7 +23,7 @@ func runAgentStart(t *testing.T, server *httptest.Server, config string, env map
 
 	// Start from an unset credential environment. This also prevents token
 	// scrubbing from re-executing the test process.
-	for _, key := range []string{"BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"} {
+	for _, key := range []string{"BUILDKITE_AGENT_TOKEN", "BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE", "BUILDKITE_AGENT_TRUST_POLICY"} {
 		t.Setenv(key, "")
 		if err := os.Unsetenv(key); err != nil {
 			t.Fatal(err)
@@ -60,6 +60,7 @@ func runAgentStart(t *testing.T, server *httptest.Server, config string, env map
 }
 
 func TestAgentStartWorkloadIdentityCredentials(t *testing.T) {
+	const trustPolicy = "urn:buildkite:agent:organization:b58a0a6a-587e-4057-bfc5-d4a68b95b3c0:trust-policy:01a23004-ccf9-7e82-b151-b097e6a7d42e"
 	tokenFile := filepath.Join(t.TempDir(), "token")
 	if err := os.WriteFile(tokenFile, []byte("header.payload.signature"), 0o600); err != nil {
 		t.Fatal(err)
@@ -76,8 +77,12 @@ func TestAgentStartWorkloadIdentityCredentials(t *testing.T) {
 		{name: "both flags", args: []string{"--token", "abc", "--workload-identity-source", "file://" + tokenFile}, want: "can't be used together"},
 		{name: "token config and identity env", config: "token=abc", env: map[string]string{"BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE": "file://" + tokenFile}, want: "can't be used together"},
 		{name: "token file and identity config", args: []string{"--token", "file://" + tokenFile}, config: "workload-identity-source=file://" + tokenFile, want: "can't be used together"},
-		{name: "unsupported source", args: []string{"--workload-identity-source", "aws-sts"}, want: `only file://PATH is supported`},
-		{name: "empty path", args: []string{"--workload-identity-source", "file://"}, want: `only file://PATH is supported`},
+		{name: "unknown source", args: []string{"--workload-identity-source", "azure"}, want: `use file://PATH, aws-sts or gcp-metadata`},
+		{name: "empty path", args: []string{"--workload-identity-source", "file://"}, want: `give the token file's path`},
+		{name: "source without trust policy", args: []string{"--workload-identity-source", "aws-sts"}, want: "needs --trust-policy"},
+		{name: "source with malformed trust policy", args: []string{"--workload-identity-source", "gcp-metadata", "--trust-policy", "urn:buildkite:agent:organization:abc"}, want: "isn't an agent trust policy URN"},
+		{name: "trust policy with token", args: []string{"--token", "abc"}, env: map[string]string{"BUILDKITE_AGENT_TRUST_POLICY": trustPolicy}, want: "only applies to --workload-identity-source aws-sts or gcp-metadata"},
+		{name: "trust policy with file", args: []string{"--workload-identity-source", "file://" + tokenFile}, config: "trust-policy=" + trustPolicy, want: "the token's issuer sets its audience"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
