@@ -113,25 +113,27 @@ var protectedEnv = map[string]protection{
 // Locking matters because git is riddled with shell injections, so letting a job
 // set git flags would otherwise be a way to bypass protections like
 // no-command-eval (which is why disabling command-eval forces the mode to
-// strict). BUILDKITE_GIT_COMMIT_VERIFICATION ("strict", "fail-closed", "off") and
+// strict). BUILDKITE_GIT_COMMIT_VERIFICATION ("strict", "fail-closed", "off"),
+// BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD (a boolean) and
 // BUILDKITE_GIT_FETCH_BASE_BRANCH ("off", "optimistic", "strict") are enums, not
 // injection vectors, but the backend exposes them under `checkout:` alongside the
 // flag vars, so they're governed by the mode too: only none lets the backend job
 // env and secrets select those modes, matching the other checkout settings. Vars here must not also appear in protectedEnv; the two maps are
 // disjoint.
 var checkoutOverrideScope = map[string]struct{}{
-	"BUILDKITE_GIT_CHECKOUT_FLAGS":              {},
-	"BUILDKITE_GIT_CHECKOUT_TIMEOUT":            {},
-	"BUILDKITE_GIT_CLEAN_FLAGS":                 {},
-	"BUILDKITE_GIT_CLONE_FLAGS":                 {},
-	"BUILDKITE_GIT_COMMIT_VERIFICATION":         {},
-	"BUILDKITE_GIT_FETCH_BASE_BRANCH":           {},
-	"BUILDKITE_GIT_FETCH_FLAGS":                 {},
-	"BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS": {},
-	"BUILDKITE_GIT_SPARSE_CHECKOUT_MODE":        {},
-	"BUILDKITE_GIT_SPARSE_CHECKOUT_PATHS":       {},
-	"BUILDKITE_GIT_SUBMODULES":                  {},
-	"BUILDKITE_SKIP_CHECKOUT":                   {},
+	"BUILDKITE_GIT_CHECKOUT_FLAGS":                   {},
+	"BUILDKITE_GIT_CHECKOUT_TIMEOUT":                 {},
+	"BUILDKITE_GIT_CLEAN_FLAGS":                      {},
+	"BUILDKITE_GIT_CLONE_FLAGS":                      {},
+	"BUILDKITE_GIT_COMMIT_VERIFICATION":              {},
+	"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD": {},
+	"BUILDKITE_GIT_FETCH_BASE_BRANCH":                {},
+	"BUILDKITE_GIT_FETCH_FLAGS":                      {},
+	"BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS":      {},
+	"BUILDKITE_GIT_SPARSE_CHECKOUT_MODE":             {},
+	"BUILDKITE_GIT_SPARSE_CHECKOUT_PATHS":            {},
+	"BUILDKITE_GIT_SUBMODULES":                       {},
+	"BUILDKITE_SKIP_CHECKOUT":                        {},
 }
 
 // checkoutJobEnvFromJobFloor lists the checkout-scoped vars whose backend job env

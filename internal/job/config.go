@@ -154,6 +154,10 @@ type ExecutorConfig struct {
 	// Controls git commit verification behavior
 	GitCommitVerification string `env:"BUILDKITE_GIT_COMMIT_VERIFICATION"`
 
+	// In fail-closed mode, pin a HEAD commit to the tip of the build's branch and
+	// verify that, instead of failing the build because verification was skipped
+	GitCommitVerificationResolveHead bool `env:"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD"`
+
 	// Config key=value pairs to pass to "git" when submodule init commands are invoked
 	GitSubmoduleCloneConfig []string `env:"BUILDKITE_GIT_SUBMODULE_CLONE_CONFIG"`
 

@@ -945,6 +945,19 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS"},
 		},
 		{
+			name:    "strict_locks_commit_verification_resolve_head_to_agent_config",
+			varName: "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD",
+			jobEnv: map[string]string{
+				"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD": "true",
+			},
+			agentCfg: agent.AgentConfiguration{
+				GitCommitVerificationResolveHead: false,
+				CheckoutOverrideMode:             env.CheckoutOverrideStrict,
+			},
+			wantEnvValue:       "false",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD"},
+		},
+		{
 			name:    "none_allows_job_env_to_override_skip_fetch_existing_commits",
 			varName: "BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS",
 			jobEnv: map[string]string{
