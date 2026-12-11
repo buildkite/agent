@@ -1,6 +1,4 @@
 steps:
-  - wait
-
   - name: ":s3: Upload Binaries to S3"
     command: ".buildkite/steps/publish-to-s3.sh"
     env:
@@ -111,6 +109,7 @@ steps:
   - group: ":docker: Publish Docker Images"
     steps:
       - name: ":docker: Publish Docker Images to {{matrix.registry}}"
+        key: publish-docker-images
         command: ".buildkite/steps/publish-docker-images.sh"
         env:
           CODENAME: "stable"
@@ -136,9 +135,8 @@ steps:
             - with: { registry: "packages.buildkite.com" }
               soft_fail: true
 
-  - wait
-
   - name: ":beer: Publish Homebrew Package"
+    depends_on: github-release
     command: ".buildkite/steps/release-homebrew.sh"
     artifact_paths: "pkg/*.rb;pkg/*.json"
     env:
@@ -156,9 +154,12 @@ steps:
           account-ids: "445615400570"
       - docker#v5.14.0: *release_tools
 
-  # Runs after the wait above, so the GitHub release and Docker Hub images that
-  # the overlay build consumes have been published. Soft-failed like the
-  # trigger it uploads, as the agent release is already complete.
+  # The overlay build consumes the GitHub release and the docker.io images.
+  # Soft-failed like the trigger it uploads, as the agent release is already
+  # complete.
   - name: ":pipeline: Upload Namespace agent overlay image trigger"
+    depends_on:
+      - github-release
+      - publish-docker-images
     command: ".buildkite/steps/trigger-namespace-agent-overlay-image.sh"
     soft_fail: true
