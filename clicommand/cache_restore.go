@@ -41,8 +41,9 @@ or set restore_mode: if-empty on the cache. That restores only when every target
 is missing or empty, and skips removing the targets first, so a directory another
 job has already filled is left as it is. Two jobs that both find a target empty
 can still extract into it at once, and each replaces any file the other has
-already written. If an if-empty extract fails partway, it removes its targets
-again, so the next restore doesn't skip a partly filled one.
+already written. An if-empty restore never removes its targets, even when it
+fails partway, so a target left partly filled is skipped by later if-empty
+restores until it's emptied.
 
 Cleanup is not transactional. If cleanup fails, extraction for that cache does
 not start, but target paths may already have been modified. These failures remain

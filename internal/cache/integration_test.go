@@ -1153,62 +1153,6 @@ func TestCacheIntegration_RestoreModeIfEmpty(t *testing.T) {
 	}
 }
 
-// A failed if-empty extract removes what it wrote, so the next if-empty restore
-// doesn't find a partly filled target and skip it.
-func TestCacheIntegration_RestoreModeIfEmptyRemovesPartialRestore(t *testing.T) {
-	first := filepath.Join(t.TempDir(), "first")
-	second := filepath.Join(t.TempDir(), "second")
-	storagePath := filepath.ToSlash(t.TempDir())
-	if !strings.HasPrefix(storagePath, "/") {
-		storagePath = "/" + storagePath // file:///C:/... on Windows
-	}
-	c := &client{
-		api: newMockAPIClient("local_file"), registry: "~", format: "zip",
-		bucketURL: (&url.URL{Scheme: "file", Path: storagePath}).String(),
-		caches: []configuration.Cache{{
-			Name: "test-cache", TargetPaths: []string{first, second},
-			CacheKey:    []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "partial-restore"}},
-			RestoreMode: configuration.RestoreModeIfEmpty,
-		}},
-	}
-	for _, dir := range []string{first, second} {
-		if err := os.WriteFile(filepath.Join(mkdir(t, dir), "data"), []byte("saved"), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if _, err := c.Save(t.Context(), "test-cache"); err != nil {
-		t.Fatal(err)
-	}
-
-	// The first target is missing. The second is an empty file, which counts as
-	// empty but can't hold the saved directory, so extraction fails after the
-	// first target has been written.
-	for _, dir := range []string{first, second} {
-		if err := os.RemoveAll(dir); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.WriteFile(second, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := c.Restore(t.Context(), "test-cache"); !errors.Is(err, errRestoreMutatedTargets) {
-		t.Fatalf("Restore with a blocked target error = %v, want errRestoreMutatedTargets", err)
-	}
-	for _, path := range []string{first, second} {
-		if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("target %s should be removed after the failed restore, stat err = %v", path, err)
-		}
-	}
-
-	result, err := c.Restore(t.Context(), "test-cache")
-	if err != nil || !result.CacheRestored {
-		t.Fatalf("Restore after the failure = %+v, %v; want restored", result, err)
-	}
-	if content, err := os.ReadFile(filepath.Join(first, "data")); err != nil || string(content) != "saved" {
-		t.Errorf("restored content = %q, %v; want %q", content, err, "saved")
-	}
-}
-
 // A cleanup failure after an earlier target was removed must not extract a
 // partial cache or become a harmless miss. Use a protected target to force a
 // deterministic failure rather than racing filesystem operations in CI.
