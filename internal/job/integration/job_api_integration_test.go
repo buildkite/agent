@@ -177,7 +177,7 @@ func TestCacheSavesRunAfterSuccessfulCommand(t *testing.T) {
 			tester.ExpectGlobalHook("pre-command").Once().AndCallFunc(func(c *bintest.Call) {
 				client, err := jobapi.NewClient(mainCtx, c.GetEnv("BUILDKITE_AGENT_JOB_API_SOCKET"), c.GetEnv("BUILDKITE_AGENT_JOB_API_TOKEN"))
 				if err == nil {
-					err = client.CacheSaveCreate(mainCtx, saveDir, []string{"--name", "go_modules"})
+					err = client.CacheSaveCreate(mainCtx, saveDir, []string{"--name", "go_modules"}, map[string]string{"CACHE_VERSION": "v1"})
 				}
 				if err != nil {
 					t.Errorf("CacheSaveCreate() error = %v", err)
@@ -202,6 +202,9 @@ func TestCacheSavesRunAfterSuccessfulCommand(t *testing.T) {
 				save.Once().AndCallFunc(func(c *bintest.Call) {
 					if c.Dir != saveDir {
 						t.Errorf("cache save ran in %q, want %q", c.Dir, saveDir)
+					}
+					if got := c.GetEnv("CACHE_VERSION"); got != "v1" {
+						t.Errorf("cache save ran with CACHE_VERSION=%q, want %q", got, "v1")
 					}
 					c.Exit(0)
 				})

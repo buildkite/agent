@@ -33,6 +33,10 @@ func (e *Executor) cacheSavePhase(ctx context.Context, hooksSucceeded bool) (err
 			e.shell.Warningf("Not saving caches requested with --save-on-success from %s: %v", save.Dir, err)
 			continue
 		}
+		sh.Env = sh.Env.Copy()
+		for name, value := range save.Env {
+			sh.Env.Set(name, value)
+		}
 		args := append([]string{"cache", "save"}, save.Args...)
 		if err := sh.Command(self.Path(ctx), args...).Run(ctx); err != nil {
 			return err

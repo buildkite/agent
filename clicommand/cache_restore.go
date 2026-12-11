@@ -12,6 +12,7 @@ import (
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache"
+	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/urfave/cli/v3"
 	"go.opentelemetry.io/otel"
@@ -207,16 +208,34 @@ func registerSaveOnSuccess(ctx context.Context, cfg CacheRestoreConfig, cacheCon
 	if cfg.BucketURL != "" {
 		args = append(args, "--cache-store-url", cfg.BucketURL)
 	}
-	if cfg.FailOnError {
-		args = append(args, "--cache-fail-on-error")
-	}
+	// Forward false too, so it overrides BUILDKITE_AGENT_CACHE_FAIL_ON_ERROR in the job environment.
+	args = append(args, "--cache-fail-on-error="+strconv.FormatBool(cfg.FailOnError))
 	for _, name := range cfg.Names {
 		args = append(args, "--name", name)
 	}
 
+	// The save runs in the job's environment, which lacks variables set only
+	// for this command (e.g. CACHE_VERSION=v1 buildkite-agent cache restore),
+	// so pass the values of every variable the selected caches read.
+	caches, err := configuration.LoadFile(cacheConfigFile)
+	if err != nil {
+		return fmt.Errorf("couldn't register caches to save on success: %w", err)
+	}
+	env := make(map[string]string)
+	for _, c := range caches {
+		if len(cfg.Names) > 0 && !slices.Contains(cfg.Names, c.Name) {
+			continue
+		}
+		for _, name := range c.EnvNames() {
+			if value, ok := os.LookupEnv(name); ok {
+				env[name] = value
+			}
+		}
+	}
+
 	client, err := jobapi.NewDefaultClient(ctx)
 	if err == nil {
-		err = client.CacheSaveCreate(ctx, dir, args)
+		err = client.CacheSaveCreate(ctx, dir, args, env)
 	}
 	if err != nil {
 		return fmt.Errorf("couldn't register caches to save on success through the Job API: %w", err)
