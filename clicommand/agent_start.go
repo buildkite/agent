@@ -55,47 +55,26 @@ const startDescription = `Usage:
 
 Description:
 
-When a job is ready to run it will call the "bootstrap-script"
-and pass it all the environment variables required for the job to run.
-This script is responsible for checking out the code, and running the
-actual build script defined in the pipeline.
+Starts a Buildkite agent. The agent registers with Buildkite using the agent
+token, then waits for jobs that match its queue and tags. It runs each job it
+receives, streams the job's log output back to Buildkite, and reports the exit
+status when the job finishes.
 
-The agent will run any jobs within a PTY (pseudo terminal) if available.
+To run a job, the agent calls the bootstrap script. By default this is the
+agent's own "bootstrap" subcommand, which checks out the code, runs plugins and
+hooks, and then runs the command defined in the pipeline step. You can replace
+it with your own script using --bootstrap-script. Jobs run inside a pseudo
+terminal (PTY) where one is available, unless you pass --no-pty.
+
+By default the agent runs one job at a time and keeps running until it's
+stopped. Use --spawn to run several agents from one process, and
+--disconnect-after-job or --disconnect-after-idle-timeout to stop it once its
+work is done.
 
 Example:
 
-    $ buildkite-agent start --token xxx
-
-Timed startup pause (v4 only, requires server support and organization enablement):
-
-    $ buildkite-agent start --experiment=start-paused --start-paused-timeout-in-minutes 60
-
-The pause starts at server registration. Each spawned worker must receive the
-server's acknowledgement before any worker connects or the startup hook runs.
-The agent automatically resumes after the timeout even if the host has not been
-repaired. Hooks and disconnection consume the same lease; reconnect does not renew
-it. A new registration starts a new lease. Existing authorized resume paths apply.
-A paused agent cannot run queued recovery jobs; resuming it permits production
-work too unless the operator has already isolated its queue.
-
-Environment: BUILDKITE_AGENT_EXPERIMENT=start-paused
-and BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES=60.
-Config file: experiment=start-paused and
-start-paused-timeout-in-minutes=60.
-Both the experiment and startup pause default off. The experiment alone does not
-request a pause; requesting a pause without it fails before registration. The
-server's organization feature must also be enabled, otherwise registration is
-rejected. Deploy server support first and verify acknowledgement through Agent
-Edge before enabling canaries. Disabling either gate does not resume or extend
-existing leases. To return to ordinary startup, remove the duration setting;
-removing only the experiment while retaining the duration fails closed.
-Pin a supporting v4 binary when using environment or config settings: older
-agents ignore unknown settings and can start unpaused. CLI flags fail startup
-on older binaries. Check the release notes for the first supporting v4 release.
-An unsupported server causes startup to fail without connecting; supervisor
-restarts may leave additional never-connected registrations. No session cleanup
-is sent. This scheduling control does not protect against a compromised host or
-anyone holding the agent's session token, which can resume the agent.`
+    $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
+`
 
 const pingModePingOnly = "ping-only"
 
