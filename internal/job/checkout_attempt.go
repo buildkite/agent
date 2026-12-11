@@ -94,7 +94,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 
 	// Reject append before any fetch (including the base branch or mirror) can
 	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	if a.Commit == "HEAD" && hasAppendFetchFlags(a.flags.fetch) {
+	// Fail-closed HEAD resolution pins a SHA without relying on FETCH_HEAD.
+	if a.Commit == "HEAD" && !a.resolveHeadForCommitVerification() && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 

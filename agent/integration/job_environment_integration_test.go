@@ -945,6 +945,46 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS"},
 		},
 		{
+			name:    "strict_locks_commit_verification_resolve_head_to_agent_config",
+			varName: "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD",
+			jobEnv: map[string]string{
+				"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD": "true",
+			},
+			agentCfg: agent.AgentConfiguration{
+				CheckoutOverrideMode: env.CheckoutOverrideStrict,
+			},
+			wantEnvValue:       "false",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD"},
+		},
+		{
+			name:    "from_job_locks_commit_verification_resolve_head_to_agent_config",
+			varName: "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD",
+			jobEnv: map[string]string{
+				"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD": "true",
+			},
+			agentCfg: agent.AgentConfiguration{
+				CheckoutOverrideMode: env.CheckoutOverrideFromJob,
+			},
+			wantEnvValue:       "false",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD"},
+		},
+		{
+			name:         "default_emits_commit_verification_resolve_head_false",
+			varName:      "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD",
+			wantEnvValue: "false",
+		},
+		{
+			name:    "none_allows_job_env_to_override_commit_verification_resolve_head",
+			varName: "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD",
+			jobEnv: map[string]string{
+				"BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD": "true",
+			},
+			agentCfg: agent.AgentConfiguration{
+				CheckoutOverrideMode: env.CheckoutOverrideNone,
+			},
+			wantEnvValue: "true",
+		},
+		{
 			name:    "none_allows_job_env_to_override_skip_fetch_existing_commits",
 			varName: "BUILDKITE_GIT_SKIP_FETCH_EXISTING_COMMITS",
 			jobEnv: map[string]string{

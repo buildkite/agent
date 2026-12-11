@@ -36,6 +36,7 @@ type AgentConfiguration struct {
 	GitCloneMirrorFlags                     string
 	GitCleanFlags                           string
 	GitCommitVerification                   string
+	GitVerificationResolveHead              bool
 	GitFetchFlags                           string
 	GitSparseCheckoutPaths                  []string
 	GitSparseCheckoutMode                   job.SparseCheckoutMode

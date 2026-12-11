@@ -311,6 +311,12 @@ var (
 		Validator:        validateGitCommitVerification,
 	}
 
+	GitCommitVerificationResolveHeadFlag = &cli.BoolFlag{
+		Name:    "git-commit-verification-resolve-head",
+		Usage:   "In fail-closed mode, resolve a build whose commit is HEAD to the tip of its branch and verify that, instead of failing the build because verification was skipped (default: false)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD"),
+	}
+
 	GitFetchFlagsFlag = &cli.StringFlag{
 		Name:    "git-fetch-flags",
 		Value:   "-v --prune",

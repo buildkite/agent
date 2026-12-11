@@ -1463,6 +1463,68 @@ func TestCheckoutHeadRejectsAppendFetchFlags(t *testing.T) {
 	}
 }
 
+func TestCheckoutHeadWithAppendCommitVerification(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		mode        string
+		resolveHead bool
+		wantError   string
+	}{
+		{mode: "fail-closed", resolveHead: true},
+		{mode: "fail-closed", wantError: "commit is HEAD"},
+		{mode: "strict", resolveHead: true, wantError: "cannot use --append"},
+		{mode: "off", resolveHead: true, wantError: "cannot use --append"},
+	} {
+		t.Run(fmt.Sprintf("%s/resolve-head=%t", tc.mode, tc.resolveHead), func(t *testing.T) {
+			t.Parallel()
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
+			tester.MockAgent(t).Expect("meta-data", "exists", job.CommitMetadataKey).
+				Min(0).Max(bintest.InfiniteTimes).AndExitWith(0)
+
+			// Leave main in FETCH_HEAD before appending the non-default branch.
+			tester.RunAndCheck(t)
+			checkout := &gitRepository{Path: tester.CheckoutDir()}
+			stale, err := checkout.RevParse("FETCH_HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := tester.Repo.RevParse("update-test-txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale == want {
+				t.Fatal("fixture must have distinct stale and requested commits")
+			}
+
+			err = tester.Run(t,
+				"BUILDKITE_BRANCH=update-test-txt",
+				"BUILDKITE_PULL_REQUEST=false",
+				"BUILDKITE_COMMIT=HEAD",
+				"BUILDKITE_GIT_FETCH_FLAGS=--append",
+				"BUILDKITE_GIT_COMMIT_VERIFICATION="+tc.mode,
+				fmt.Sprintf("BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD=%t", tc.resolveHead),
+			)
+			if tc.wantError != "" {
+				if err == nil || !strings.Contains(tester.Output, tc.wantError) {
+					t.Fatalf("checkout error = %v, want %q; output:\n%s", err, tc.wantError, tester.Output)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("checkout error = %v; output:\n%s", err, tester.Output)
+			}
+			if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+				t.Fatalf("pinned checkout HEAD = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
 func TestMalformedGitFlagsKeepExistingCheckout(t *testing.T) {
 	t.Parallel()
 
@@ -2896,6 +2958,8 @@ func TestCommitVerificationFailClosed(t *testing.T) {
 			{name: "off branch", commitRef: "update-test-txt", wantError: "is not on branch", strictFail: true},
 			{name: "unavailable branch", env: []string{"BUILDKITE_BRANCH=deleted-branch"}, wantError: "unable to fetch branch"},
 			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}, wantError: "commit is HEAD"},
+			{name: "HEAD with resolve-head", env: []string{"BUILDKITE_COMMIT=HEAD", "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD=true"}},
+			{name: "HEAD for a pull request with resolve-head", env: []string{"BUILDKITE_COMMIT=HEAD", "BUILDKITE_GIT_COMMIT_VERIFICATION_RESOLVE_HEAD=true", "BUILDKITE_PULL_REQUEST=123"}, wantError: "pull request build"},
 			{name: "tag", env: []string{"BUILDKITE_TAG=v1.0.0"}, wantError: "tag build"},
 			{name: "pull request", env: []string{"BUILDKITE_PULL_REQUEST=123"}, wantError: "pull request build"},
 			{name: "custom refspec", env: []string{"BUILDKITE_REFSPEC=refs/heads/main"}, wantError: "custom refspec"},

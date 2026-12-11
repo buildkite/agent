@@ -197,6 +197,7 @@ type AgentStartConfig struct {
 	GitMirrorsLFSCache          bool     `cli:"git-mirrors-lfs-cache"`
 	GitCheckoutTimeout          int      `cli:"git-checkout-timeout"`
 	GitCommitVerification       string   `cli:"git-commit-verification"`
+	GitVerificationResolveHead  bool     `cli:"git-commit-verification-resolve-head"`
 	NoGitSubmodules             bool     `cli:"no-git-submodules"`
 	GitSubmoduleCloneConfig     []string `cli:"git-submodule-clone-config"`
 	SkipCheckout                bool     `cli:"skip-checkout"`
@@ -595,6 +596,7 @@ var AgentStartCommand = &cli.Command{
 		GitCloneFlagsFlag,
 		GitCleanFlagsFlag,
 		GitCommitVerificationFlag,
+		GitCommitVerificationResolveHeadFlag,
 		GitFetchFlagsFlag,
 		GitSparseCheckoutPathsFlag,
 		GitSparseCheckoutModeFlag,
@@ -1222,6 +1224,7 @@ var AgentStartCommand = &cli.Command{
 			GitCloneMirrorFlags:                     cfg.GitCloneMirrorFlags,
 			GitCleanFlags:                           cfg.GitCleanFlags,
 			GitCommitVerification:                   cfg.GitCommitVerification,
+			GitVerificationResolveHead:              cfg.GitVerificationResolveHead,
 			GitFetchFlags:                           cfg.GitFetchFlags,
 			GitSparseCheckoutPaths:                  cfg.GitSparseCheckoutPaths,
 			GitSparseCheckoutMode:                   sparseCheckoutMode,

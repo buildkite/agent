@@ -88,6 +88,7 @@ type BootstrapConfig struct {
 	GitCleanFlags                           string        `cli:"git-clean-flags"`
 	GitSSHKey                               string        `cli:"git-ssh-key"`
 	GitCommitVerification                   string        `cli:"git-commit-verification"`
+	GitVerificationResolveHead              bool          `cli:"git-commit-verification-resolve-head"`
 	GitRemoteMirrorURL                      string        `cli:"git-remote-mirror-url"`
 	GitAcceleratorURL                       string        `cli:"git-accelerator-url"`
 	GitAcceleratorHosts                     []string      `cli:"git-accelerator-hosts" normalize:"list"`
@@ -281,6 +282,7 @@ var BootstrapCommand = &cli.Command{
 		GitCloneMirrorFlagsFlag,
 		GitCleanFlagsFlag,
 		GitCommitVerificationFlag,
+		GitCommitVerificationResolveHeadFlag,
 		GitFetchFlagsFlag,
 		GitSparseCheckoutPathsFlag,
 		GitSparseCheckoutModeFlag,
@@ -542,6 +544,7 @@ var BootstrapCommand = &cli.Command{
 			GitCheckoutFlags:             cfg.GitCheckoutFlags,
 			GitCleanFlags:                cfg.GitCleanFlags,
 			GitCommitVerification:        cfg.GitCommitVerification,
+			GitVerificationResolveHead:   cfg.GitVerificationResolveHead,
 			GitCloneFlags:                cfg.GitCloneFlags,
 			GitCloneMirrorFlags:          cfg.GitCloneMirrorFlags,
 			GitFetchFlags:                cfg.GitFetchFlags,

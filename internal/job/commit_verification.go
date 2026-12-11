@@ -45,26 +45,32 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 	// use that ID from here on. Otherwise a name that git also resolves to the
 	// temporary ref would be verified against the branch tip, then resolve to
 	// something else at checkout once the ref is deleted.
-	resolved, resolveErr := gitResolveCommit(ctx, a.shell, "", commit)
-	if resolveErr != nil {
-		// git checkout falls back to origin's remote-tracking branch for a
-		// branch name with no local branch, so resolve the name the same way.
-		// The source fetch has usually just written that ref.
-		if fromOrigin, err := gitResolveCommit(ctx, a.shell, "", "refs/remotes/origin/"+commit); err == nil {
-			resolved, resolveErr = fromOrigin, nil
-		}
-	}
+	//
+	// HEAD isn't a revision to resolve here: it means "the tip of the branch", and
+	// the local HEAD may be left over from an earlier checkout. It is pinned to the
+	// branch tip below instead.
 	var pinnedCommit string
-	if resolveErr == nil {
-		pinnedCommit = resolved
-		commit = resolved
-	} else if !looksLikeObjectID(commit) {
-		// Checkout couldn't resolve this name either.
-		return "", fmt.Errorf("%w: unable to resolve commit %q: %w", ErrCommitVerificationFailed, commit, resolveErr)
+	if commit != "HEAD" {
+		resolved, resolveErr := gitResolveCommit(ctx, a.shell, "", commit)
+		if resolveErr != nil {
+			// git checkout falls back to origin's remote-tracking branch for a
+			// branch name with no local branch, so resolve the name the same way.
+			// The source fetch has usually just written that ref.
+			if fromOrigin, err := gitResolveCommit(ctx, a.shell, "", "refs/remotes/origin/"+commit); err == nil {
+				resolved, resolveErr = fromOrigin, nil
+			}
+		}
+		if resolveErr == nil {
+			pinnedCommit = resolved
+			commit = resolved
+		} else if !looksLikeObjectID(commit) {
+			// Checkout couldn't resolve this name either.
+			return "", fmt.Errorf("%w: unable to resolve commit %q: %w", ErrCommitVerificationFailed, commit, resolveErr)
+		}
+		// Otherwise the revision looks like a commit hash that a shallow clone may
+		// not have yet. A hash can't name the temporary ref, so it's safe to let the
+		// deepening loop below fetch it and pin it once it's verified.
 	}
-	// Otherwise the revision looks like a commit hash that a shallow clone may
-	// not have yet. A hash can't name the temporary ref, so it's safe to let the
-	// deepening loop below fetch it and pin it once it's verified.
 
 	// The build's branch usually isn't a local ref at this point: the checkout
 	// fetches the commit directly (detached HEAD) and only the repository's
@@ -144,6 +150,13 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 	}
 	branchTip = strings.TrimSpace(branchTip)
 
+	// HEAD means the tip of the build's branch, so the tip we just fetched from
+	// that branch is on it by definition. Pin the build to it, so checkout builds
+	// exactly this commit.
+	if commit == "HEAD" {
+		return branchTip, nil
+	}
+
 	// merge-base --is-ancestor walks back from the branch tip: exit 0 means the
 	// commit is reachable from it (definitive, even on a shallow clone), exit 1
 	// means it is not. On a shallow clone a "not an ancestor" result can be a
@@ -160,7 +173,7 @@ func (a *gitCheckoutAttempt) checkCommitOnBranch(ctx context.Context) (string, e
 
 		mergeBaseErr := a.shell.Command("git", "merge-base", "--is-ancestor", commit, branchTip).Run(ctx)
 		if mergeBaseErr == nil {
-			if resolveErr != nil {
+			if pinnedCommit == "" {
 				resolved, err := gitResolveCommit(ctx, a.shell, "", commit)
 				if err != nil {
 					return "", fmt.Errorf("%w: unable to resolve verified commit %q: %w", ErrCommitVerificationUnavailable, commit, err)
@@ -221,7 +234,7 @@ func (a *gitCheckoutAttempt) verifyCommit(ctx context.Context) (pinnedCommit str
 		)
 	}
 
-	if reason := commitVerificationSkipReason(a.Commit, a.Branch, a.Tag, a.PullRequest, a.RefSpec); reason != "" {
+	if reason := a.commitVerificationSkipReason(); reason != "" {
 		if a.GitCommitVerification == GitCommitVerificationFailClosed {
 			return "", false, fmt.Errorf("%w: %s (fail-closed mode)", ErrCommitVerificationUnavailable, reason)
 		}
@@ -243,18 +256,24 @@ func (a *gitCheckoutAttempt) verifyCommit(ctx context.Context) (pinnedCommit str
 	return pinnedCommit, false, nil
 }
 
-func commitVerificationSkipReason(commit, branch, tag, pullRequest, refSpec string) string {
+func (c *ExecutorConfig) resolveHeadForCommitVerification() bool {
+	return c.Commit == "HEAD" && c.GitCommitVerification == GitCommitVerificationFailClosed && c.GitVerificationResolveHead
+}
+
+// commitVerificationSkipReason returns why verification can't run for a build,
+// or "" if it can. Opted-in fail-closed HEAD builds are pinned to the branch tip.
+func (c *ExecutorConfig) commitVerificationSkipReason() string {
 	switch {
-	case commit == "HEAD":
+	case c.Commit == "HEAD" && !c.resolveHeadForCommitVerification():
 		return "commit is HEAD"
-	case branch == "":
+	case c.Branch == "":
 		return "no branch specified"
-	case tag != "":
-		return fmt.Sprintf("tag build (%s)", tag)
-	case pullRequest != "" && pullRequest != "false":
-		return fmt.Sprintf("pull request build (#%s)", pullRequest)
-	case refSpec != "":
-		return fmt.Sprintf("custom refspec is set (%s)", refSpec)
+	case c.Tag != "":
+		return fmt.Sprintf("tag build (%s)", c.Tag)
+	case c.PullRequest != "" && c.PullRequest != "false":
+		return fmt.Sprintf("pull request build (#%s)", c.PullRequest)
+	case c.RefSpec != "":
+		return fmt.Sprintf("custom refspec is set (%s)", c.RefSpec)
 	default:
 		return ""
 	}
