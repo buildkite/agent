@@ -74,6 +74,13 @@ work is done.
 Example:
 
     $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
+
+To register with an OIDC token instead of an agent token, point
+--workload-identity-source at a file holding a token issued for an agent trust
+policy's audience. The agent rereads the file on every registration attempt, so
+the token can rotate:
+
+    $ buildkite-agent start --workload-identity-source file:///var/run/secrets/buildkite/token
 `
 
 const pingModePingOnly = "ping-only"
@@ -242,11 +249,12 @@ type AgentStartConfig struct {
 	PingMode string `cli:"ping-mode"`
 
 	// API config
-	DebugHTTP bool   `cli:"debug-http"`
-	TraceHTTP bool   `cli:"trace-http"`
-	Token     string `cli:"token" validate:"required"`
-	Endpoint  string `cli:"endpoint" validate:"required"`
-	NoHTTP2   bool   `cli:"no-http2"`
+	DebugHTTP              bool   `cli:"debug-http"`
+	TraceHTTP              bool   `cli:"trace-http"`
+	Token                  string `cli:"token"`
+	WorkloadIdentitySource string `cli:"workload-identity-source"`
+	Endpoint               string `cli:"endpoint" validate:"required"`
+	NoHTTP2                bool   `cli:"no-http2"`
 }
 
 // checkoutOverrideMode resolves the configured mode, forcing strict when command-eval is off.
@@ -842,6 +850,11 @@ var AgentStartCommand = &cli.Command{
 
 		// API Flags
 		AgentRegisterTokenFlag, // != AgentAccessToken
+		&cli.StringFlag{
+			Name:    "workload-identity-source",
+			Usage:   "Register with a workload identity instead of --token. Use file://PATH to read an OIDC token, issued for an agent trust policy's audience, from PATH on every registration attempt",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"),
+		},
 		EndpointFlag,
 		NoHTTP2Flag,
 		DebugHTTPFlag,
@@ -909,6 +922,11 @@ var AgentStartCommand = &cli.Command{
 			if !experiments.IsEnabled(ctx, experiments.StartPaused) {
 				return errors.New("--start-paused-timeout-in-minutes requires --experiment=start-paused (BUILDKITE_AGENT_EXPERIMENT=start-paused, config experiment=start-paused); agent will not register")
 			}
+		}
+
+		workloadIdentityPath, err := workloadIdentityTokenPath(cfg.Token, cfg.WorkloadIdentitySource)
+		if err != nil {
+			return err
 		}
 
 		// Resolve indirect registration tokens (fd://N from the re-exec
@@ -1441,7 +1459,11 @@ var AgentStartCommand = &cli.Command{
 
 		// Create the API apiClient
 		apiClient := api.NewClient(l, loadAPIClientConfig(cfg, "Token"))
-		client := &core.Client{APIClient: apiClient, Logger: l}
+		var registerClient core.APIClient = apiClient
+		if workloadIdentityPath != "" {
+			registerClient = workloadIdentityRegisterClient{Client: apiClient, tokenPath: workloadIdentityPath}
+		}
+		client := &core.Client{APIClient: registerClient, Logger: l}
 
 		// The registration request for all agents
 		registerReq := api.AgentRegisterRequest{
