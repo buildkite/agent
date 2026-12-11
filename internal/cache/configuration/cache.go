@@ -20,7 +20,8 @@ type Cache struct {
 }
 
 // RestoreModeIfEmpty restores only when every target path is missing or
-// empty, and never deletes anything, so targets can be shared with other jobs.
+// empty, and skips removing the targets before extracting, so a target another
+// job has filled is left alone.
 const RestoreModeIfEmpty = "if-empty"
 
 // Validate validates the cache configuration and returns an error if invalid.

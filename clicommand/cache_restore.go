@@ -38,9 +38,10 @@ jobs is fine, but restoring into a local directory that another job or process
 is using can delete its files. If a local target must be shared, coordinate
 exclusive access for the entire time the cache is in use, not only during restore,
 or set restore_mode: if-empty on the cache. That restores only when every target
-is missing or empty, and never deletes anything, so a directory another job has
-already filled is left as it is. Two jobs that both find a target empty can
-still write the same files at once.
+is missing or empty, and skips removing the targets first, so a directory another
+job has already filled is left as it is. Two jobs that both find a target empty
+can still extract into it at once, and each replaces any file the other has
+already written.
 
 Cleanup is not transactional. If cleanup fails, extraction for that cache does
 not start, but target paths may already have been modified. These failures remain
