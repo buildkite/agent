@@ -4,12 +4,15 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/google/go-cmp/cmp"
@@ -530,5 +533,89 @@ func TestNewClient_AllCaches(t *testing.T) {
 	}
 	if diff := cmp.Diff(slices.Sorted(slices.Values(cacheIDs)), slices.Sorted(slices.Values([]string{"cache1", "cache2"}))); diff != "" {
 		t.Fatalf("newClient(logger.Discard, nil, cfg) sorted diff (-got +want):\n%s", diff)
+	}
+}
+
+func TestSaveAndRestoreCaches(t *testing.T) {
+	t.Chdir(t.TempDir()) // Relative targets must not resolve against the process working directory.
+	reg := &fakeRegistry{entries: map[string]api.CacheEntryRetrieveResp{}, pending: map[string]api.CacheEntryRetrieveResp{}}
+	server := httptest.NewServer(reg)
+	t.Cleanup(server.Close)
+	apiClient := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL, Token: "token"})
+	storage := "/" + strings.TrimPrefix(filepath.ToSlash(t.TempDir()), "/")
+	literal := func(arg string, fallbackLimit bool) configuration.KeyPart {
+		return configuration.KeyPart{Source: configuration.SourceLiteral, Arg: arg, FallbackLimit: fallbackLimit}
+	}
+	build := configuration.Cache{Name: "build", CacheKey: []configuration.KeyPart{literal("repo", true), literal("day-2", false)}, TargetPaths: []string{"out"}}
+	cfg := func(dir string) Config {
+		return Config{Registry: "test", BucketURL: (&url.URL{Scheme: "file", Path: storage}).String(), Dir: dir}
+	}
+
+	saveDir := t.TempDir()
+	writeFile(t, filepath.Join(saveDir, "out", "file"), "saved")
+	saved, err := Save(t.Context(), apiClient, cfg(saveDir), []configuration.Cache{build})
+	if err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	if len(saved) != 1 || !saved[0].CacheEntryCreated {
+		t.Fatalf("Save() = %+v, want one created entry", saved)
+	}
+	// Saves never replace an existing entry.
+	writeFile(t, filepath.Join(saveDir, "out", "file"), "changed")
+	if again, err := Save(t.Context(), apiClient, cfg(saveDir), []configuration.Cache{build}); err != nil || len(again) != 1 || again[0].CacheEntryCreated {
+		t.Fatalf("second Save() = %+v, %v; want the existing entry kept", again, err)
+	}
+
+	// A later key that the registry resolves to the saved entry through its fallback.
+	later := build
+	later.Name = "later"
+	later.CacheKey = []configuration.KeyPart{literal("repo", true), literal("day-3", false)}
+	entry := reg.entries[fakeAddr(build.TargetPaths, []api.CacheKeyPart{{Value: "repo", Mandatory: true}, {Value: "day-2"}})]
+	entry.Fallback = true
+	reg.entries[fakeAddr(later.TargetPaths, []api.CacheKeyPart{{Value: "repo", Mandatory: true}, {Value: "day-3"}})] = entry
+	missing := configuration.Cache{Name: "missing", CacheKey: []configuration.KeyPart{literal("other", false)}, TargetPaths: []string{"other"}}
+
+	restoreDir := t.TempDir()
+	restored, err := Restore(t.Context(), apiClient, cfg(restoreDir), []configuration.Cache{build, later, missing})
+	if err != nil {
+		t.Fatalf("Restore() error = %v", err)
+	}
+	got := make([]string, len(restored))
+	for i, r := range restored {
+		got[i] = fmt.Sprintf("restored=%t hit=%t fallback=%t key=%s", r.CacheRestored, r.CacheHit, r.FallbackUsed, r.Key)
+	}
+	want := []string{
+		"restored=true hit=true fallback=false key=repo-day-2",
+		"restored=true hit=false fallback=true key=repo-day-2",
+		"restored=false hit=false fallback=false key=other",
+	}
+	if diff := cmp.Diff(got, want); diff != "" {
+		t.Errorf("Restore() results diff (-got +want):\n%s", diff)
+	}
+	if got := readFile(t, filepath.Join(restoreDir, "out", "file")); got != "saved" {
+		t.Errorf("restored out/file = %q, want %q", got, "saved")
+	}
+	if _, err := os.Stat("out"); !os.IsNotExist(err) {
+		t.Errorf("os.Stat(%q) in the process working directory error = %v, want not exist", "out", err)
+	}
+}
+
+func TestRestoreCachesRejectsInvalidCaches(t *testing.T) {
+	build := configuration.Cache{
+		Name:        "build",
+		CacheKey:    []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "key"}},
+		TargetPaths: []string{"out"},
+	}
+	fromEnv := build
+	fromEnv.CacheKey = []configuration.KeyPart{{Source: configuration.SourceEnv, Arg: "HOME"}}
+	for name, caches := range map[string][]configuration.Cache{
+		"non-literal key part": {fromEnv},
+		"duplicate name":       {build, build},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := Restore(t.Context(), nil, Config{Dir: t.TempDir()}, caches); !errors.Is(err, ErrInvalidConfiguration) {
+				t.Errorf("Restore() error = %v, want ErrInvalidConfiguration", err)
+			}
+		})
 	}
 }

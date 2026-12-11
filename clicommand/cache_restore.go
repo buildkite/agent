@@ -147,10 +147,16 @@ var CacheRestoreCommand = &cli.Command{
 			return err
 		}
 
+		dir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+
 		// Build cache configuration
 		cacheCfg := cache.Config{
 			Registry:               cfg.Registry,
 			BucketURL:              cfg.BucketURL,
+			Dir:                    dir,
 			CacheConfigFile:        cacheConfigFile,
 			Names:                  cfg.Names,
 			FailOnError:            cfg.FailOnError,

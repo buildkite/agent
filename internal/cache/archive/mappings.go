@@ -57,23 +57,24 @@ func homeDir() (string, error) {
 	return filepath.Clean(home), nil
 }
 
-// workingDir returns the cleaned working directory.
-func workingDir() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("failed to get working directory: %w", err)
+// workingDir returns dir, the absolute directory relative target paths resolve
+// against, cleaned.
+func workingDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("working directory %q is not absolute", dir)
 	}
-	return filepath.Clean(cwd), nil
+	return filepath.Clean(dir), nil
 }
 
-// PathsToMappings resolves each configured target path into a Mapping.
-func PathsToMappings(paths []string) ([]Mapping, error) {
+// PathsToMappings resolves each configured target path into a Mapping, with
+// relative paths resolved against dir.
+func PathsToMappings(paths []string, dir string) ([]Mapping, error) {
 	home, err := homeDir()
 	if err != nil {
 		return nil, err
 	}
 
-	cwd, err := workingDir()
+	cwd, err := workingDir(dir)
 	if err != nil {
 		return nil, err
 	}
@@ -133,14 +134,15 @@ func isRootAnchor(anchor string) bool {
 }
 
 // resolveAnchor returns the absolute base directory an anchor expands to in the
-// current environment. It is the inverse of the anchor classification done in
-// PathsToMappings and is used at restore time to re-root a stored entry.
-func resolveAnchor(anchor string) (string, error) {
+// current environment, with AnchorCWD expanding to dir. It is the inverse of the
+// anchor classification done in PathsToMappings and is used at restore time to
+// re-root a stored entry.
+func resolveAnchor(anchor, dir string) (string, error) {
 	switch {
 	case anchor == AnchorHome:
 		return homeDir()
 	case anchor == AnchorCWD:
-		return workingDir()
+		return workingDir(dir)
 	case isRootAnchor(anchor):
 		// A volume/filesystem root ("/" or "C:\") is already an absolute base.
 		return anchor, nil
@@ -151,15 +153,15 @@ func resolveAnchor(anchor string) (string, error) {
 
 // ResolveConfigPath normalises a configured target path to the absolute,
 // cleaned path it refers to on this machine, using the same classification as
-// PathsToMappings.
-func ResolveConfigPath(path string) (string, error) {
+// PathsToMappings, with relative paths resolved against dir.
+func ResolveConfigPath(path, dir string) (string, error) {
 	var home, cwd string
 	var err error
 	switch {
 	case path == "~" || strings.HasPrefix(path, "~/"):
 		home, err = homeDir()
 	case !filepath.IsAbs(path):
-		cwd, err = workingDir()
+		cwd, err = workingDir(dir)
 	}
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve config path %q: %w", path, err)

@@ -125,6 +125,7 @@ func setupExecTest(t *testing.T) (*fakeRegistry, *api.Client, Config) {
 		Registry:        "test",
 		BucketURL:       (&url.URL{Scheme: "file", Path: storage}).String(),
 		CacheConfigFile: "cache.yml",
+		Dir:             workDir(t),
 		Names:           []string{"build"},
 		Redact:          redactWith(),
 	}

@@ -145,7 +145,7 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 	}
 	storageURL := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(t.TempDir()), "/")}).String()
 	mock := newMockAPIClient("local_file")
-	c := &client{api: mock, registry: "~", bucketURL: storageURL, caches: []configuration.Cache{{
+	c := &client{api: mock, registry: "~", dir: workDir(t), bucketURL: storageURL, caches: []configuration.Cache{{
 		Name: "npm", CacheKey: []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "stored"}}, TargetPaths: []string{"cache"},
 	}}}
 	if _, err := c.Save(t.Context(), "npm"); err != nil {
@@ -221,7 +221,7 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 			l := logger.NewConsoleLogger(logger.NewTextPrinter(&output), nil)
 			l.SetLevel(logger.INFO)
 			apiClient := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL})
-			if err := RunRestore(t.Context(), l, apiClient, Config{CacheConfigFile: configFile, BucketURL: storageURL}); err != nil {
+			if err := RunRestore(t.Context(), l, apiClient, Config{CacheConfigFile: configFile, BucketURL: storageURL, Dir: workDir(t)}); err != nil {
 				t.Fatal(err)
 			}
 			// Ignore only the timestamp/level prefix supplied by the console logger.
@@ -244,7 +244,7 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 
 func TestInvalidateStaleEntry_EchoesScopesFromRetrieve(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	scopes := map[string]string{"branch": "main"}
 	targetPaths := []string{"node_modules"}
@@ -281,7 +281,7 @@ func TestInvalidateStaleEntry_EchoesScopesFromRetrieve(t *testing.T) {
 // idempotent, so a 200 response can mean nothing was actually there to delete.
 func TestInvalidateStaleEntry_ExistedFalseIsNotReportedAsInvalidated(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	// No entry exists at this address, so the mock's expire call succeeds but
 	// reports existed: false.
@@ -324,7 +324,7 @@ func resavedEntry(mockClient *mockAPIClient) (api.CacheEntryRetrieveResp, *mockC
 
 func TestInvalidateStaleEntry_SkipsEntryResavedSinceRetrieve(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 	retrieveResp, resaved := resavedEntry(mockClient)
 
 	if c.invalidateStaleEntry(t.Context(), retrieveResp) {
@@ -344,7 +344,7 @@ func TestInvalidateStaleEntry_SkipsEntryResavedSinceRetrieve(t *testing.T) {
 
 func TestConfirmRestoreSucceeded_DoesNotRefreshEntryResavedSinceRetrieve(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 	retrieveResp, resaved := resavedEntry(mockClient)
 
 	c.confirmRestoreSucceeded(t.Context(), retrieveResp, nil)
@@ -362,7 +362,7 @@ func TestConfirmRestoreSucceeded_DoesNotRefreshEntryResavedSinceRetrieve(t *test
 
 func TestConfirmRestoreSucceeded_EchoesScopesFromRetrieve(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	scopes := map[string]string{"branch": "main"}
 	retrieveResp := api.CacheEntryRetrieveResp{
@@ -391,7 +391,7 @@ func TestConfirmRestoreSucceeded_EchoesScopesFromRetrieve(t *testing.T) {
 // confirming it would refresh a blob the caller didn't explicitly target.
 func TestConfirmRestoreSucceeded_SkipsFallbackMatch(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	retrieveResp := api.CacheEntryRetrieveResp{
 		TargetPaths: []string{"node_modules"},
@@ -421,7 +421,7 @@ func TestConfirmRestoreSucceeded_DeadlineBoundsEntireOperation(t *testing.T) {
 
 	mockClient := newMockAPIClient("s3")
 	mockClient.confirmBlock = true
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	retrieveResp := api.CacheEntryRetrieveResp{
 		TargetPaths: []string{"node_modules"},
@@ -449,7 +449,7 @@ func TestConfirmRestoreSucceeded_DeadlineBoundsEntireOperation(t *testing.T) {
 
 func TestConfirmRestoreSucceeded_MissingResolvedAddress(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
-	c := &client{api: mockClient, registry: "~"}
+	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
 	confirmed := c.confirmRestoreSucceeded(t.Context(), api.CacheEntryRetrieveResp{}, nil)
 	if confirmed {
@@ -486,7 +486,7 @@ func TestCleanPath(t *testing.T) {
 			t.Fatalf("WriteFile: %v", err)
 		}
 
-		if err := cleanPath(t.Context(), testDir); err != nil {
+		if err := cleanPath(t.Context(), testDir, workDir(t)); err != nil {
 			t.Fatalf("cleanPath: %v", err)
 		}
 
@@ -513,7 +513,7 @@ func TestCleanPath(t *testing.T) {
 			t.Fatalf("Chmod: %v", err)
 		}
 
-		if err := cleanPath(t.Context(), testDir); err != nil {
+		if err := cleanPath(t.Context(), testDir, workDir(t)); err != nil {
 			t.Fatalf("cleanPath: %v", err)
 		}
 
@@ -524,13 +524,13 @@ func TestCleanPath(t *testing.T) {
 	})
 
 	t.Run("succeeds on non-existent path", func(t *testing.T) {
-		if err := cleanPath(t.Context(), "/nonexistent/path/that/does/not/exist"); err != nil {
+		if err := cleanPath(t.Context(), "/nonexistent/path/that/does/not/exist", workDir(t)); err != nil {
 			t.Fatalf("cleanPath: %v", err)
 		}
 	})
 
 	t.Run("rejects empty path", func(t *testing.T) {
-		err := cleanPath(t.Context(), "")
+		err := cleanPath(t.Context(), "", workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -540,7 +540,7 @@ func TestCleanPath(t *testing.T) {
 	})
 
 	t.Run("rejects root path", func(t *testing.T) {
-		err := cleanPath(t.Context(), "/")
+		err := cleanPath(t.Context(), "/", workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -550,7 +550,7 @@ func TestCleanPath(t *testing.T) {
 	})
 
 	t.Run("rejects current directory", func(t *testing.T) {
-		err := cleanPath(t.Context(), ".")
+		err := cleanPath(t.Context(), ".", workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -566,7 +566,7 @@ func TestCleanPath(t *testing.T) {
 		if err != nil {
 			t.Fatalf("os.Getwd: %v", err)
 		}
-		err = cleanPath(t.Context(), cwd)
+		err = cleanPath(t.Context(), cwd, workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -581,7 +581,7 @@ func TestCleanPath(t *testing.T) {
 			t.Fatalf("UserHomeDir: %v", err)
 		}
 
-		err = cleanPath(t.Context(), home)
+		err = cleanPath(t.Context(), home, workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -597,7 +597,7 @@ func TestCleanPath(t *testing.T) {
 		if err := os.WriteFile(file, []byte("x"), 0o600); err != nil {
 			t.Fatalf("WriteFile: %v", err)
 		}
-		if err := cleanPath(t.Context(), file); err != nil {
+		if err := cleanPath(t.Context(), file, workDir(t)); err != nil {
 			t.Fatalf("cleanPath: %v", err)
 		}
 		if _, err := os.Stat(file); !os.IsNotExist(err) {
@@ -620,7 +620,7 @@ func TestCleanPath(t *testing.T) {
 		if err := os.Symlink(cwd, link); err != nil {
 			t.Fatalf("Symlink: %v", err)
 		}
-		if err := cleanPath(t.Context(), link); err != nil {
+		if err := cleanPath(t.Context(), link, workDir(t)); err != nil {
 			t.Fatalf("removing a symlink to cwd should be safe, got: %v", err)
 		}
 		if _, err := os.Lstat(link); !os.IsNotExist(err) {
@@ -641,7 +641,7 @@ func TestCleanPath(t *testing.T) {
 		}
 		t.Chdir(job) // cwd is now base/job; restored automatically after the test
 
-		err := cleanPath(t.Context(), base)
+		err := cleanPath(t.Context(), base, workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -660,7 +660,7 @@ func TestCleanPath(t *testing.T) {
 		ctx, cancel := context.WithCancel(t.Context())
 		cancel()
 
-		err := cleanPath(ctx, testDir)
+		err := cleanPath(ctx, testDir, workDir(t))
 		if err == nil {
 			t.Fatal("expected error, got nil")
 		}
@@ -711,7 +711,7 @@ func TestCleanPathWindowsDriveRoot(t *testing.T) {
 		t.Skip("Windows-specific test")
 	}
 
-	err := cleanPath(t.Context(), "C:\\")
+	err := cleanPath(t.Context(), "C:\\", workDir(t))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -727,7 +727,7 @@ func TestCleanPathWindowsUNCShareRoot(t *testing.T) {
 
 	// A UNC share root cleans to the volume name with no trailing separator, so
 	// the drive-root guard misses it — cleanup must still refuse it.
-	err := cleanPath(t.Context(), `\\server\share`)
+	err := cleanPath(t.Context(), `\\server\share`, workDir(t))
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -1055,6 +1055,7 @@ func TestRestoreDownloadTimeoutDoesNotLimitExtraction(t *testing.T) {
 				c := &client{
 					api:            registry,
 					registry:       "~",
+					dir:            workDir(t),
 					bucketURL:      bucketURL,
 					downloadBudget: &downloadBudget{remaining: allowance},
 					caches: []configuration.Cache{{
@@ -1092,4 +1093,15 @@ func TestRestoreDownloadTimeoutDoesNotLimitExtraction(t *testing.T) {
 			})
 		})
 	}
+}
+
+// workDir returns the process working directory, which tests use as the
+// directory relative target paths resolve against.
+func workDir(t *testing.T) string {
+	t.Helper()
+	dir, err := os.Getwd()
+	if err != nil {
+		t.Fatalf("os.Getwd() error = %v", err)
+	}
+	return dir
 }

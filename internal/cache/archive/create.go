@@ -19,8 +19,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// BuildArchive builds a cache archive for the given target paths.
-func BuildArchive(ctx context.Context, paths []string, key string) (*ArchiveInfo, error) {
+// BuildArchive builds a cache archive for the given target paths, with relative
+// paths resolved against dir.
+func BuildArchive(ctx context.Context, paths []string, key, dir string) (*ArchiveInfo, error) {
 	_, span := trace.Start(ctx, "BuildArchive")
 	defer span.End()
 
@@ -43,7 +44,7 @@ func BuildArchive(ctx context.Context, paths []string, key string) (*ArchiveInfo
 	checksummer := NewChecksumSHA256(archiveFile)
 	zw := zip.NewWriter(checksummer)
 
-	mappings, err := PathsToMappings(paths)
+	mappings, err := PathsToMappings(paths, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get mappings: %w", err)
 	}

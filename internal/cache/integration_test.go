@@ -346,6 +346,7 @@ func setupTestCache(t *testing.T, storageType string) (cacheClient *client, cach
 		format:    "zip",
 		platform:  "linux/amd64",
 		registry:  "~",
+		dir:       workDir(t),
 		caches: []configuration.Cache{
 			{
 				Name:        "test-cache",
@@ -1112,7 +1113,7 @@ func TestCacheIntegration_CleanupFailureStopsBeforeExtraction(t *testing.T) {
 		storagePath = "/" + storagePath // file:///C:/... on Windows
 	}
 	c := &client{
-		api: newMockAPIClient("local_file"), registry: "~", format: "zip",
+		api: newMockAPIClient("local_file"), registry: "~", dir: workDir(t), format: "zip",
 		bucketURL: (&url.URL{Scheme: "file", Path: storagePath}).String(),
 		caches: []configuration.Cache{{
 			Name: "test-cache", TargetPaths: []string{first, second},
