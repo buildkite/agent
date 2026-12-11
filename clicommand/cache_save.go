@@ -68,11 +68,10 @@ to the working directory and hashed together into one digest:
         target_paths:
           - node_modules
 
-target_paths and checksum patterns can name environment variables as $VAR or
-${VAR}. Entries are addressed by the paths as written, not as expanded, so a
-cache saved where GOMODCACHE is /buildkite/builds/agent-1/go/pkg/mod restores on
-an agent where it points somewhere else. A cache whose paths or patterns need an
-unset or empty variable is skipped:
+target_paths can name environment variables as ${VAR}. Entries are addressed
+by the paths as written, not as expanded, so a cache saved where GOMODCACHE is
+/buildkite/builds/agent-1/go/pkg/mod restores on an agent where it points
+somewhere else. A cache whose paths need an unset or empty variable is skipped:
 
     caches:
       - name: go_modules
@@ -82,9 +81,9 @@ unset or empty variable is skipped:
         target_paths:
           - ${GOMODCACHE}
 
-There is no escape for a literal $. A $ followed by a name, a digit, { or one of
-*#$@!?- always starts a variable reference, so a path such as build$v1 refers to
-the variable v1, and the cache is skipped unless v1 is set.`
+A $ not followed by { is literal. A ${ that isn't a well-formed ${VAR} is a
+configuration error. Checksum patterns are not expanded; they stay relative to
+the working directory.`
 
 type CacheSaveConfig struct {
 	GlobalConfig

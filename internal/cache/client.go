@@ -193,7 +193,7 @@ func (c *client) findCache(name string) (*configuration.Cache, error) {
 // resolveCacheKey resolves the structured cache_key to the flat wire shape the
 // backend expects, reading the live environment/filesystem (nil env = OS env).
 // It fails with configuration.ErrUnsetVariable, meaning the cache should be
-// skipped, if a target path or checksum pattern needs an unset variable.
+// skipped, if a target path needs an unset variable.
 func (c *client) resolveCacheKey(cacheConfig *configuration.Cache) ([]api.CacheKeyPart, error) {
 	for _, path := range cacheConfig.TargetPaths {
 		if _, err := configuration.ExpandEnv(path, nil); err != nil {

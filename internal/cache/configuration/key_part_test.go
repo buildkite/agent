@@ -3,7 +3,6 @@ package configuration
 import (
 	"crypto/sha256"
 	"encoding/hex"
-	"errors"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -160,27 +159,6 @@ func TestKeyPartResolveChecksum(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("Resolve() = %q, want %q (sha256 of contents)", got, want)
-	}
-}
-
-func TestKeyPartResolveChecksumExpandsEnv(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "lock"), "dependency contents\n")
-	sum := sha256.Sum256([]byte("dependency contents\n"))
-
-	part := KeyPart{Source: SourceChecksum, Patterns: []string{"${LOCK_DIR}/lock"}}
-	got, err := part.Resolve(map[string]string{"LOCK_DIR": dir})
-	if err != nil {
-		t.Fatalf("Resolve() unexpected error = %v", err)
-	}
-	if want := hex.EncodeToString(sum[:]); got != want {
-		t.Fatalf("Resolve() = %q, want %q (sha256 of contents)", got, want)
-	}
-
-	if _, err := part.Resolve(map[string]string{"LOCK_DIR": ""}); !errors.Is(err, ErrUnsetVariable) {
-		t.Fatalf("Resolve() with LOCK_DIR empty error = %v, want ErrUnsetVariable", err)
 	}
 }
 

@@ -507,7 +507,7 @@ func TestTemplateTargetsRestoreWhereTheyPointNow(t *testing.T) {
 	writeTestFile(t, filepath.Join(saved, "agent-1", "mods", "m.txt"), "mods")
 	writeTestFile(t, filepath.Join(saved, "agent-1", "builds", "sub", "b.txt"), "builds")
 
-	info, err := BuildArchive(t.Context(), []string{"${MODS}", "$BUILDS"}, "template")
+	info, err := BuildArchive(t.Context(), []string{"${MODS}", "${BUILDS}"}, "template")
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -520,7 +520,7 @@ func TestTemplateTargetsRestoreWhereTheyPointNow(t *testing.T) {
 	t.Setenv("MODS", filepath.Join(restored, "agent-2", "mods"))
 	t.Setenv("BUILDS", filepath.Join(restored, "agent-2", "builds"))
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"$BUILDS", "${MODS}"}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"${BUILDS}", "${MODS}"}); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
