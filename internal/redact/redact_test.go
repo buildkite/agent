@@ -159,6 +159,16 @@ func TestTokenPrefixes(t *testing.T) {
 			want:  "tini -- buildkite-agent bootstrap --acquire-job [REDACTED]\n",
 		},
 		{
+			name:  "workload identity token exported mid-command with set -x",
+			input: "+ export BUILDKITE_API_TOKEN=" + "bkwi_" + orgIDDotBase58 + "\n",
+			want:  "+ export BUILDKITE_API_TOKEN=[REDACTED]\n",
+		},
+		{
+			name:  "agent workload identity token (JWT)",
+			input: "token: " + "bkawi_" + "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJhZ2VudCJ9.c2lnbmF0dXJl" + "\n",
+			want:  "token: [REDACTED]\n",
+		},
+		{
 			name:  "token at end of input without newline",
 			input: "bkct_" + orgIDDotBase58,
 			want:  "[REDACTED]",
