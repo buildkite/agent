@@ -22,6 +22,9 @@ type Config struct {
 	BucketURL string
 	// CacheConfigFile is the path to the cache configuration YAML file
 	CacheConfigFile string
+	// Dir is the absolute directory relative target paths resolve against: the
+	// working directory for the CLI.
+	Dir string
 	// Names is a list of cache names (if empty, processes all caches)
 	Names []string
 	// Concurrency is the number of concurrent cache operations
@@ -88,6 +91,69 @@ func RunRestore(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg
 		).Debugf("Cache progress")
 	}
 	return restoreWithClient(ctx, l, c, cacheIDs, cfg.Concurrency, cfg.FailOnError)
+}
+
+// Restore restores caches into cfg.Dir in order and returns each one's result.
+// Unlike RunRestore, it takes the cache definitions directly, doesn't log, and
+// returns any failure whatever cfg.FailOnError says, so the caller decides how
+// to report it. A failed restore may have changed its target paths. It stops at
+// the first failure, returning the results up to and including that cache's.
+func Restore(ctx context.Context, apiClient *api.Client, cfg Config, caches []configuration.Cache) ([]RestoreResult, error) {
+	c, err := newLiteralClient(apiClient, cfg, caches)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]RestoreResult, 0, len(caches))
+	for _, cache := range caches {
+		result, err := c.Restore(ctx, cache.Name)
+		results = append(results, result)
+		if err != nil {
+			return results, fmt.Errorf("failed to restore cache %q: %w", cache.Name, err)
+		}
+	}
+	return results, nil
+}
+
+// Save saves caches from cfg.Dir in order and returns each one's result, like
+// Restore does for restores.
+func Save(ctx context.Context, apiClient *api.Client, cfg Config, caches []configuration.Cache) ([]SaveResult, error) {
+	c, err := newLiteralClient(apiClient, cfg, caches)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]SaveResult, 0, len(caches))
+	for _, cache := range caches {
+		result, err := c.Save(ctx, cache.Name)
+		results = append(results, result)
+		if err != nil {
+			return results, fmt.Errorf("failed to save cache %q: %w", cache.Name, err)
+		}
+	}
+	return results, nil
+}
+
+// newLiteralClient returns a client for caches that reports no progress. Their
+// names must be unique, and their key parts literal: other sources read this
+// process's environment and files, which needn't be the caller's.
+func newLiteralClient(apiClient *api.Client, cfg Config, caches []configuration.Cache) (*client, error) {
+	names := make(map[string]bool, len(caches))
+	for _, cache := range caches {
+		if names[cache.Name] {
+			return nil, fmt.Errorf("%w: cache name %s is used more than once", ErrInvalidConfiguration, cache.Name)
+		}
+		names[cache.Name] = true
+		for _, part := range cache.CacheKey {
+			if part.Source != configuration.SourceLiteral {
+				return nil, fmt.Errorf("%w: cache %s has a %s key part, but only literal key parts are supported", ErrInvalidConfiguration, cache.Name, part.Source)
+			}
+		}
+	}
+	c, _, err := newClientWithCaches(logger.Discard, apiClient, cfg, caches)
+	if err != nil {
+		return nil, err
+	}
+	c.onProgress = nil
+	return c, nil
 }
 
 // ListCaches returns all cache definitions configured on the client.
