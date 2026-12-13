@@ -37,6 +37,7 @@ var commandConfigPairs = []configCommandPair{
 	{Config: EnvSetConfig{}, Command: EnvSetCommand},
 	{Config: EnvUnsetConfig{}, Command: EnvUnsetCommand},
 	{Config: GitCredentialsHelperConfig{}, Command: GitCredentialsHelperCommand},
+	{Config: ImageOptimizeConfig{}, Command: ImageOptimizeCommand},
 	{Config: JobPromiseFailureConfig{}, Command: JobPromiseFailureCommand},
 	{Config: JobCaptureErrorConfig{}, Command: JobCaptureErrorCommand},
 	{Config: KubernetesBootstrapConfig{}, Command: KubernetesBootstrapCommand},

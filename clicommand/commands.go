@@ -51,6 +51,13 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	{
+		Name:     "image",
+		Category: categoryJobCommands,
+		Usage:    "Manage custom images on Buildkite hosted agents (preview)",
+		Hidden:   true,
+		Commands: []*cli.Command{ImageOptimizeCommand},
+	},
+	{
 		Name:     "job",
 		Category: categoryJobCommands,
 		Usage:    "Interact with a Buildkite job",
