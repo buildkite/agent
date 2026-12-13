@@ -255,7 +255,7 @@ func TestPathsToMappingsRejectsVolumeRoot(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("uses the POSIX \"/\" root literal; Windows roots are drive roots")
 	}
-	if _, err := PathsToMappings([]string{"/"}); err == nil {
+	if _, err := PathsToMappings([]string{"/"}, workDir(t)); err == nil {
 		t.Error("expected an error caching the volume/filesystem root")
 	}
 }
@@ -279,7 +279,7 @@ func TestBuildArchive(t *testing.T) {
 
 	setHomeDir(t, home)
 
-	archiveInfo, err := BuildArchive(t.Context(), []string{"testdata"}, "test")
+	archiveInfo, err := BuildArchive(t.Context(), []string{"testdata"}, "test", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -293,7 +293,7 @@ func TestBuildArchive(t *testing.T) {
 
 	// Content-addressing relies on the archive being byte-for-byte
 	// deterministic for the same inputs.
-	second, err := BuildArchive(t.Context(), []string{"testdata"}, "test")
+	second, err := BuildArchive(t.Context(), []string{"testdata"}, "test", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive (second): %v", err)
 	}
@@ -373,7 +373,7 @@ func TestBuildAndExtractArchive_MultipleHomeDirPaths(t *testing.T) {
 		"~/go/pkg/mod",
 	}
 
-	archiveInfo, err := BuildArchive(t.Context(), paths, "go-cache")
+	archiveInfo, err := BuildArchive(t.Context(), paths, "go-cache", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -429,7 +429,7 @@ func TestBuildAndExtractArchive_MultipleHomeDirPaths(t *testing.T) {
 		t.Fatalf("Seek: %v", err)
 	}
 
-	extractInfo, err := ExtractFiles(t.Context(), zipFile, archiveInfo.Size, paths)
+	extractInfo, err := ExtractFiles(t.Context(), zipFile, archiveInfo.Size, paths, workDir(t))
 	if err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
@@ -479,7 +479,7 @@ func TestBuildArchive_MissingPathOnFilesystem(t *testing.T) {
 		"~/go/pkg/mod",
 	}
 
-	archiveInfo, err := BuildArchive(t.Context(), paths, "go-cache")
+	archiveInfo, err := BuildArchive(t.Context(), paths, "go-cache", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -526,7 +526,7 @@ func TestExtractArchive_MissingPathInArchive(t *testing.T) {
 		t.Fatalf("WriteFile: %v", err)
 	}
 
-	archiveInfo, err := BuildArchive(t.Context(), []string{"~/.go-build"}, "go-cache")
+	archiveInfo, err := BuildArchive(t.Context(), []string{"~/.go-build"}, "go-cache", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -564,7 +564,7 @@ func TestExtractArchive_MissingPathInArchive(t *testing.T) {
 		"~/go/pkg/mod",
 	}
 
-	extractInfo, err := ExtractFiles(t.Context(), zipFile, archiveInfo.Size, pathsWithMissing)
+	extractInfo, err := ExtractFiles(t.Context(), zipFile, archiveInfo.Size, pathsWithMissing, workDir(t))
 	if err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}

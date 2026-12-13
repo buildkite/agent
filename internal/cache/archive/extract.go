@@ -39,8 +39,9 @@ func ListArchive(ctx context.Context, zipFile *os.File, zipFileLen int64) ([]str
 	return entries, nil
 }
 
-// ExtractFiles extracts a cache archive to the given target paths.
-func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths []string) (*ArchiveInfo, error) {
+// ExtractFiles extracts a cache archive to the given target paths, with
+// relative paths resolved against dir.
+func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths []string, dir string) (*ArchiveInfo, error) {
 	_, span := trace.Start(ctx, "ExtractFiles")
 	defer span.End()
 
@@ -60,7 +61,7 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 	// matched against them regardless of spelling ("~/cache" vs "$HOME/cache").
 	configPaths := make([]string, len(paths))
 	for i, p := range paths {
-		resolved, err := ResolveConfigPath(p)
+		resolved, err := ResolveConfigPath(p, dir)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve config path %q: %w", p, err)
 		}
@@ -104,7 +105,7 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 			return discard(file.Name), nil
 		}
 
-		base, err := resolveAnchor(anchor)
+		base, err := resolveAnchor(anchor, dir)
 		if err != nil {
 			return "", err
 		}
