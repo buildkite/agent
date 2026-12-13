@@ -116,7 +116,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 
 	ifEmpty := cacheConfig.RestoreMode == configuration.RestoreModeIfEmpty
 	if ifEmpty {
-		populated, err := firstPopulatedTarget(cacheConfig.TargetPaths)
+		populated, err := firstPopulatedTarget(cacheConfig.TargetPaths, c.dir)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to inspect target path")
@@ -305,7 +305,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	// Re-check the resolved paths and soft-fail before touching the filesystem.
 	resolvedTargets := make([]string, len(cacheConfig.TargetPaths))
 	for i, path := range cacheConfig.TargetPaths {
-		resolved, err := archive.ResolveConfigPath(path)
+		resolved, err := archive.ResolveConfigPath(path, c.dir)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to resolve target path")
@@ -352,7 +352,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	}
 	for _, path := range toClean {
 		// Resolve exactly as save/restore matching does.
-		extractedPath, err := archive.ResolveConfigPath(path)
+		extractedPath, err := archive.ResolveConfigPath(path, c.dir)
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to resolve target path")
@@ -361,7 +361,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 
 		slog.Debug("cleaning path", "path", path, "extractedPath", extractedPath)
 
-		if err := cleanPath(ctx, extractedPath); err != nil {
+		if err := cleanPath(ctx, extractedPath, c.dir); err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to clean path")
 			return result, restoreCleanupError(path, extractedPath, err)
@@ -662,7 +662,7 @@ func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSi
 	defer func() { _ = archiveFileHandle.Close() }()
 
 	// Extract files
-	archiveInfo, err := archive.ExtractFiles(ctx, archiveFileHandle, archiveSize, paths)
+	archiveInfo, err := archive.ExtractFiles(ctx, archiveFileHandle, archiveSize, paths, c.dir)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to extract archive")
@@ -681,8 +681,9 @@ func (c *client) extractCache(ctx context.Context, archiveFile string, archiveSi
 // cleanPath removes a directory tree for a configured cache path, preserving
 // Linux mount roots while removing their contents.
 // It handles Go module cache directories that have 0555 permissions by
-// making them writable before removal.
-func cleanPath(ctx context.Context, dir string) error {
+// making them writable before removal. workDir is the job's working
+// directory, which it never removes.
+func cleanPath(ctx context.Context, dir, workDir string) error {
 	if dir == "" {
 		return fmt.Errorf("cleanPath: empty directory path")
 	}
@@ -711,7 +712,7 @@ func cleanPath(ctx context.Context, dir string) error {
 		// Refuse if the target is, or is an ancestor of, a protected dir (cwd,
 		// home, root) — removing it would delete that dir too. By file identity,
 		// so symlinked parents and case variants count, not just an exact match.
-		for _, p := range protectedDirs() {
+		for _, p := range protectedDirs(workDir) {
 			if pathContains(lstat, p) {
 				return fmt.Errorf("cleanPath: refusing to remove %q (it is or contains protected directory %q)", clean, p)
 			}
@@ -764,9 +765,10 @@ func cleanPath(ctx context.Context, dir string) error {
 }
 
 // protectedDirs returns directories cleanPath must never remove: the filesystem
-// root, the working directory, and the user's home directory.
-func protectedDirs() []string {
-	dirs := []string{string(os.PathSeparator)}
+// root, the job's working directory, the process working directory, and the
+// user's home directory.
+func protectedDirs(workDir string) []string {
+	dirs := []string{string(os.PathSeparator), workDir}
 	if cwd, err := os.Getwd(); err == nil {
 		dirs = append(dirs, cwd)
 	}
@@ -836,9 +838,9 @@ func makeTreeWritable(ctx context.Context, clean string) error {
 
 // firstPopulatedTarget returns the first configured target path that exists
 // and isn't empty: a non-empty file, or a directory with any entry.
-func firstPopulatedTarget(paths []string) (string, error) {
+func firstPopulatedTarget(paths []string, dir string) (string, error) {
 	for _, path := range paths {
-		resolved, err := archive.ResolveConfigPath(path)
+		resolved, err := archive.ResolveConfigPath(path, dir)
 		if err != nil {
 			return "", fmt.Errorf("failed to resolve target path %q: %w", path, err)
 		}
