@@ -34,6 +34,7 @@ var tokenPrefixes = []string{
 	"bkjat_", // agent job acquisition token
 	"bkaj_",  // agent job token
 	"bkar_",  // agent registration token
+	"bkawi_", // agent workload identity token
 	"bkua_",  // API token
 	"bkur_",  // OAuth refresh token
 	"bktx_",  // token exchange
@@ -45,6 +46,7 @@ var tokenPrefixes = []string{
 	"bkat_",  // pipeline access token
 	"bkpat_", // portal token
 	"bkps_",  // portal secret
+	"bkwi_",  // workload identity token
 }
 
 // tokenBody is the set of bytes that can appear in a Buildkite token after

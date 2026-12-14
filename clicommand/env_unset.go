@@ -99,7 +99,7 @@ func envUnsetAction(ctx context.Context, c *cli.Command) error {
 		}
 
 	default:
-		_, _ = fmt.Fprintf(c.Root().ErrWriter, "Invalid input format %q\n", c.String("input-format"))
+		return fmt.Errorf("invalid input format %q", cfg.InputFormat)
 	}
 
 	// Inspect each arg, which could either be "-" for stdin, or "KEY"

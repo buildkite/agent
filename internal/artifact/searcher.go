@@ -40,14 +40,14 @@ func (a *Searcher) Search(ctx context.Context, query, scope string, includeRetri
 		roko.WithMaxAttempts(10),
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 	)
-	return roko.DoFunc(ctx, r, func(*roko.Retrier) ([]*api.Artifact, error) {
-		artifacts, _, err := a.apiClient.SearchArtifacts(ctx, a.buildID, &api.ArtifactSearchOptions{
+	artifacts, _, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) ([]*api.Artifact, *api.Response, error) {
+		return a.apiClient.SearchArtifacts(ctx, a.buildID, &api.ArtifactSearchOptions{
 			Query:              query,
 			Scope:              scope,
 			State:              "finished",
 			IncludeRetriedJobs: includeRetriedJobs,
 			IncludeDuplicates:  includeDuplicates,
 		})
-		return artifacts, err
 	})
+	return artifacts, err
 }

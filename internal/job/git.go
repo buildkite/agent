@@ -50,6 +50,11 @@ const (
 	gitErrStrNotOurRef             = "not our ref"
 	gitErrStrOperationTooSlow      = "Operation too slow"
 	gitErrStrUnadvertisedObject    = "Server does not allow request for unadvertised object"
+
+	// Remote mirror refusals: Git asked for a credential with prompts
+	// disabled after a 401, or the server returned 403.
+	gitErrStrTerminalPromptsDisabled = "terminal prompts disabled"
+	gitErrStrForbidden               = "The requested URL returned error: 403"
 )
 
 var (
@@ -110,20 +115,16 @@ func hasGitCommit(ctx context.Context, sh *shell.Shell, gitDir, commit string) b
 	return true
 }
 
-func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags, reference string) (retErr error) {
+func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags []string, reference string) (retErr error) {
 	var output gitErrorOutput
 	defer func() { captureGitError(ctx, sh, retErr, output.String()) }()
 
-	individualCheckoutFlags, err := shellwords.Split(gitCheckoutFlags)
-	if err != nil {
-		return err
-	}
 	if !gitCheckRefFormat(reference) {
 		return fmt.Errorf("%q %w", reference, errInvalidRef)
 	}
 
 	commandArgs := []string{"-c", "advice.detachedHead=false", "checkout"}
-	commandArgs = append(commandArgs, individualCheckoutFlags...)
+	commandArgs = append(commandArgs, gitCheckoutFlags...)
 	commandArgs = append(commandArgs, reference)
 
 	const badReference = "fatal: reference is not a tree"
@@ -144,43 +145,6 @@ func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags, referen
 	}
 
 	return nil
-}
-
-// hasAppendFetchFlags includes long-option abbreviations and combined short
-// options such as -va. Stop at short options taking a value so -oextra is not
-// mistaken for append.
-func hasAppendFetchFlags(flags []string) bool {
-	for _, flag := range flags {
-		if strings.HasPrefix(flag, "--ap") && strings.HasPrefix("--append", flag) {
-			return true
-		}
-		if !strings.HasPrefix(flag, "-") || strings.HasPrefix(flag, "--") {
-			continue
-		}
-		for _, option := range flag[1:] {
-			if option == 'a' {
-				return true
-			}
-			if option == 'o' || option == 'j' {
-				break
-			}
-		}
-	}
-	return false
-}
-
-// hasPartialFilterFlags returns true if flags contains a filter option,
-// including Git's accepted --fi* long-option abbreviations.
-func hasPartialFilterFlags(flags []string) bool {
-	for i, f := range flags {
-		if strings.HasPrefix(f, "--fi") && strings.Contains(f, "=") {
-			return true
-		}
-		if strings.HasPrefix(f, "--fi") && i+1 < len(flags) {
-			return true
-		}
-	}
-	return false
 }
 
 func gitClone(
@@ -211,17 +175,12 @@ func gitClone(
 	return nil
 }
 
-func gitClean(ctx context.Context, sh *shell.Shell, gitCleanFlags string) (retErr error) {
+func gitClean(ctx context.Context, sh *shell.Shell, gitCleanFlags []string) (retErr error) {
 	var output gitErrorOutput
 	defer func() { captureGitError(ctx, sh, retErr, output.String()) }()
 
-	individualCleanFlags, err := shellwords.Split(gitCleanFlags)
-	if err != nil {
-		return err
-	}
-
 	commandArgs := []string{"clean"}
-	commandArgs = append(commandArgs, individualCleanFlags...)
+	commandArgs = append(commandArgs, gitCleanFlags...)
 
 	if err := sh.Command("git", commandArgs...).Run(ctx, output.tee(sh)); err != nil {
 		return &gitError{error: err, Type: gitErrorClean}
@@ -230,16 +189,11 @@ func gitClean(ctx context.Context, sh *shell.Shell, gitCleanFlags string) (retEr
 	return nil
 }
 
-func gitCleanSubmodules(ctx context.Context, sh *shell.Shell, gitCleanFlags string) (retErr error) {
+func gitCleanSubmodules(ctx context.Context, sh *shell.Shell, gitCleanFlags []string) (retErr error) {
 	var output gitErrorOutput
 	defer func() { captureGitError(ctx, sh, retErr, output.String()) }()
 
-	individualCleanFlags, err := shellwords.Split(gitCleanFlags)
-	if err != nil {
-		return err
-	}
-
-	gitCleanCommand := strings.Join(append([]string{"git", "clean"}, individualCleanFlags...), " ")
+	gitCleanCommand := strings.Join(append([]string{"git", "clean"}, gitCleanFlags...), " ")
 	commandArgs := append([]string{"submodule", "foreach", "--recursive"}, gitCleanCommand)
 
 	if err := sh.Command("git", commandArgs...).Run(ctx, output.tee(sh)); err != nil {
@@ -265,7 +219,7 @@ func gitRepack(ctx context.Context, sh *shell.Shell, args ...string) (retErr err
 type gitFetchArgs struct {
 	Shell         *shell.Shell // The shell to run the command in
 	GitFlags      []string     // Global git flags to pass to the command
-	GitFetchFlags string       // Flags to pass to the fetch command
+	GitFetchFlags []string     // Flags to pass to the fetch command
 	Repository    string       // The remote to fetch from
 	Retry         bool         // Whether to retry the fetch on certain errors
 	RefSpecs      []string     // Refspecs to fetch, word-split like a shell would
@@ -280,6 +234,10 @@ type gitFetchArgs struct {
 	// instead. Quoting the refspec first is not a fix — shellwords.QuoteBatch
 	// escapes neither quote character, so the round trip loses them on Windows.
 	LiteralRefSpecs []string
+
+	// ExtraEnv is extra environment for this command only, such as a remote
+	// mirror's credential header.
+	ExtraEnv *env.Environment
 }
 
 // newGitOperationRetrier sets the backoff for a single Git operation, not for
@@ -303,13 +261,7 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 
 	commandArgs = append(commandArgs, "fetch")
 
-	if args.GitFetchFlags != "" {
-		parts, err := shellwords.Split(args.GitFetchFlags)
-		if err != nil {
-			return fmt.Errorf("failed to parse gitFetchFlags: %w", err)
-		}
-		commandArgs = append(commandArgs, parts...)
-	}
+	commandArgs = append(commandArgs, args.GitFetchFlags...)
 
 	commandArgs = append(commandArgs, "--", args.Repository)
 
@@ -356,8 +308,15 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 		if args.HidePrompt {
 			runOpts = append(runOpts, shell.AlwaysHidePrompt())
 		}
+		extraEnv := args.ExtraEnv
 		if args.CLocale {
-			runOpts = append(runOpts, shell.WithExtraEnv(env.FromSlice([]string{"LC_ALL=C"})))
+			extraEnv = env.FromSlice([]string{"LC_ALL=C"})
+			if args.ExtraEnv != nil {
+				extraEnv.Merge(args.ExtraEnv)
+			}
+		}
+		if extraEnv != nil {
+			runOpts = append(runOpts, shell.WithExtraEnv(extraEnv))
 		}
 		if err := args.Shell.Command("git", commandArgs...).Run(ctx, runOpts...); err != nil {
 			// "fatal: [Cc]ouldn't find remote ref" happens when the remote ref does not exist (e.g. a branch that was deleted)

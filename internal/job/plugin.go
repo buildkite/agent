@@ -30,7 +30,7 @@ type pluginCheckout struct {
 
 	// Root is the *os.Root for the checkout directory containing
 	// the plugin. This is the plugin repo itself for normal plugins, and
-	// the build checkout (Executor.checkoutRoot) for vendored plugins.
+	// the build checkout for vendored plugins.
 	Root *os.Root
 
 	// PluginDir is the path within Root that contains the plugin.
@@ -293,7 +293,8 @@ func (e *Executor) VendoredPluginPhase(ctx context.Context) error {
 		}
 
 		// Check that the plugin exists in the checkout.
-		if fi, err := e.checkoutRoot.Stat(p.Location); err != nil || !fi.IsDir() {
+		root := e.checkoutDir.root
+		if fi, err := root.Stat(p.Location); err != nil || !fi.IsDir() {
 			captureJobError(ctx, e.shell, "buildkite.vendored_plugin_invalid", jobapi.CapturedErrorMessage(
 				fmt.Sprintf("The step uses vendored plugin %s, but %s is not a directory in the checked-out repository. Commit the plugin at that path, or fix the path in the step.", p.Name(), p.Location),
 				fmt.Sprintf("The step uses vendored plugin %s, but its path is not a directory in the checked-out repository. Commit the plugin at that path, or fix the path in the step.", p.Name())))
@@ -302,7 +303,7 @@ func (e *Executor) VendoredPluginPhase(ctx context.Context) error {
 
 		// Similarly, check that the plugin's hooks exists in the checkout.
 		hooksPath := filepath.Join(p.Location, "hooks")
-		if fi, err := e.checkoutRoot.Stat(hooksPath); err != nil || !fi.IsDir() {
+		if fi, err := root.Stat(hooksPath); err != nil || !fi.IsDir() {
 			captureJobError(ctx, e.shell, "buildkite.vendored_plugin_invalid", jobapi.CapturedErrorMessage(
 				fmt.Sprintf("The step uses vendored plugin %s, but %s has no hooks directory in the checked-out repository. A plugin's hooks must be in a hooks directory at its root.", p.Name(), p.Location),
 				fmt.Sprintf("The step uses vendored plugin %s, but it has no hooks directory in the checked-out repository. A plugin's hooks must be in a hooks directory at its root.", p.Name())))
@@ -311,7 +312,7 @@ func (e *Executor) VendoredPluginPhase(ctx context.Context) error {
 
 		checkout := &pluginCheckout{
 			Plugin:    p,
-			Root:      e.checkoutRoot,
+			Root:      root,
 			PluginDir: p.Location,
 			HooksDir:  hooksPath,
 		}

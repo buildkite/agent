@@ -126,19 +126,13 @@ var StepUpdateCommand = &cli.Command{
 		}
 
 		// Post the change
-		if err := roko.NewRetrier(
+		r := roko.NewRetrier(
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.Constant(5*time.Second)),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
+		)
+		if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 			resp, err := client.StepUpdate(ctx, cfg.StepOrKey, update)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return err
-			}
-			return nil
+			return struct{}{}, resp, err
 		}); err != nil {
 			return fmt.Errorf("failed to change step: %w", err)
 		}

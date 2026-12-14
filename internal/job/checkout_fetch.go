@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -15,7 +16,7 @@ import (
 type refspecKind string
 
 const (
-	// e.RefSpec is set, overriding all other fetch behaviour
+	// RefSpec is set, overriding all other fetch behaviour
 	refspecCustom refspecKind = "custom"
 
 	// GitHub PR build using the speculative merge ref (refs/pull/N/merge)
@@ -24,38 +25,78 @@ const (
 	// GitHub PR build using the PR's head ref (refs/pull/N/head)
 	refspecGithubPRHead refspecKind = "github-pr-head"
 
-	// No specific commit is known (e.Commit == "HEAD"), so fetch the branch's remote HEAD
+	// No specific commit is known (Commit == "HEAD"), so fetch the branch's remote HEAD
 	refspecBranch refspecKind = "branch"
 
 	// Default: a specific commit is known, so fetch and checkout it directly
 	refspecCommit refspecKind = "commit"
 )
 
-// refspecKind classifies how to fetch the build's source, not which revision
-// the workspace ultimately checks out.
-func (e *Executor) refspecKind() refspecKind {
+// fetchPlan is what the main repository's checkout fetches, derived from the
+// build's config. It holds no commit, because each site passes its own.
+type fetchPlan struct {
+	// kind classifies how to fetch the build's source, not which revision the
+	// workspace ultimately checks out.
+	kind refspecKind
+
+	// ref is the custom refspec for refspecCustom, or the GitHub pull request
+	// ref for refspecGithubPRMerge and refspecGithubPRHead. It is empty for
+	// the branch and commit kinds.
+	ref string
+
+	// headRefs are the refs naming the build's branch or tag, in fetch order
+	// (see headBuildRefs). They are set only for the branch and commit kinds.
+	headRefs []string
+}
+
+// planFetch derives what the main repository's checkout fetches.
+func (a *gitCheckoutAttempt) planFetch() fetchPlan {
 	switch {
-	case e.RefSpec != "":
-		return refspecCustom
-	case e.PullRequest != "false" && strings.Contains(e.PipelineProvider, "github"):
-		if e.PullRequestUsingMergeRefspec {
-			return refspecGithubPRMerge
+	case a.RefSpec != "":
+		return fetchPlan{kind: refspecCustom, ref: a.RefSpec}
+	case a.PullRequest != "false" && strings.Contains(a.PipelineProvider, "github"):
+		if a.PullRequestUsingMergeRefspec {
+			return fetchPlan{kind: refspecGithubPRMerge, ref: fmt.Sprintf("refs/pull/%s/merge", a.PullRequest)}
 		}
-		return refspecGithubPRHead
-	case e.Commit == "HEAD":
-		return refspecBranch
+		return fetchPlan{kind: refspecGithubPRHead, ref: fmt.Sprintf("refs/pull/%s/head", a.PullRequest)}
+	case a.Commit == "HEAD":
+		return fetchPlan{kind: refspecBranch, headRefs: a.headBuildRefs()}
 	default:
-		return refspecCommit
+		return fetchPlan{kind: refspecCommit, headRefs: a.headBuildRefs()}
 	}
 }
 
-// githubPRRefspec returns the ref for a build classified as a GitHub PR.
-func (e *Executor) githubPRRefspec() string {
-	ref := "head"
-	if e.PullRequestUsingMergeRefspec {
-		ref = "merge"
+// revisionRefs selects the job revision in a freshly cloned mirror, which has
+// no job-specific FETCH_HEAD. HEAD means the requested build ref, not the
+// mirror's default branch. Existing mirrors use the fresh fetch result instead.
+// The first of the returned refs that resolves names the revision.
+//
+// commit is the checkout commit, which commit verification may have pinned to
+// a SHA even though the plan's kind follows the configured commit (a pinned
+// Commit=HEAD build plans a branch fetch), so commit, not kind, decides
+// whether the revision is known.
+func (p fetchPlan) revisionRefs(commit string) []string {
+	if commit != "HEAD" {
+		return []string{commit}
 	}
-	return fmt.Sprintf("refs/pull/%s/%s", e.PullRequest, ref)
+	switch p.kind {
+	case refspecCustom:
+		// Only the source side names an object in a fresh mirror.
+		ref, _, _ := strings.Cut(strings.TrimPrefix(p.ref, "+"), ":")
+		return []string{ref}
+	case refspecGithubPRMerge, refspecGithubPRHead:
+		return []string{p.ref}
+	default:
+		// A fresh mirror has every remote ref, so resolving these in order
+		// picks the ref the workspace fetch will.
+		return p.headRefs
+	}
+}
+
+// failureHint returns a suffix for fetch errors, explaining likely causes of
+// a failed refs/pull/N/merge fetch. It is empty for every other kind.
+func (p fetchPlan) failureHint() string {
+	return prMergeRefspecHint(p.kind == refspecGithubPRMerge)
 }
 
 // fetchSource fetches the git source for the job. If GitSkipFetchExistingCommits is
@@ -63,19 +104,19 @@ func (e *Executor) githubPRRefspec() string {
 // When addBloblessFilter is true, --filter=blob:none is prepended to the fetch
 // flags — the caller decides based on sparse-checkout state and user-supplied
 // filters.
-func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, attempt *remoteMirrorAttempt) (retErr error) {
+func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter bool, speculative *speculativeAttempt) (retErr error) {
 	// Start span here so attributes can be set on the in-scope span; covers the
 	// whole fetch including retries (up to 10 attempts, ~2m), not per-attempt.
-	span, ctx := e.traceOpSpan(ctx, "git.fetch")
+	span, ctx := a.traceOpSpan(ctx, "git.fetch")
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	kind := e.refspecKind()
+	plan := a.planFetch()
 	span.SetAttributes(
-		attribute.Bool("git.pull_request", e.PullRequest != "false"),
-		attribute.String("git.refspec_kind", string(kind)),
+		attribute.Bool("git.pull_request", a.PullRequest != "false"),
+		attribute.String("git.refspec_kind", string(plan.kind)),
 	)
 
-	if err := e.repairInterruptedRemoteMirrorPromisors(ctx); err != nil {
+	if err := a.repairInterruptedRemoteMirrorPromisors(ctx); err != nil {
 		return &gitError{
 			error: fmt.Errorf("repairing interrupted remote mirror promisor state: %w", err),
 			Type:  gitErrorFetchRetryClean,
@@ -85,11 +126,11 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 	// If configured, skip the fetch when the commit already exists locally.
 	// This is useful when a pre-populated git mirror is used with --reference,
 	// as the commit objects are already reachable and fetching is redundant.
-	mirrorHit := attempt != nil && attempt.hit()
-	skipFetch := (e.GitSkipFetchExistingCommits || mirrorHit) && e.Commit != "HEAD" &&
-		hasGitCommit(ctx, e.shell, ".git", e.Commit)
+	mirrorHit := speculative.hit()
+	skipFetch := (a.GitSkipFetchExistingCommits || mirrorHit) && a.Commit != "HEAD" &&
+		hasGitCommit(ctx, a.shell, ".git", a.Commit)
 
-	baseBranchMode, err := parseGitFetchBaseBranchMode(e.GitFetchBaseBranch)
+	baseBranchMode, err := parseGitFetchBaseBranchMode(a.GitFetchBaseBranch)
 	if err != nil {
 		return err
 	}
@@ -99,70 +140,70 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 		attribute.String("git.fetch_base_branch", baseBranchMode),
 	)
 
-	gitFetchFlags := e.GitFetchFlags
+	gitFetchFlags := a.flags.fetch
 	if addBloblessFilter {
-		gitFetchFlags = "--filter=blob:none " + gitFetchFlags
+		gitFetchFlags = slices.Concat([]string{"--filter=blob:none"}, gitFetchFlags)
 	}
 
 	// A job that asked for the base branch wants it whether or not its own commit
 	// still needs fetching, so this precedes the skip below.
-	if err := e.fetchBaseBranch(ctx, baseBranchMode, gitFetchFlags); err != nil {
+	if err := a.fetchBaseBranch(ctx, baseBranchMode, gitFetchFlags); err != nil {
 		return err
 	}
 
 	if skipFetch {
-		e.shell.Commentf("Commit %q already exists locally, skipping fetch", e.Commit)
+		a.shell.Commentf("Commit %q already exists locally, skipping fetch", a.Commit)
 		return nil
 	}
 
-	switch kind {
+	switch plan.kind {
 	case refspecCustom:
 		// If a refspec is provided then use it instead.
 		// For example, `refs/not/a/head`
-		e.shell.Commentf("Fetch and checkout custom refspec")
+		a.shell.Commentf("Fetch and checkout custom refspec")
 		if err := gitFetch(ctx, gitFetchArgs{
-			Shell:         e.shell,
+			Shell:         a.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
-			RefSpecs:      []string{e.RefSpec},
+			RefSpecs:      []string{plan.ref},
 		}); err != nil {
-			return fmt.Errorf("fetching refspec %q: %w", e.RefSpec, err)
+			return fmt.Errorf("fetching refspec %q: %w", plan.ref, err)
 		}
 
 	case refspecGithubPRMerge, refspecGithubPRHead:
-		if kind == refspecGithubPRMerge {
+		if plan.kind == refspecGithubPRMerge {
 			// Merge refspecs represents a speculative merge of the PR branch against the base branch.
 			// Checking out this refspec enables testing the result of the merge before it happens.
 			// If a merge conflict exists, this refspec won't be created and the fetch will fail. In this
 			// case we want the job to fail earlier, rather than retrying the fetch (which adds ~2-3 mins job run time before failing)
 			// Note: An outer retry loop will still retry the failed checkout 3 times before failing.
-			e.shell.Commentf("Fetch and checkout pull request merge commit from GitHub")
+			a.shell.Commentf("Fetch and checkout pull request merge commit from GitHub")
 		} else {
 			// GitHub has a special ref which lets us fetch a pull request head, whether
 			// or not it's a current head in this repository or a fork. See:
 			// https://help.github.com/articles/checking-out-pull-requests-locally/#modifying-an-inactive-pull-request-locally
-			e.shell.Commentf("Fetch and checkout pull request head from GitHub")
+			a.shell.Commentf("Fetch and checkout pull request head from GitHub")
 		}
-		refspecs := []string{e.githubPRRefspec()}
+		refspecs := []string{plan.ref}
 
-		if e.Commit == "HEAD" {
+		if a.Commit == "HEAD" {
 			// If we don't know the commit, we don't want to fetch with a fallback (otherwise FETCH_HEAD
 			// will resolve during a fallback to the alphabetically earliest branch/tag - rather than the
 			// correct commit for this build)
 			if err := gitFetch(ctx, gitFetchArgs{
-				Shell:         e.shell,
+				Shell:         a.shell,
 				GitFetchFlags: gitFetchFlags,
 				Repository:    "origin",
 				// Retry:
 				// GithubPRHead failures are retriable as they are usually transient network errors
 				// GithubPRMmerge failures are not worth retrying as they are usually real merge conflicts
-				Retry:    kind == refspecGithubPRHead,
+				Retry:    plan.kind == refspecGithubPRHead,
 				RefSpecs: refspecs,
 			}); err != nil {
-				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, err, prMergeRefspecHint(kind == refspecGithubPRMerge))
+				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, err, plan.failureHint())
 			}
-			if kind == refspecGithubPRMerge && e.PullRequestHeadCommit != "" {
-				if err := e.validateGithubPRMergeHead(ctx); err != nil {
+			if plan.kind == refspecGithubPRMerge && a.PullRequestHeadCommit != "" {
+				if err := a.validateGithubPRMergeHead(ctx); err != nil {
 					return err
 				}
 			}
@@ -171,7 +212,7 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 			// refs/pull/* fetch exists only to obtain its objects, so a
 			// mirror hit makes that fetch redundant. A miss falls through to
 			// the canonical fetch below, unchanged.
-			hit, err := e.tryExistingCheckoutRemoteMirror(ctx, attempt, gitFetchFlags)
+			hit, err := a.tryExistingCheckoutRemoteMirror(ctx, speculative, gitFetchFlags)
 			if err != nil {
 				return err
 			}
@@ -181,42 +222,42 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 
 			// If we know the commit, also fetch it directly. The commit might not be in the history of `refspec` if there
 			// have been force pushes to the pull request, so this ensures we have it.
-			// Note: this is the typical case e.Commit != HEAD.
-			refspecs = append(refspecs, e.Commit)
+			// Note: this is the typical case Commit != HEAD.
+			refspecs = append(refspecs, a.Commit)
 			// We aim to eliminate network round-trip as much as possible so we use a single git fetch here.
 			var fetchErr error
-			if kind == refspecGithubPRHead && e.Commit != "" {
-				fetchErr = gitFetchPRHead(ctx, e.Commit, gitFetchArgs{
-					Shell:         e.shell,
+			if plan.kind == refspecGithubPRHead && a.Commit != "" {
+				fetchErr = gitFetchPRHead(ctx, a.Commit, gitFetchArgs{
+					Shell:         a.shell,
 					GitFetchFlags: gitFetchFlags,
 					Repository:    "origin",
 					RefSpecs:      refspecs,
 				})
 			} else {
-				fetchErr = gitFetchWithFallback(ctx, e.shell, gitFetchFlags, refspecs...)
+				fetchErr = gitFetchWithFallback(ctx, a.shell, gitFetchFlags, refspecs...)
 			}
 			if fetchErr != nil {
-				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, fetchErr, prMergeRefspecHint(kind == refspecGithubPRMerge))
+				return fmt.Errorf("fetching PR refspec %q: %w%s", refspecs, fetchErr, plan.failureHint())
 			}
 		}
 
-		gitFetchHead, _ := e.shell.Command("git", "rev-parse", "FETCH_HEAD").RunAndCaptureStdout(ctx)
-		e.shell.Commentf("FETCH_HEAD is now `%s`", gitFetchHead)
+		gitFetchHead, _ := a.shell.Command("git", "rev-parse", "FETCH_HEAD").RunAndCaptureStdout(ctx)
+		a.shell.Commentf("FETCH_HEAD is now `%s`", gitFetchHead)
 
 	case refspecBranch:
 		// If the commit is "HEAD" then we can't do a commit-specific fetch and will
 		// need to fetch the remote head and checkout the fetched head explicitly.
-		e.shell.Commentf("Fetch and checkout remote branch HEAD commit")
-		if err := gitFetchHeadRef(ctx, e.headBuildRefs(), gitFetchArgs{
-			Shell:         e.shell,
+		a.shell.Commentf("Fetch and checkout remote branch HEAD commit")
+		if err := gitFetchHeadRef(ctx, plan.headRefs, gitFetchArgs{
+			Shell:         a.shell,
 			GitFetchFlags: gitFetchFlags,
 			Repository:    "origin",
 		}); err != nil {
-			return fmt.Errorf("fetching branch %q: %w", e.Branch, err)
+			return fmt.Errorf("fetching branch %q: %w", a.Branch, err)
 		}
 
 	default: // refspecCommit
-		hit, err := e.tryExistingCheckoutRemoteMirror(ctx, attempt, gitFetchFlags)
+		hit, err := a.tryExistingCheckoutRemoteMirror(ctx, speculative, gitFetchFlags)
 		if err != nil {
 			return err
 		}
@@ -225,9 +266,9 @@ func (e *Executor) fetchSource(ctx context.Context, addBloblessFilter bool, atte
 		}
 
 		// Otherwise fetch and checkout the commit directly.
-		e.shell.Commentf("Fetch and checkout commit")
-		if err := gitFetchWithFallback(ctx, e.shell, gitFetchFlags, e.Commit); err != nil {
-			return fmt.Errorf("fetching commit %q: %w", e.Commit, err)
+		a.shell.Commentf("Fetch and checkout commit")
+		if err := gitFetchWithFallback(ctx, a.shell, gitFetchFlags, a.Commit); err != nil {
+			return fmt.Errorf("fetching commit %q: %w", a.Commit, err)
 		}
 	}
 
@@ -272,20 +313,22 @@ func gitFetchPRHead(ctx context.Context, commit string, args gitFetchArgs) error
 	return err
 }
 
-// headBuildRefs returns the refs a Commit=HEAD build may name, in fetch order.
+// headBuildRefs returns the refs naming the build's branch or tag, in fetch
+// order. A Commit=HEAD build fetches them, and the mirror refreshes them for
+// commit builds too.
 // git resolves a bare name in refs/tags/ before refs/heads/, so a tag would
 // shadow a same-named branch. BUILDKITE_TAG is set only for known tag builds.
 // Otherwise try the branch, then the bare name, which API, trigger and
 // scheduled builds rely on when BUILDKITE_BRANCH names a tag.
-func (e *Executor) headBuildRefs() []string {
+func (a *gitCheckoutAttempt) headBuildRefs() []string {
 	switch {
-	case e.Tag != "":
-		return []string{"refs/tags/" + e.Tag}
-	case e.Branch == "":
+	case a.Tag != "":
+		return []string{"refs/tags/" + a.Tag}
+	case a.Branch == "":
 		// gitFetch drops an empty refspec, fetching the configured refspecs.
 		return []string{""}
 	default:
-		return []string{"refs/heads/" + e.Branch, e.Branch}
+		return []string{"refs/heads/" + a.Branch, a.Branch}
 	}
 }
 
@@ -305,14 +348,14 @@ func gitFetchHeadRef(ctx context.Context, refs []string, args gitFetchArgs) erro
 	return err
 }
 
-func (e *Executor) validateGithubPRMergeHead(ctx context.Context) error {
-	commit, err := e.shell.Command("git", "cat-file", "commit", "FETCH_HEAD").RunAndCaptureStdout(
+func (a *gitCheckoutAttempt) validateGithubPRMergeHead(ctx context.Context) error {
+	commit, err := a.shell.Command("git", "cat-file", "commit", "FETCH_HEAD").RunAndCaptureStdout(
 		ctx,
 		shell.ShowStderr(false),
 	)
 	if err != nil {
 		return &gitError{
-			error: fmt.Errorf("verifying fetched GitHub pull request merge commit has expected head %q: %w", e.PullRequestHeadCommit, err),
+			error: fmt.Errorf("verifying fetched GitHub pull request merge commit has expected head %q: %w", a.PullRequestHeadCommit, err),
 			Type:  gitErrorFetch,
 		}
 	}
@@ -320,14 +363,14 @@ func (e *Executor) validateGithubPRMergeHead(ctx context.Context) error {
 	actualHead, ok := commitSecondParent(commit)
 	if !ok {
 		return &gitError{
-			error: fmt.Errorf("verifying fetched GitHub pull request merge commit has expected head %q: fetched commit has fewer than two parents", e.PullRequestHeadCommit),
+			error: fmt.Errorf("verifying fetched GitHub pull request merge commit has expected head %q: fetched commit has fewer than two parents", a.PullRequestHeadCommit),
 			Type:  gitErrorFetch,
 		}
 	}
 
-	if actualHead != e.PullRequestHeadCommit {
+	if actualHead != a.PullRequestHeadCommit {
 		return &gitError{
-			error: fmt.Errorf("fetched GitHub pull request merge commit does not match the build's pull request head: expected %q, got %q", e.PullRequestHeadCommit, actualHead),
+			error: fmt.Errorf("fetched GitHub pull request merge commit does not match the build's pull request head: expected %q, got %q", a.PullRequestHeadCommit, actualHead),
 			Type:  gitErrorFetch,
 		}
 	}
@@ -361,7 +404,7 @@ func prMergeRefspecHint(isMergeRefspec bool) string {
 
 // gitFetchWithFallback runs git fetch for refspecs; when it fails for a recoverable reason, it retries by fetching
 // all heads and tags.
-func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags string, refspecs ...string) error {
+func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags []string, refspecs ...string) error {
 	if len(refspecs) == 0 {
 		return fmt.Errorf("no refspecs provided for git fetch")
 	}
@@ -394,7 +437,7 @@ func gitFetchWithFallback(ctx context.Context, shell *shell.Shell, gitFetchFlags
 	return nil
 }
 
-func gitFetchAllHeadsAndTags(ctx context.Context, shell *shell.Shell, gitFetchFlags string) error {
+func gitFetchAllHeadsAndTags(ctx context.Context, shell *shell.Shell, gitFetchFlags []string) error {
 	// The refspecs might be something that's not possible to fetch directly
 	// (e.g. short commit hashes), so we fall back to fetching all heads and tags,
 	// hoping that the refspecs are included.

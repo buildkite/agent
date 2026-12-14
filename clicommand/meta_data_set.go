@@ -31,11 +31,16 @@ script output.
 The value must be a non-empty string, and strings containing only whitespace
 characters are not allowed.
 
+A value that starts with "-" is parsed as a flag. To set such a value, put it
+after "--" (with any options before the "--"), or pipe it in.
+
 Example:
 
     $ buildkite-agent meta-data set "foo" "bar"
     $ buildkite-agent meta-data set "foo" < ./tmp/meta-data-value
-    $ ./script/meta-data-generator | buildkite-agent meta-data set "foo"`
+    $ ./script/meta-data-generator | buildkite-agent meta-data set "foo"
+    $ buildkite-agent meta-data set "foo" -- "-c"
+    $ printf '%s' "-c" | buildkite-agent meta-data set "foo"`
 
 type MetaDataSetConfig struct {
 	GlobalConfig
@@ -105,20 +110,14 @@ var MetaDataSetCommand = &cli.Command{
 		}
 
 		// Set the meta data
-		if err := roko.NewRetrier(
+		r := roko.NewRetrier(
 			// 10x2 sec -> 2, 3, 5, 8, 13, 21, 34, 55, 89 seconds (total delay: 233 seconds)
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
+		)
+		if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 			resp, err := client.SetMetaData(ctx, cfg.Job, metaData)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return err
-			}
-			return nil
+			return struct{}{}, resp, err
 		}); err != nil {
 			return fmt.Errorf("failed to set meta-data: %w", err)
 		}

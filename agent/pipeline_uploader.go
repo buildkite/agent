@@ -2,8 +2,6 @@ package agent
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -119,56 +117,52 @@ func (u *PipelineUploader) pipelineUploadAsyncWithRetry(
 		roko.WithStrategy(roko.Constant(defaultSleepDuration)),
 		roko.WithSleepFunc(u.RetrySleepFunc),
 	)
-	return roko.DoFunc(ctx, r, func(r *roko.Retrier) (*pipelineUploadAsyncResult, error) {
+	// JSON marshaling errors are permanent, since the pipeline data itself is
+	// bad, and Retry doesn't retry them.
+	attempt := 0
+	_, resp, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 		resp, err := u.Client.UploadPipeline(
 			ctx,
 			u.JobID,
 			u.Change,
 			api.Header{
 				Name:  "X-Buildkite-Backoff-Sequence",
-				Value: strconv.Itoa(r.AttemptCount()),
+				Value: strconv.Itoa(attempt),
 			},
 		)
-		if err != nil {
-			// JSON marshaling errors are permanent — the pipeline data itself is bad.
-			if jsonerr := new(json.MarshalerError); errors.As(err, &jsonerr) {
-				r.Break()
-				return nil, err
-			}
-
-			if !api.BreakOnNonRetryable(r, resp, err) {
-				l.Warnf("%s (%s)", err, r)
-			}
-			return nil, err
-		}
-
-		result := new(pipelineUploadAsyncResult)
-
-		// An API that has the async upload feature enabled will return 202 with a Location header.
-		// Otherwise, if there was no error, then the upload is done.
-		if resp.StatusCode == http.StatusAccepted {
-			result.apiIsAsync = true
-		} else {
-			return result, nil
-		}
-
-		// If the API supported async uploads, we need to extract the location to poll for the
-		// upload's status, after sleeping for a bit to allow the upload to have processed
-		if result.sleepDuration, err = time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err != nil {
-			result.sleepDuration = defaultSleepAfterUploadDuration
-		}
-
-		if result.pipelineStatusURL, err = resp.Location(); err != nil {
-			l.Warnf("%s (%s)", err, r)
-			return nil, err
-		}
-
-		return result, nil
+		attempt++
+		return struct{}{}, resp, err
 	})
+	if err != nil {
+		return nil, err
+	}
+
+	result := new(pipelineUploadAsyncResult)
+
+	// An API that has the async upload feature enabled will return 202 with a Location header.
+	// Otherwise, if there was no error, then the upload is done.
+	if resp.StatusCode != http.StatusAccepted {
+		return result, nil
+	}
+	result.apiIsAsync = true
+
+	// If the API supported async uploads, we need to extract the location to poll for the
+	// upload's status, after sleeping for a bit to allow the upload to have processed
+	if result.sleepDuration, err = time.ParseDuration(resp.Header.Get("Retry-After") + "s"); err != nil {
+		result.sleepDuration = defaultSleepAfterUploadDuration
+	}
+
+	if result.pipelineStatusURL, err = resp.Location(); err != nil {
+		return nil, err
+	}
+
+	return result, nil
 }
 
 func (u *PipelineUploader) pollForPiplineUploadStatus(ctx context.Context, l logger.Logger) error {
-	return roko.NewRetrier(
+	// This polls until the upload is applied, rather than retrying failures, so
+	// it doesn't use api.Retry.
+	return roko.NewRetrier( //nolint:forbidigo // See above.
 		roko.WithMaxAttempts(defaultAttempts),
 		roko.WithStrategy(roko.Constant(defaultSleepDuration)),
 		roko.WithSleepFunc(u.RetrySleepFunc),

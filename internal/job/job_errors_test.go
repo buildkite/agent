@@ -122,7 +122,7 @@ func TestHookDisplayPathAfterCheckoutPathMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = root.Close() })
-	e := &Executor{shell: shell.NewTestShell(t), checkoutRoot: root}
+	e := &Executor{shell: shell.NewTestShell(t), checkoutDir: checkoutDirectory{root: root}}
 	e.shell.Env.Set("BUILDKITE_BUILD_CHECKOUT_PATH", filepath.Join(checkout, "services", "api"))
 
 	hook := filepath.Join(checkout, ".buildkite", "plugins", "lint", "hooks", "pre-command")

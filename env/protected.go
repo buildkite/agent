@@ -40,6 +40,9 @@ type protection struct {
 // in particular is applied to the shared `git clone --mirror`, so letting a job
 // set it would be a cross-job injection vector.
 //
+// BUILDKITE_GIT_ACCELERATOR_URL and _HOSTS are agent-only for the same reason:
+// they choose where the agent sends the repository's Git credential.
+//
 // BUILDKITE_GIT_REMOTE_MIRROR_URL is a third category: it is supplied by the
 // backend but immutable within the job. The executor intentionally snapshots it
 // at bootstrap and never refreshes it after hooks.
@@ -77,6 +80,8 @@ var protectedEnv = map[string]protection{
 	"BUILDKITE_CONTAINER_COUNT":                             {},
 	"BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES": {},
 	"BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES":             {},
+	"BUILDKITE_GIT_ACCELERATOR_HOSTS":                       {},
+	"BUILDKITE_GIT_ACCELERATOR_URL":                         {},
 	"BUILDKITE_GIT_CLONE_MIRROR_FLAGS":                      {},
 	"BUILDKITE_GIT_MIRRORS_LOCK_TIMEOUT":                    {},
 	"BUILDKITE_GIT_MIRRORS_PATH":                            {},

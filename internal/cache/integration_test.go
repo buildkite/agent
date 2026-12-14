@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -346,6 +347,7 @@ func setupTestCache(t *testing.T, storageType string) (cacheClient *client, cach
 		format:    "zip",
 		platform:  "linux/amd64",
 		registry:  "~",
+		dir:       workDir(t),
 		caches: []configuration.Cache{
 			{
 				Name:        "test-cache",
@@ -1101,6 +1103,57 @@ func TestCacheIntegration_RestoreOverlapAfterHomeChange(t *testing.T) {
 	}
 }
 
+// A target configured with an environment variable is addressed by the
+// configured path, so a restore hits on an agent where the variable points
+// somewhere else, and an empty variable fails before touching the targets.
+func TestCacheIntegration_EnvVarTargetPaths(t *testing.T) {
+	ctx := t.Context()
+
+	cacheClient, _, _ := setupTestCache(t, "local_file")
+	cacheClient.caches[0].TargetPaths = []string{"${TOOL_CACHE}/mods"}
+	registry := cacheClient.api.(*mockAPIClient).registries["~"]
+
+	agent1 := t.TempDir()
+	if err := os.WriteFile(filepath.Join(mkdir(t, filepath.Join(agent1, "mods")), "m.txt"), []byte("mods"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	t.Setenv("TOOL_CACHE", agent1)
+	if _, err := cacheClient.Save(ctx, "test-cache"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	if len(registry.cache) != 1 {
+		t.Fatalf("registry has %d entries, want 1", len(registry.cache))
+	}
+	for _, entry := range registry.cache {
+		if want := []string{"${TOOL_CACHE}/mods"}; !slices.Equal(entry.targetPaths, want) {
+			t.Errorf("saved target_paths = %q, want %q", entry.targetPaths, want)
+		}
+	}
+
+	agent2 := t.TempDir()
+	t.Setenv("TOOL_CACHE", agent2)
+	result, err := cacheClient.Restore(ctx, "test-cache")
+	if err != nil || !result.CacheRestored {
+		t.Fatalf("Restore = %+v, %v; want restored", result, err)
+	}
+	if content, err := os.ReadFile(filepath.Join(agent2, "mods", "m.txt")); err != nil || string(content) != "mods" {
+		t.Errorf("restored content = %q, %v; want %q", content, err, "mods")
+	}
+
+	t.Setenv("TOOL_CACHE", "")
+	saved, err := cacheClient.Save(ctx, "test-cache")
+	if !errors.Is(err, configuration.ErrUnsetVariable) || saved.CacheEntryCreated {
+		t.Errorf("Save with TOOL_CACHE empty = %+v, %v; want ErrUnsetVariable", saved, err)
+	}
+	result, err = cacheClient.Restore(ctx, "test-cache")
+	if !errors.Is(err, configuration.ErrUnsetVariable) || result.CacheRestored {
+		t.Errorf("Restore with TOOL_CACHE empty = %+v, %v; want ErrUnsetVariable", result, err)
+	}
+	if len(registry.cache) != 1 {
+		t.Errorf("registry has %d entries after failed save, want 1", len(registry.cache))
+	}
+}
+
 // A cleanup failure after an earlier target was removed must not extract a
 // partial cache or become a harmless miss. Use a protected target to force a
 // deterministic failure rather than racing filesystem operations in CI.
@@ -1112,7 +1165,7 @@ func TestCacheIntegration_CleanupFailureStopsBeforeExtraction(t *testing.T) {
 		storagePath = "/" + storagePath // file:///C:/... on Windows
 	}
 	c := &client{
-		api: newMockAPIClient("local_file"), registry: "~", format: "zip",
+		api: newMockAPIClient("local_file"), registry: "~", dir: workDir(t), format: "zip",
 		bucketURL: (&url.URL{Scheme: "file", Path: storagePath}).String(),
 		caches: []configuration.Cache{{
 			Name: "test-cache", TargetPaths: []string{first, second},

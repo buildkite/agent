@@ -85,3 +85,32 @@ func TestEnvSetStdin(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvSetOutputFormat(t *testing.T) {
+	t.Run("invalid", func(t *testing.T) {
+		jobEnv := env.New()
+		setupEnvCommandTest(t, "", jobEnv)
+
+		cmd := *EnvSetCommand
+		err := cmd.Run(t.Context(), []string{"set", "--output-format=invalido", "TEST_VAR=value"})
+		if err == nil || err.Error() != `invalid output format "invalido"` {
+			t.Fatalf("env set error = %v; want invalid output format error", err)
+		}
+		if got, exists := jobEnv.Get("TEST_VAR"); exists {
+			t.Errorf("TEST_VAR = %q; want it to remain unset", got)
+		}
+	})
+
+	t.Run("quiet", func(t *testing.T) {
+		jobEnv := env.New()
+		setupEnvCommandTest(t, "", jobEnv)
+
+		cmd := *EnvSetCommand
+		if err := cmd.Run(t.Context(), []string{"set", "--output-format=quiet", "TEST_VAR=value"}); err != nil {
+			t.Fatal(err)
+		}
+		if got, exists := jobEnv.Get("TEST_VAR"); !exists || got != "value" {
+			t.Errorf("TEST_VAR = %q, present = %t; want value", got, exists)
+		}
+	})
+}

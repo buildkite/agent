@@ -11,7 +11,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/job"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/bintest/v3"
@@ -1385,11 +1384,7 @@ func TestPolyglotHookOutputIsFlushed(t *testing.T) {
 			t.Run(tt.name+"/"+hook, func(t *testing.T) {
 				t.Parallel()
 
-				ctx := mainCtx
-				if tt.programStatus {
-					ctx, _ = experiments.Enable(ctx, experiments.ProgramStatus)
-				}
-				tester, err := NewExecutorTester(ctx)
+				tester, err := NewExecutorTester(mainCtx)
 				if err != nil {
 					t.Fatalf("NewExecutorTester() error = %v", err)
 				}
@@ -1402,7 +1397,11 @@ func TestPolyglotHookOutputIsFlushed(t *testing.T) {
 
 				// Debug logging writes process lines to stdout after the hook
 				// exits, which pushes held bytes through and hides the problem.
-				tester.RunAndCheck(t, "BUILDKITE_PROGRAM_STATUS=true", "BUILDKITE_AGENT_DEBUG=false")
+				tester.RunAndCheck(t,
+					"BUILDKITE_PROGRAM_STATUS=true",
+					fmt.Sprintf("BUILDKITE_PROGRAM_STATUS_ENABLED=%t", tt.programStatus),
+					"BUILDKITE_AGENT_DEBUG=false",
+				)
 
 				// The output belongs in the hook's own section. The next header
 				// may follow it on the same line, since the hook printed no newline.

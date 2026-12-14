@@ -66,30 +66,21 @@ func pause(ctx context.Context, cfg AgentPauseConfig, l logger.Logger) error {
 	client := api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
 
 	// Retry the agent pause a few times before giving up
-	if err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(5),
 		roko.WithStrategy(roko.Constant(1*time.Second)),
 		roko.WithJitter(),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		// Attempt to pause the agent
+	)
+	if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 		resp, err := client.Pause(ctx, &api.AgentPauseRequest{
 			Note:             cfg.Note,
 			TimeoutInMinutes: cfg.TimeoutInMinutes,
 		})
-
-		if api.BreakOnNonRetryable(r, resp, err) {
-			return err
-		}
-		if err != nil {
-			l.Warnf("%s (%s)", err, r)
-			return err
-		}
-
-		l.Infof("Successfully paused agent")
-		return nil
+		return struct{}{}, resp, err
 	}); err != nil {
 		return fmt.Errorf("failed to pause agent: %w", err)
 	}
 
+	l.Infof("Successfully paused agent")
 	return nil
 }

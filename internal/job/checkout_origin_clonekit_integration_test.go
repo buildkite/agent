@@ -109,12 +109,19 @@ func TestOriginCloneKitMirrorLifecycle(t *testing.T) {
 				return server.Client().Transport.RoundTrip(c)
 			})
 			defer func() { http.DefaultTransport = old }()
-			attempt := remoteMirrorAttempt{
-				site:     remoteMirrorSiteOnHostMirror,
-				url:      "https://must-not-be-used.example/repo.git",
+			plan := speculativePlan{
+				remoteMirror: remoteMirrorTarget{
+					site: remoteMirrorSiteOnHostMirror,
+					url:  "https://must-not-be-used.example/repo.git",
+				},
 				cloneKit: cloneKitSource{url: "https://origin.cursor.com/acme/repo.git", kind: "remote-mirror"},
 			}
-			dir, err := e.getOrUpdateMirrorDir(ctx, e.Repository, &attempt)
+			speculative := &speculativeAttempt{plan: plan}
+			result := &speculative.result
+			dir, err := mustNewGitCheckoutAttempt(t, e).getOrUpdateMirrorDir(ctx, e.Repository, speculative)
+			if result.outcome != remoteMirrorOutcomeSkipped || result.skipReason != remoteMirrorSkipCloneKit {
+				t.Errorf("result = %+v, want skipped origin-clonekit", result)
+			}
 			if mode == "cancel" {
 				if !errors.Is(err, context.Canceled) {
 					t.Fatalf("error=%v, want cancellation", err)

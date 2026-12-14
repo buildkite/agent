@@ -192,7 +192,7 @@ func TestRepositoryHookLocation(t *testing.T) {
 						t.Error(err)
 					}
 				})
-				e.checkoutRoot = root
+				e.checkoutDir.root = root
 			}
 
 			got, err := e.localHookPath("command")

@@ -44,6 +44,12 @@ func TestOriginCloneKitWithDefaultMirrorFlags(t *testing.T) {
 			if !strings.Contains(tester.Output, "Origin CloneKit: error (credentials)") {
 				t.Fatalf("CloneKit was not attempted with default mirror flags:\n%s", tester.Output)
 			}
+			// No remote mirror URL is set, so the remote mirror is skipped for
+			// no-url; mirrorStore.create overwrites that reason with
+			// origin-clonekit when it tries CloneKit. Pin that output.
+			if want := "Remote Git mirror: outcome=skipped site=none skip_reason=origin-clonekit"; !strings.Contains(tester.Output, want) {
+				t.Fatalf("output missing %q:\n%s", want, tester.Output)
+			}
 		})
 	}
 }
