@@ -316,8 +316,9 @@ func classifyCheckoutAttemptError(ctxErr, err error) checkoutRetryDecision {
 	case errors.Is(err, errCheckoutAttemptTimedOut):
 		// A timeout needs a fresh attempt even if Git was signal-killed or verification failed to finish.
 		return checkoutRetryDecision{cleanWorkdir: true}
-	case errors.Is(err, ErrCommitVerificationUnavailable):
-		// Verification already retries branch-tip fetches.
+	case errors.Is(err, ErrCommitVerificationUnavailable) && !errors.As(err, &gitErr):
+		// Verification retries its own fetches. For HEAD the branch-tip fetch
+		// is the source fetch, so its gitError follows normal checkout recovery.
 		return checkoutRetryDecision{stopRetry: true}
 	case shell.IsExitError(err) && shell.ExitCode(err) == -1:
 		return checkoutRetryDecision{stopRetry: true, warning: "Checkout was interrupted by a signal"}
