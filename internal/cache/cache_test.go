@@ -608,7 +608,10 @@ func TestRestoreCachesRejectsInvalidCaches(t *testing.T) {
 	}
 	fromEnv := build
 	fromEnv.CacheKey = []configuration.KeyPart{{Source: configuration.SourceEnv, Arg: "HOME"}}
+	templated := build
+	templated.TargetPaths = []string{"${HOME}/out"}
 	for name, caches := range map[string][]configuration.Cache{
+		"templated target":     {templated},
 		"non-literal key part": {fromEnv},
 		"duplicate name":       {build, build},
 	} {

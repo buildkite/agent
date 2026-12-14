@@ -175,6 +175,48 @@ func runExec(t *testing.T, apiClient *api.Client, cfg Config, cmd Command) (stdo
 	return o.String(), e.String(), err
 }
 
+func TestRunExec_EmptyTargetVariable(t *testing.T) {
+	reg, apiClient, cfg := setupExecTest(t)
+	writeFile(t, "cache.yml", `caches:
+  - name: build
+    cache_key: [v1]
+    target_paths: ["${OUT_DIR}"]
+`)
+	t.Setenv("OUT_DIR", "")
+	b := &build{}
+	cfg.FailOnError = true
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err == nil || b.runs != 0 {
+		t.Fatalf("strict exec: err = %v, runs = %d; want error before command", err, b.runs)
+	}
+	cfg.FailOnError = false
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err != nil || b.runs != 1 || len(reg.stores) != 0 {
+		t.Fatalf("default exec: err = %v, runs = %d, stores = %d; want one uncached run", err, b.runs, len(reg.stores))
+	}
+}
+
+// Keep literal and templated interpretations of the same output path separate.
+func TestRunExec_TemplatedTargetsUseNewLogVersion(t *testing.T) {
+	reg, apiClient, cfg := setupExecTest(t)
+	writeFile(t, "cache.yml", `caches:
+  - name: build
+    cache_key:
+      - { checksum: input.txt }
+    target_paths: ["${OUT_DIR}"]
+`)
+	t.Setenv("OUT_DIR", "out")
+	b := &build{}
+
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err != nil {
+		t.Fatalf("exec: %v", err)
+	}
+	if got := len(reg.stores); got != 1 {
+		t.Fatalf("got %d stores, want 1", got)
+	}
+	if got, want := reg.stores[0].TargetPaths, []string{"${OUT_DIR}", ".buildkite-cache-exec-build.v2.log"}; !slices.Equal(got, want) {
+		t.Errorf("saved entry target_paths = %q, want %q", got, want)
+	}
+}
+
 func TestRunExec_MissThenHit(t *testing.T) {
 	reg, apiClient, cfg := setupExecTest(t)
 	b := &build{}

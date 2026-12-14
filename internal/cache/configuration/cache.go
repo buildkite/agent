@@ -57,6 +57,9 @@ func (c Cache) Validate() error {
 			case isWholeAnchorTarget(targetPath):
 				errors = append(errors, fmt.Sprintf("target_paths[%d] '%s' refers to an entire home, working, or root directory; cache a subdirectory instead", i, targetPath))
 			}
+			if err := checkTemplate(targetPath); err != nil {
+				errors = append(errors, fmt.Sprintf("target_paths[%d]: %v", i, err))
+			}
 			if _, dup := seen[targetPath]; dup {
 				errors = append(errors, fmt.Sprintf("target_paths[%d] '%s' is duplicated (target_paths is a set)", i, targetPath))
 			}

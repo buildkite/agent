@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -133,7 +134,7 @@ func Save(ctx context.Context, apiClient *api.Client, cfg Config, caches []confi
 }
 
 // newLiteralClient returns a client for caches that reports no progress. Their
-// names must be unique, and their key parts literal: other sources read this
+// names must be unique, and their keys and targets literal: templates read this
 // process's environment and files, which needn't be the caller's.
 func newLiteralClient(apiClient *api.Client, cfg Config, caches []configuration.Cache) (*client, error) {
 	names := make(map[string]bool, len(caches))
@@ -142,6 +143,11 @@ func newLiteralClient(apiClient *api.Client, cfg Config, caches []configuration.
 			return nil, fmt.Errorf("%w: cache name %s is used more than once", ErrInvalidConfiguration, cache.Name)
 		}
 		names[cache.Name] = true
+		for _, path := range cache.TargetPaths {
+			if strings.Contains(path, "${") {
+				return nil, fmt.Errorf("%w: cache %s requires literal target paths", ErrInvalidConfiguration, cache.Name)
+			}
+		}
 		for _, part := range cache.CacheKey {
 			if part.Source != configuration.SourceLiteral {
 				return nil, fmt.Errorf("%w: cache %s has a %s key part, but only literal key parts are supported", ErrInvalidConfiguration, cache.Name, part.Source)

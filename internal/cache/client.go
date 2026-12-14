@@ -200,7 +200,13 @@ func (c *client) findCache(name string) (*configuration.Cache, error) {
 
 // resolveCacheKey resolves the structured cache_key to the flat wire shape the
 // backend expects, reading the live environment/filesystem (nil env = OS env).
+// Check target variables before contacting the registry or touching any files.
 func (c *client) resolveCacheKey(cacheConfig *configuration.Cache) ([]api.CacheKeyPart, error) {
+	for _, path := range cacheConfig.TargetPaths {
+		if _, err := configuration.ExpandEnv(path, nil); err != nil {
+			return nil, fmt.Errorf("target_paths: %w", err)
+		}
+	}
 	return configuration.ResolveCacheKey(cacheConfig.CacheKey, nil)
 }
 
