@@ -92,9 +92,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.
 	ctx = spanCtx
 
-	// Reject append before any fetch (including the base branch or mirror) can
-	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	if a.Commit == "HEAD" && hasAppendFetchFlags(a.flags.fetch) {
+	// Reject append for HEAD checkouts that use FETCH_HEAD rather than a verified pin.
+	if a.Commit == "HEAD" && !a.pinHEADForVerification() && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 
