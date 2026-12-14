@@ -10,6 +10,9 @@ import (
 type Cache struct {
 	// Name of the cache entry to save.
 	Name string `yaml:"name"`
+	// Template names a built-in template (see templates.yml) that supplies
+	// CacheKey and TargetPaths when they are not set.
+	Template string `yaml:"template"`
 	// Key of the cache entry to save, this can be a template string.
 	CacheKey []KeyPart `yaml:"cache_key"`
 	// Target Paths to remove.

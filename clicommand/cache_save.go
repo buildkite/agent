@@ -67,7 +67,9 @@ to the working directory and hashed together into one digest:
           - { agent: arch }
           - { checksum: [package-lock.json, "patches/*.patch"] }
         target_paths:
-          - node_modules`
+          - node_modules
+
+` + cacheTemplatesHelp
 
 type CacheSaveConfig struct {
 	GlobalConfig
