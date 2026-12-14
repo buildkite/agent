@@ -51,10 +51,6 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	// Resolve the key before the command can change its inputs, and pin it as literal parts so the save uses the
 	// same key. Literal parts are all mandatory: replaying a fallback's output would misrepresent what ran.
 	key, err := c.resolveCacheKey(cacheConfig)
-	if errors.Is(err, configuration.ErrUnsetVariable) {
-		l.Infof("Skipping cache %q: %v; running the command without caching", name, err)
-		return command(stdout, stderr)
-	}
 	if err != nil {
 		return RunUncached(l, cfg.FailOnError, fmt.Errorf("failed to resolve cache key for %q: %w", name, err), stdout, stderr, command)
 	}
@@ -67,8 +63,8 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	}
 
 	// The format version is in the name, which is part of the entry's address, so a new format never reads old entries.
-	// Entries with ${VAR} targets use v2: an agent that can't expand them would discard their files but still find a
-	// v1 log, and skip the command without its outputs.
+	// Keep ${VAR} targets separate from older agents that took them literally.
+	// Otherwise we could replay their logs without restoring the expanded outputs.
 	logVersion := "v1"
 	if slices.ContainsFunc(cacheConfig.TargetPaths, func(p string) bool { return strings.Contains(p, "${") }) {
 		logVersion = "v2"

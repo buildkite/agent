@@ -8,8 +8,7 @@ import (
 )
 
 // ErrUnsetVariable means a target path refers to an environment variable that
-// is unset or empty. The cache is skipped rather than falling back to a literal
-// path.
+// is unset or empty.
 var ErrUnsetVariable = errors.New("unset or empty environment variable")
 
 var variableName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

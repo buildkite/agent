@@ -72,7 +72,8 @@ to the working directory and hashed together into one digest:
 target_paths can name environment variables as ${VAR}. Entries are addressed
 by the paths as written, not as expanded, so a cache saved where GOMODCACHE is
 /buildkite/builds/agent-1/go/pkg/mod restores on an agent where it points
-somewhere else. A cache whose paths need an unset or empty variable is skipped:
+somewhere else. An unset or empty variable causes a cache error. By default the
+agent warns and continues; with --cache-fail-on-error the command fails.
 
     caches:
       - name: go_modules

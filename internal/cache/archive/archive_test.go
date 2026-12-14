@@ -520,9 +520,35 @@ func TestV2_HomePortability(t *testing.T) {
 	assertFileContent(t, filepath.Join(homeB, ".cache", "x.txt"), "data")
 }
 
-// TestTemplateTargetsRestoreWhereTheyPointNow checks that a target configured
-// with environment variables restores to wherever the same configured path
-// points at restore time, matched by configured path rather than position.
+func TestTemplateAnchor(t *testing.T) {
+	mustTrace(t)
+	saved := t.TempDir()
+	t.Setenv("TOOLS", saved)
+	t.Setenv("VERSION", "1")
+	writeTestFile(t, filepath.Join(saved, "go-1", "bin", "go"), "binary")
+	writeTestFile(t, filepath.Join(saved, "file"), "single")
+	t.Setenv("FILE", filepath.Join(saved, "file"))
+	paths := []string{"${TOOLS}/go-${VERSION}/bin", "${FILE}"}
+	info, err := BuildArchive(t.Context(), paths, "tools", saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(info.ArchivePath) }()
+	m := readArchiveManifest(t, info).Mappings
+	if m["_0"] != "${TOOLS}/go-${VERSION}" || m["_1"] != "${FILE}" {
+		t.Fatalf("unexpected anchors: %v", m)
+	}
+	restored := t.TempDir()
+	t.Setenv("TOOLS", "relative")
+	t.Setenv("VERSION", "2")
+	t.Setenv("FILE", "renamed")
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, paths, restored); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, filepath.Join(restored, "relative", "go-2", "bin", "go"), "binary")
+	assertFileContent(t, filepath.Join(restored, "renamed"), "single")
+}
+
 func TestTemplateTargetsRestoreWhereTheyPointNow(t *testing.T) {
 	mustTrace(t)
 	setHomeDir(t, t.TempDir())

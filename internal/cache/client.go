@@ -200,8 +200,7 @@ func (c *client) findCache(name string) (*configuration.Cache, error) {
 
 // resolveCacheKey resolves the structured cache_key to the flat wire shape the
 // backend expects, reading the live environment/filesystem (nil env = OS env).
-// It fails with configuration.ErrUnsetVariable, meaning the cache should be
-// skipped, if a target path needs an unset variable.
+// Check target variables before contacting the registry or touching any files.
 func (c *client) resolveCacheKey(cacheConfig *configuration.Cache) ([]api.CacheKeyPart, error) {
 	for _, path := range cacheConfig.TargetPaths {
 		if _, err := configuration.ExpandEnv(path, nil); err != nil {
@@ -209,11 +208,6 @@ func (c *client) resolveCacheKey(cacheConfig *configuration.Cache) ([]api.CacheK
 		}
 	}
 	return configuration.ResolveCacheKey(cacheConfig.CacheKey, nil)
-}
-
-// skipReason explains why a cache was skipped instead of saved or restored.
-func skipReason(err error) string {
-	return "Cache skipped: " + err.Error()
 }
 
 // ProgressCallback is invoked during Save and Restore to report progress.
@@ -235,10 +229,6 @@ type SaveResult struct {
 
 	// Key is the actual cache key that was used (after template expansion).
 	Key string
-
-	// SkipReason explains why the cache was skipped without saving, such as a
-	// target path needing an unset environment variable.
-	SkipReason string
 
 	// UploadID is the unique identifier for this upload (if created).
 	// Empty if CacheEntryCreated is false.

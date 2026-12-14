@@ -1105,7 +1105,7 @@ func TestCacheIntegration_RestoreOverlapAfterHomeChange(t *testing.T) {
 
 // A target configured with an environment variable is addressed by the
 // configured path, so a restore hits on an agent where the variable points
-// somewhere else, and an unset variable skips the cache.
+// somewhere else, and an empty variable fails before touching the targets.
 func TestCacheIntegration_EnvVarTargetPaths(t *testing.T) {
 	ctx := t.Context()
 
@@ -1142,15 +1142,15 @@ func TestCacheIntegration_EnvVarTargetPaths(t *testing.T) {
 
 	t.Setenv("TOOL_CACHE", "")
 	saved, err := cacheClient.Save(ctx, "test-cache")
-	if err != nil || !strings.Contains(saved.SkipReason, "TOOL_CACHE") {
-		t.Errorf("Save with TOOL_CACHE empty = %+v, %v; want skipped naming TOOL_CACHE", saved, err)
+	if !errors.Is(err, configuration.ErrUnsetVariable) || saved.CacheEntryCreated {
+		t.Errorf("Save with TOOL_CACHE empty = %+v, %v; want ErrUnsetVariable", saved, err)
 	}
 	result, err = cacheClient.Restore(ctx, "test-cache")
-	if err != nil || result.CacheRestored || !strings.Contains(result.NotRestoredReason, "TOOL_CACHE") {
-		t.Errorf("Restore with TOOL_CACHE empty = %+v, %v; want skipped naming TOOL_CACHE", result, err)
+	if !errors.Is(err, configuration.ErrUnsetVariable) || result.CacheRestored {
+		t.Errorf("Restore with TOOL_CACHE empty = %+v, %v; want ErrUnsetVariable", result, err)
 	}
 	if len(registry.cache) != 1 {
-		t.Errorf("registry has %d entries after skipped save, want 1", len(registry.cache))
+		t.Errorf("registry has %d entries after failed save, want 1", len(registry.cache))
 	}
 }
 

@@ -37,10 +37,6 @@ type Mapping struct {
 	base string
 	// resolved is the absolute path the target resolves to on this machine.
 	resolved string
-	// root is set when Path names environment variables: the slash-separated
-	// path of the target relative to base, recorded so a restore can move the
-	// entries to wherever the variables point on that machine.
-	root string
 }
 
 // ResolvedPath is the absolute path on this machine the target resolves to.
@@ -99,24 +95,41 @@ func PathsToMappings(paths []string, dir string) ([]Mapping, error) {
 		if isRootAnchor(anchor) && filepath.Clean(resolved) == filepath.Clean(base) {
 			return nil, fmt.Errorf("cannot cache the volume/filesystem root %q", resolved)
 		}
-		m := Mapping{
+		if template := templateAnchor(path); template != "" {
+			anchor = template
+			base, err = ResolveConfigPath(anchor, dir)
+			if err != nil {
+				return nil, err
+			}
+			if !isUnder(resolved, base) {
+				return nil, fmt.Errorf("target %q escapes its anchor %q", path, anchor)
+			}
+		}
+		mappings = append(mappings, Mapping{
 			Path:      path,
 			Namespace: fmt.Sprintf("_%d", i),
 			Anchor:    anchor,
 			base:      base,
 			resolved:  resolved,
-		}
-		if expanded != path {
-			rel, err := filepath.Rel(base, resolved)
-			if err != nil {
-				return nil, fmt.Errorf("failed to locate target %q under %q: %w", resolved, base, err)
-			}
-			m.root = filepath.ToSlash(rel)
-		}
-		mappings = append(mappings, m)
+		})
 	}
 
 	return mappings, nil
+}
+
+// templateAnchor keeps the prefix through the last component with a variable.
+// For ${MISE_DATA_DIR}/installs/go, the archive stores installs/go under ${MISE_DATA_DIR}.
+func templateAnchor(path string) string {
+	i := strings.LastIndex(path, "${")
+	if i < 0 {
+		return ""
+	}
+	for j := i; j < len(path); j++ {
+		if os.IsPathSeparator(path[j]) {
+			return path[:j]
+		}
+	}
+	return path
 }
 
 // classifyAndResolvePath determines a configured path's anchor, the absolute

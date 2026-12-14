@@ -8,7 +8,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"time"
 
@@ -60,12 +59,22 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 	// Normalise the configured target paths so archive destinations can be
 	// matched against them regardless of spelling ("~/cache" vs "$HOME/cache").
 	configPaths := make([]string, len(paths))
+	// Only expand templates from the local config, never arbitrary variables
+	// named by an archive or a namespace the caller didn't request.
+	templates := make(map[string]string)
 	for i, p := range paths {
 		resolved, err := ResolveConfigPath(p, dir)
 		if err != nil {
 			return nil, fmt.Errorf("failed to resolve config path %q: %w", p, err)
 		}
 		configPaths[i] = resolved
+		if anchor := templateAnchor(p); anchor != "" {
+			base, err := ResolveConfigPath(anchor, dir)
+			if err != nil {
+				return nil, err
+			}
+			templates[anchor] = base
+		}
 	}
 
 	// Entries that are not restored (the manifest, and namespaces absent from
@@ -93,21 +102,25 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 			return discard(file.Name), nil
 		}
 
-		namespace, rest, ok := splitNamespace(file.Name)
-		if !ok {
-			slog.Warn("archive entry has no namespace, skipping", "entry", file.Name)
-			return discard(file.Name), nil
-		}
-
+		namespace, rest, _ := strings.Cut(file.Name, "/")
 		anchor, ok := manifest.Mappings[namespace]
 		if !ok {
 			slog.Warn("archive entry namespace not in manifest, skipping", "entry", file.Name)
 			return discard(file.Name), nil
 		}
 
-		base, err := resolveAnchor(anchor, dir)
-		if err != nil {
-			return "", err
+		base, ok := templates[anchor]
+		if !ok {
+			// Only a template can name a file or directory to restore at
+			// the anchor itself. Leave home and cwd untouched.
+			if rest == "" || templateAnchor(anchor) != "" {
+				return discard(file.Name), nil
+			}
+			var err error
+			base, err = resolveAnchor(anchor, dir)
+			if err != nil {
+				return "", err
+			}
 		}
 
 		dest := filepath.Clean(filepath.Join(base, filepath.FromSlash(rest)))
@@ -116,23 +129,6 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 		// zip-slip payloads (e.g. "_0/../../etc/passwd") before they escape.
 		if !isUnder(dest, base) {
 			return "", fmt.Errorf("entry %q escapes its anchor %q", file.Name, base)
-		}
-
-		// A target configured with environment variables restores to wherever
-		// the same configured path points here, which can differ from where it
-		// was saved (e.g. a per-agent build directory).
-		if root, ok := manifest.Roots[namespace]; ok {
-			i := slices.Index(paths, root.Template)
-			if i == -1 {
-				return discard(file.Name), nil
-			}
-			savedRoot := filepath.Join(base, filepath.FromSlash(root.Path))
-			rel, err := filepath.Rel(savedRoot, dest)
-			if err != nil || !isUnder(dest, savedRoot) {
-				return "", fmt.Errorf("entry %q escapes its target %q", file.Name, root.Template)
-			}
-			foundPaths[paths[i]] = true
-			return filepath.Join(configPaths[i], rel), nil
 		}
 
 		// Restore an entry only if it falls under a configured target; otherwise discard
@@ -185,16 +181,6 @@ func ExtractFiles(ctx context.Context, zipFile *os.File, zipFileLen int64, paths
 func discardName(discardDir, name string) string {
 	sum := sha256.Sum256([]byte(name))
 	return filepath.Join(discardDir, hex.EncodeToString(sum[:]))
-}
-
-// splitNamespace splits an entry name into its leading namespace ("_0") and
-// the anchor-relative remainder. Zip entry names always use forward slashes.
-func splitNamespace(name string) (namespace, rest string, ok bool) {
-	i := strings.IndexByte(name, '/')
-	if i <= 0 || i == len(name)-1 {
-		return "", "", false
-	}
-	return name[:i], name[i+1:], true
 }
 
 // isUnder reports whether p is root itself or a path beneath it.

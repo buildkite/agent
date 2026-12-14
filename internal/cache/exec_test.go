@@ -175,9 +175,26 @@ func runExec(t *testing.T, apiClient *api.Client, cfg Config, cmd Command) (stdo
 	return o.String(), e.String(), err
 }
 
-// An agent that can't expand ${VAR} reads it as a literal path and discards the
-// entry's files on restore. A templated entry's log must have a name such an
-// agent doesn't look for, or it would replay the log and skip the command.
+func TestRunExec_EmptyTargetVariable(t *testing.T) {
+	reg, apiClient, cfg := setupExecTest(t)
+	writeFile(t, "cache.yml", `caches:
+  - name: build
+    cache_key: [v1]
+    target_paths: ["${OUT_DIR}"]
+`)
+	t.Setenv("OUT_DIR", "")
+	b := &build{}
+	cfg.FailOnError = true
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err == nil || b.runs != 0 {
+		t.Fatalf("strict exec: err = %v, runs = %d; want error before command", err, b.runs)
+	}
+	cfg.FailOnError = false
+	if _, _, err := runExec(t, apiClient, cfg, b.run); err != nil || b.runs != 1 || len(reg.stores) != 0 {
+		t.Fatalf("default exec: err = %v, runs = %d, stores = %d; want one uncached run", err, b.runs, len(reg.stores))
+	}
+}
+
+// Keep literal and templated interpretations of the same output path separate.
 func TestRunExec_TemplatedTargetsUseNewLogVersion(t *testing.T) {
 	reg, apiClient, cfg := setupExecTest(t)
 	writeFile(t, "cache.yml", `caches:

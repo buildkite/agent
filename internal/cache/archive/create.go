@@ -72,12 +72,6 @@ func BuildArchive(ctx context.Context, paths []string, key, dir string) (*Archiv
 
 		plans = append(plans, plan{mapping: mapping, chroot: chroot, prefix: prefix})
 		manifest.Mappings[mapping.Namespace] = mapping.Anchor
-		if mapping.root != "" {
-			if manifest.Roots == nil {
-				manifest.Roots = make(map[string]Root)
-			}
-			manifest.Roots[mapping.Namespace] = Root{Template: mapping.Path, Path: mapping.root}
-		}
 	}
 
 	// Reject overlapping targets: they archive shared files twice and collide on
@@ -185,12 +179,8 @@ func archiveMapping(ctx context.Context, zw *zip.Writer, resolvedPath, chroot, p
 	for _, f := range reader.File {
 		hdr := f.FileHeader
 
-		// A "." entry is quickzip's name for the chroot root, which only appears
-		// when the target IS its anchor base (a bare "~" or "."). Name it after
-		// the namespace; splitNamespace drops a namespace-only entry on extract,
-		// so the base dir's own mode isn't restored — harmless, since home and
-		// cwd always already exist. prefix ends in "/" (a dir entry to klauspost),
-		// so trim it for a non-directory root.
+		// A target that is its own anchor has a namespace-only entry.
+		// A trailing slash marks a directory, so trim it for a file.
 		switch {
 		case path.Clean(f.Name) != ".":
 			hdr.Name = prefix + f.Name
