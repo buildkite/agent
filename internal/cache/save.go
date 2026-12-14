@@ -85,7 +85,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	c.callProgress(cacheID, "validating", "Validating cache configuration", 0, 0)
 
 	// Validate cache paths exist
-	if err := checkPathsExist(cacheConfig.TargetPaths); err != nil {
+	if err := checkPathsExist(cacheConfig.TargetPaths, c.dir); err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "invalid cache paths")
 		return result, fmt.Errorf("invalid cache paths: %w", err)
@@ -154,7 +154,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	c.callProgress(cacheID, "building_archive", "Building archive", 0, len(cacheConfig.TargetPaths))
 
 	// Build archive
-	archiveInfo, err := archive.BuildArchive(ctx, cacheConfig.TargetPaths, cacheID)
+	archiveInfo, err := archive.BuildArchive(ctx, cacheConfig.TargetPaths, cacheID, c.dir)
 	if err != nil {
 		span.RecordError(err)
 		span.SetStatus(codes.Error, "failed to build archive")
@@ -331,24 +331,21 @@ func blobAlreadyStored(ctx context.Context, blobStore store.Blob, key string, si
 	return true
 }
 
-// checkPathsExist validates that all paths exist on the filesystem
-func checkPathsExist(paths []string) error {
+// checkPathsExist validates that all paths exist on the filesystem, with
+// relative paths resolved against dir.
+func checkPathsExist(paths []string, dir string) error {
 	if len(paths) == 0 {
 		return fmt.Errorf("no paths provided")
 	}
 
 	for _, path := range paths {
-		// Handle ~ expansion
-		if len(path) > 0 && path[0] == '~' {
-			homeDir, err := os.UserHomeDir()
-			if err != nil {
-				return fmt.Errorf("failed to get home directory: %w", err)
-			}
-			path = homeDir + path[1:]
+		resolved, err := archive.ResolveConfigPath(path, dir)
+		if err != nil {
+			return err
 		}
 
 		// Check if the path exists
-		if _, err := os.Stat(path); os.IsNotExist(err) {
+		if _, err := os.Stat(resolved); os.IsNotExist(err) {
 			return fmt.Errorf("path does not exist: %s", path)
 		}
 	}

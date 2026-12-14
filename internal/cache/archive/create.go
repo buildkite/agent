@@ -19,8 +19,9 @@ import (
 	"go.opentelemetry.io/otel/attribute"
 )
 
-// BuildArchive builds a cache archive for the given target paths.
-func BuildArchive(ctx context.Context, paths []string, key string) (*ArchiveInfo, error) {
+// BuildArchive builds a cache archive for the given target paths, with relative
+// paths resolved against dir.
+func BuildArchive(ctx context.Context, paths []string, key, dir string) (*ArchiveInfo, error) {
 	_, span := trace.Start(ctx, "BuildArchive")
 	defer span.End()
 
@@ -43,7 +44,7 @@ func BuildArchive(ctx context.Context, paths []string, key string) (*ArchiveInfo
 	checksummer := NewChecksumSHA256(archiveFile)
 	zw := zip.NewWriter(checksummer)
 
-	mappings, err := PathsToMappings(paths)
+	mappings, err := PathsToMappings(paths, dir)
 	if err != nil {
 		return nil, fmt.Errorf("failed to get mappings: %w", err)
 	}
@@ -178,12 +179,8 @@ func archiveMapping(ctx context.Context, zw *zip.Writer, resolvedPath, chroot, p
 	for _, f := range reader.File {
 		hdr := f.FileHeader
 
-		// A "." entry is quickzip's name for the chroot root, which only appears
-		// when the target IS its anchor base (a bare "~" or "."). Name it after
-		// the namespace; splitNamespace drops a namespace-only entry on extract,
-		// so the base dir's own mode isn't restored — harmless, since home and
-		// cwd always already exist. prefix ends in "/" (a dir entry to klauspost),
-		// so trim it for a non-directory root.
+		// A target that is its own anchor has a namespace-only entry.
+		// A trailing slash marks a directory, so trim it for a file.
 		switch {
 		case path.Clean(f.Name) != ".":
 			hdr.Name = prefix + f.Name

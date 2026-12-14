@@ -60,7 +60,7 @@ func TestCacheBindMounts(t *testing.T) {
 	}
 	configuredTarget := filepath.Join(alias, filepath.Base(target))
 	c := &client{
-		api: newMockAPIClient("local_file"), registry: "~", format: "zip",
+		api: newMockAPIClient("local_file"), registry: "~", dir: workDir(t), format: "zip",
 		bucketURL: (&url.URL{Scheme: "file", Path: storage}).String(),
 		caches: []configuration.Cache{{
 			Name: "mounted", TargetPaths: []string{configuredTarget},
@@ -112,7 +112,7 @@ func TestCacheBindMounts(t *testing.T) {
 
 	t.Run("protected mount remains protected", func(t *testing.T) {
 		t.Chdir(target)
-		if err := cleanPath(t.Context(), target); err == nil || !strings.Contains(err.Error(), "protected directory") {
+		if err := cleanPath(t.Context(), target, workDir(t)); err == nil || !strings.Contains(err.Error(), "protected directory") {
 			t.Fatalf("cleanPath should protect mounted cwd: %v", err)
 		}
 		if got, err := os.ReadFile(filepath.Join(source, "dependency")); err != nil || string(got) != want {
