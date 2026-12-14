@@ -113,6 +113,8 @@ func addGitRemoteErrorPatterns(smelt map[string]bool) {
 	for _, pattern := range gitNetworkErrorPatterns {
 		smelt[pattern] = false
 	}
+	smelt[gitErrStrTerminalPromptsDisabled] = false
+	smelt[gitErrStrForbidden] = false
 }
 
 type gitErrorCaptureSkippedKey struct{}

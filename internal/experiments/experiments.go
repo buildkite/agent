@@ -25,13 +25,15 @@ const (
 	// Available experiments
 	AgentAPI                       = "agent-api"
 	DockerExecutor                 = "docker-executor"
+	GitAcceleratorCloneKit         = "git-accelerator-clonekit"
+	GitAcceleratorMirror           = "git-accelerator-mirror"
 	InterpolationPrefersRuntimeEnv = "interpolation-prefers-runtime-env"
 	OriginCloneKit                 = "origin-clonekit"
 	PostBootstrapHook              = "post-bootstrap-hook"
 	PreBootstrapHookTimeout        = "pre-bootstrap-hook-timeout"
-	ProgramStatus                  = "program-status"
 	PTYRaw                         = "pty-raw"
 	LegacyPostHookOrder            = "legacy-post-hook-order"
+	StartPaused                    = "start-paused"
 	ZipPlugins                     = "zip-plugins"
 
 	// Promoted or removed experiments - un-export these to ensure no new code
@@ -49,6 +51,7 @@ const (
 	normalisedUploadPaths      = "normalised-upload-paths"
 	overrideZeroExitOnCancel   = "override-zero-exit-on-cancel"
 	polyglotHooks              = "polyglot-hooks"
+	programStatus              = "program-status"
 	propagateAgentConfigVars   = "propagate-agent-config-vars"
 	resolveCommitAfterCheckout = "resolve-commit-after-checkout"
 	useZZGlob                  = "use-zzglob"
@@ -58,13 +61,15 @@ var (
 	Available = map[string]struct{}{
 		AgentAPI:                       {},
 		DockerExecutor:                 {},
+		GitAcceleratorCloneKit:         {},
+		GitAcceleratorMirror:           {},
 		InterpolationPrefersRuntimeEnv: {},
 		OriginCloneKit:                 {},
 		LegacyPostHookOrder:            {},
 		PostBootstrapHook:              {},
 		PreBootstrapHookTimeout:        {},
-		ProgramStatus:                  {},
 		PTYRaw:                         {},
+		StartPaused:                    {},
 		ZipPlugins:                     {},
 	}
 
@@ -82,6 +87,7 @@ var (
 		normalisedUploadPaths:      standardPromotionMsg(normalisedUploadPaths, "v4"),
 		overrideZeroExitOnCancel:   standardPromotionMsg(overrideZeroExitOnCancel, "v4"),
 		polyglotHooks:              standardPromotionMsg(polyglotHooks, "v3.85.0"),
+		programStatus:              "The program-status experiment has been promoted to a stable feature in agent version v4.18.0, and is on by default. You can safely remove the `--experiment program-status` flag to silence this message. To turn it off, use `--no-program-status`",
 		propagateAgentConfigVars:   standardPromotionMsg(propagateAgentConfigVars, "v4"),
 		resolveCommitAfterCheckout: standardPromotionMsg(resolveCommitAfterCheckout, "v4"),
 		useZZGlob:                  standardPromotionMsg(useZZGlob, "v3.104.0"),

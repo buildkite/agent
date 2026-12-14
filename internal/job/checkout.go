@@ -44,11 +44,28 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 	if err := e.validateRepositoryAllowedForCheckout(e.Repository); err != nil {
 		return err
 	}
-	remoteMirrorURL := e.GitRemoteMirrorURL
-	if remoteMirrorURL != "" {
-		if err := e.validateRepositoryAllowedForCheckout(remoteMirrorURL); err != nil {
-			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s", redact.URLCredentials(remoteMirrorURL))
-			remoteMirrorURL = ""
+	var remoteMirror remoteMirrorSource
+	if e.GitSnapshots {
+		// Git snapshots replace every kind of mirror for the job. The backend's
+		// settings stay as they are for other jobs.
+		if e.GitRemoteMirrorURL != "" || e.GitAcceleratorURL != "" {
+			e.shell.Commentf("Git snapshots are enabled; not using the remote Git mirror or Git accelerator for this job")
+		}
+	} else {
+		remoteMirror = remoteMirrorSource{url: e.GitRemoteMirrorURL}
+		rejectedMirror := remoteMirror.url != "" && e.validateRepositoryAllowedForCheckout(remoteMirror.url) != nil
+		if rejectedMirror {
+			remoteMirror.url = ""
+		}
+		if remoteMirror.url == "" && e.GitAcceleratorURL != "" && experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+			remoteMirror = e.gitAcceleratorSource()
+		}
+		if rejectedMirror {
+			fallback := "canonical repository"
+			if remoteMirror.accelerator != nil {
+				fallback = "Git accelerator"
+			}
+			e.shell.Commentf("Remote Git mirror is not permitted by --allowed-repositories; using %s: %s", fallback, redact.URLCredentials(e.GitRemoteMirrorURL))
 		}
 	}
 
@@ -90,9 +107,15 @@ func (e *Executor) CheckoutPhase(ctx context.Context) (retErr error) {
 		return err
 	}
 
-	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirrorURL)); err != nil {
+	if err := e.restoreGitSnapshot(ctx, checkoutPath); err != nil {
 		return err
 	}
+
+	if err := e.checkout(ctx, e.defaultCheckoutWithMirror(remoteMirror)); err != nil {
+		return err
+	}
+
+	e.saveGitSnapshot(ctx)
 
 	if err := e.sendCommitToBuildkite(ctx); err != nil {
 		e.shell.OptionalWarningf("git-commit-resolution-failed", "Couldn't send commit information to Buildkite: %v", err)
@@ -360,25 +383,33 @@ func (e *Executor) runDefaultCheckoutAttempt(ctx context.Context, previousAttemp
 	return err
 }
 
-func (e *Executor) defaultCheckoutWithMirror(remoteMirrorURL string) func(context.Context, int) error {
+func (e *Executor) defaultCheckoutWithMirror(remoteMirror remoteMirrorSource) func(context.Context, int) error {
 	return func(ctx context.Context, previousAttempts int) error {
-		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirrorURL)
+		return e.defaultCheckoutPhase(ctx, previousAttempts, remoteMirror)
 	}
 }
 
-func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirrorURL string) error {
+func (e *Executor) defaultCheckoutPhase(ctx context.Context, previousAttempts int, remoteMirror remoteMirrorSource) error {
 	attempt, err := e.newGitCheckoutAttempt()
 	if err != nil {
 		return err
 	}
-	err = attempt.run(ctx, previousAttempts, remoteMirrorURL)
+	err = attempt.run(ctx, previousAttempts, remoteMirror)
 	// Apply partial results even on failure: retries must use the same pin,
-	// and job teardown owns snapshots from every attempt.
+	// job teardown owns snapshots from every attempt, and later phases and
+	// hooks see the mirror the attempt used. Only a successful attempt
+	// resolves a commit.
 	if attempt.pinnedCommit != "" {
 		e.Commit = attempt.pinnedCommit
 	}
 	e.commitVerified = e.commitVerified || attempt.verified
 	e.cleanupDirs = append(e.cleanupDirs, attempt.snapshotDirs...)
+	if attempt.mirrorUpdated {
+		e.shell.Env.Set("BUILDKITE_REPO_MIRROR", attempt.mirrorDir)
+	}
+	if attempt.resolvedCommit != "" {
+		e.shell.Env.Set("BUILDKITE_COMMIT", attempt.resolvedCommit)
+	}
 	return err
 }
 
@@ -395,5 +426,6 @@ func (e *Executor) newGitCheckoutAttempt() (*gitCheckoutAttempt, error) {
 		checkoutDir:         &e.checkoutDir,
 		canonicalRepository: e.canonicalRepository,
 		snapshotMirrors:     e.CleanCheckout && e.includePhase("command"),
+		checkoutPath:        e.shell.Env.GetString("BUILDKITE_BUILD_CHECKOUT_PATH", ""),
 	}, nil
 }

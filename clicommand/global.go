@@ -233,6 +233,15 @@ func validateGitFetchBaseBranch(value string) error {
 	return nil
 }
 
+// validateGitAcceleratorCloneKit rejects the CloneKit experiment without the
+// accelerator it seeds from.
+func validateGitAcceleratorCloneKit(ctx context.Context) error {
+	if experiments.IsEnabled(ctx, experiments.GitAcceleratorCloneKit) && !experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		return fmt.Errorf("the %s experiment requires the %s experiment", experiments.GitAcceleratorCloneKit, experiments.GitAcceleratorMirror)
+	}
+	return nil
+}
+
 func validateGitCommitVerification(value string) error {
 	if value != job.GitCommitVerificationStrict && value != job.GitCommitVerificationFailClosed && value != job.GitCommitVerificationOff {
 		return fmt.Errorf(
@@ -333,6 +342,18 @@ var (
 		Value:   job.SparseCheckoutModeCone.String(),
 		Usage:   fmt.Sprintf("Changes how the sparse checkout paths are interpreted; available modes are %v. ′cone′ treats each path as a directory to include, which is git's default and enables faster pattern matching, but it accepts only directory names. ′no-cone′ treats each path as a gitignore-style pattern, which allows globs and exclusions such as ′!/docs/′, and requires git >= 2.35. Git LFS objects are not scoped to the sparse paths in ′no-cone′ mode.", job.SparseCheckoutModes),
 		Sources: cli.EnvVars("BUILDKITE_GIT_SPARSE_CHECKOUT_MODE"),
+	}
+
+	GitAcceleratorURLFlag = &cli.StringFlag{
+		Name:    "git-accelerator-url",
+		Usage:   "HTTPS origin of a Git accelerator to use as an optional checkout source (requires the git-accelerator-mirror experiment)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_URL"),
+	}
+
+	GitAcceleratorHostsFlag = &cli.StringSliceFlag{
+		Name:    "git-accelerator-hosts",
+		Usage:   "Comma-separated list of exact upstream repository hostnames the Git accelerator serves (required with --git-accelerator-url)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_HOSTS"),
 	}
 
 	GitMirrorsPathFlag = &cli.StringFlag{

@@ -138,7 +138,7 @@ func TestResolveSpeculativePlanOnHostMirrorWithCloneKit(t *testing.T) {
 		shell:               sh,
 	}
 
-	plan := mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(ctx, 0, mirrorURL)
+	plan := mustNewGitCheckoutAttempt(t, e).resolveSpeculativePlan(ctx, 0, remoteMirrorSource{url: mirrorURL})
 	cloneKit := cloneKitSource{url: mirrorURL, kind: "remote-mirror"}
 	want := speculativePlan{
 		remoteMirror: remoteMirrorTarget{site: remoteMirrorSiteOnHostMirror, url: mirrorURL},

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math"
 	"net/url"
 	"os"
 	"os/signal"
@@ -55,16 +56,26 @@ const startDescription = `Usage:
 
 Description:
 
-When a job is ready to run it will call the "bootstrap-script"
-and pass it all the environment variables required for the job to run.
-This script is responsible for checking out the code, and running the
-actual build script defined in the pipeline.
+Starts a Buildkite agent. The agent registers with Buildkite using the agent
+token, then waits for jobs that match its queue and tags. It runs each job it
+receives, streams the job's log output back to Buildkite, and reports the exit
+status when the job finishes.
 
-The agent will run any jobs within a PTY (pseudo terminal) if available.
+To run a job, the agent calls the bootstrap script. By default this is the
+agent's own "bootstrap" subcommand, which checks out the code, runs plugins and
+hooks, and then runs the command defined in the pipeline step. You can replace
+it with your own script using --bootstrap-script. Jobs run inside a pseudo
+terminal (PTY) where one is available, unless you pass --no-pty.
+
+By default the agent runs one job at a time and keeps running until it's
+stopped. Use --spawn to run several agents from one process, and
+--disconnect-after-job or --disconnect-after-idle-timeout to stop it once its
+work is done.
 
 Example:
 
-    $ buildkite-agent start --token xxx`
+    $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
+`
 
 const pingModePingOnly = "ping-only"
 
@@ -119,15 +130,16 @@ type AgentStartConfig struct {
 	VerificationJWKSFile        string `cli:"verification-jwks-file" normalize:"filepath"`
 	VerificationFailureBehavior string `cli:"verification-failure-behavior"`
 
-	AcquireJob                 string        `cli:"acquire-job"`
-	DisconnectAfterJob         bool          `cli:"disconnect-after-job"`
-	DisconnectAfterIdleTimeout int           `cli:"disconnect-after-idle-timeout"`
-	DisconnectAfterUptime      int           `cli:"disconnect-after-uptime"`
-	CancelSignalTimeout        time.Duration `cli:"cancel-signal-timeout"`
-	CancelCleanupTimeout       time.Duration `cli:"cancel-cleanup-timeout"`
-	PreBootstrapTimeout        time.Duration `cli:"pre-bootstrap-timeout"`
-	PostBootstrapTimeout       time.Duration `cli:"post-bootstrap-timeout"`
-	ReflectExitStatus          bool          `cli:"reflect-exit-status"`
+	AcquireJob                  string        `cli:"acquire-job"`
+	StartPausedTimeoutInMinutes int           `cli:"start-paused-timeout-in-minutes"`
+	DisconnectAfterJob          bool          `cli:"disconnect-after-job"`
+	DisconnectAfterIdleTimeout  int           `cli:"disconnect-after-idle-timeout"`
+	DisconnectAfterUptime       int           `cli:"disconnect-after-uptime"`
+	CancelSignalTimeout         time.Duration `cli:"cancel-signal-timeout"`
+	CancelCleanupTimeout        time.Duration `cli:"cancel-cleanup-timeout"`
+	PreBootstrapTimeout         time.Duration `cli:"pre-bootstrap-timeout"`
+	PostBootstrapTimeout        time.Duration `cli:"post-bootstrap-timeout"`
+	ReflectExitStatus           bool          `cli:"reflect-exit-status"`
 
 	EnableJobLogTmpfile bool   `cli:"enable-job-log-tmpfile"`
 	JobLogPath          string `cli:"job-log-path" normalize:"filepath"`
@@ -178,6 +190,8 @@ type AgentStartConfig struct {
 	GitFetchFlags               string   `cli:"git-fetch-flags"`
 	GitSparseCheckoutPaths      []string `cli:"git-sparse-checkout-paths" normalize:"list"`
 	GitSparseCheckoutMode       string   `cli:"git-sparse-checkout-mode"`
+	GitAcceleratorURL           string   `cli:"git-accelerator-url"`
+	GitAcceleratorHosts         []string `cli:"git-accelerator-hosts" normalize:"list"`
 	GitMirrorsPath              string   `cli:"git-mirrors-path" normalize:"filepath"`
 	GitMirrorCheckoutMode       string   `cli:"git-mirror-checkout-mode"`
 	GitMirrorsLockTimeout       int      `cli:"git-mirrors-lock-timeout"`
@@ -197,6 +211,7 @@ type AgentStartConfig struct {
 	NoCommandEval           bool     `cli:"no-command-eval"`
 	NoLocalHooks            bool     `cli:"no-local-hooks"`
 	NoPlugins               bool     `cli:"no-plugins"`
+	NoProgramStatus         bool     `cli:"no-program-status"`
 	NoPluginValidation      bool     `cli:"no-plugin-validation"`
 	PluginsAlwaysCloneFresh bool     `cli:"plugins-always-clone-fresh"`
 	NoFeatureReporting      bool     `cli:"no-feature-reporting"`
@@ -240,6 +255,17 @@ type AgentStartConfig struct {
 // AgentStartConfig stores NoCommandEval (the BootstrapConfig sibling stores CommandEval).
 func (cfg *AgentStartConfig) checkoutOverrideMode() (env.CheckoutOverrideMode, error) {
 	return resolveCheckoutOverrideMode(cfg.CheckoutOverrideMode, !cfg.NoCommandEval)
+}
+
+// programStatusEnabled reports whether jobs get program status. It's on by
+// default only with the exec executor; explicitlySet means no-program-status
+// was given as a flag, environment variable or config file setting, and then
+// it decides. Call it after the executor has been resolved.
+func (asc AgentStartConfig) programStatusEnabled(explicitlySet bool) bool {
+	if explicitlySet {
+		return !asc.NoProgramStatus
+	}
+	return asc.Executor == agent.ExecutorExec
 }
 
 func (asc AgentStartConfig) Features(ctx context.Context) []string {
@@ -409,6 +435,12 @@ var AgentStartCommand = &cli.Command{
 			Usage:   "Start this agent and only run the specified job, disconnecting after it's finished",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_ACQUIRE_JOB"),
 		},
+		&cli.IntFlag{
+			Name:        "start-paused-timeout-in-minutes",
+			Usage:       "Register paused for a positive number of whole minutes (server sets the maximum); requires --experiment=start-paused and server organization enablement; automatically resumes even if the host has not been repaired (no default)",
+			Sources:     cli.EnvVars("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"),
+			HideDefault: true,
+		},
 		&cli.BoolFlag{
 			Name:    "reflect-exit-status",
 			Usage:   "When used with --acquire-job, causes the agent to exit with the same exit status as the job (default: false)",
@@ -569,6 +601,8 @@ var AgentStartCommand = &cli.Command{
 		GitSparseCheckoutPathsFlag,
 		GitSparseCheckoutModeFlag,
 		GitCloneMirrorFlagsFlag,
+		GitAcceleratorURLFlag,
+		GitAcceleratorHostsFlag,
 		GitMirrorsPathFlag,
 		GitMirrorCheckoutModeFlag,
 		GitMirrorsLockTimeoutFlag,
@@ -657,6 +691,11 @@ var AgentStartCommand = &cli.Command{
 			Name:    "no-plugins",
 			Usage:   "Don't allow this agent to load plugins (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_NO_PLUGINS"),
+		},
+		&cli.BoolFlag{
+			Name:    "no-program-status",
+			Usage:   "Don't process OSC 7501 program status reports in job logs, report the job's progress as program status, or set BUILDKITE_PROGRAM_STATUS=true in jobs. Program status is off by default with the kubernetes and docker executors; set this to false to turn it on (default: false)",
+			Sources: cli.EnvVars("BUILDKITE_NO_PROGRAM_STATUS"),
 		},
 		&cli.BoolFlag{
 			Name:    "no-plugin-validation",
@@ -848,6 +887,33 @@ var AgentStartCommand = &cli.Command{
 		))
 		defer done()
 
+		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
+		durationSet := c.IsSet("start-paused-timeout-in-minutes")
+		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
+			return errors.New(pauseDurationGuidance)
+		}
+		if configFile != nil {
+			if raw, ok := configFile.Config["start-paused-timeout-in-minutes"]; ok && !durationSet {
+				durationSet = true
+				value, err := strconv.Atoi(raw)
+				if err != nil {
+					return fmt.Errorf("invalid config start-paused-timeout-in-minutes=%q: %s", raw, pauseDurationGuidance)
+				}
+				cfg.StartPausedTimeoutInMinutes = value
+			}
+		}
+		if durationSet {
+			if cfg.AcquireJob != "" {
+				return errors.New("--start-paused-timeout-in-minutes cannot be used with --acquire-job; remove one option")
+			}
+			if cfg.StartPausedTimeoutInMinutes < 1 || int64(cfg.StartPausedTimeoutInMinutes) > math.MaxInt64/int64(time.Minute) {
+				return errors.New(pauseDurationGuidance)
+			}
+			if !experiments.IsEnabled(ctx, experiments.StartPaused) {
+				return errors.New("--start-paused-timeout-in-minutes requires --experiment=start-paused (BUILDKITE_AGENT_EXPERIMENT=start-paused, config experiment=start-paused); agent will not register")
+			}
+		}
+
 		// Resolve indirect registration tokens (fd://N from the re-exec
 		// above, or file://PATH) into the real token.
 		if isIndirectToken(cfg.Token) {
@@ -894,6 +960,16 @@ var AgentStartCommand = &cli.Command{
 		if configFile != nil {
 			if _, exists := configFile.Config["job-logs-otlp"]; exists {
 				localJobLogsSet = true
+			}
+		}
+
+		noProgramStatusSet := c.IsSet("no-program-status")
+		if _, ok := os.LookupEnv("BUILDKITE_NO_PROGRAM_STATUS"); ok {
+			noProgramStatusSet = true
+		}
+		if configFile != nil {
+			if _, exists := configFile.Config["no-program-status"]; exists {
+				noProgramStatusSet = true
 			}
 		}
 
@@ -980,6 +1056,16 @@ var AgentStartCommand = &cli.Command{
 		}
 		if err := validateGitFetchBaseBranch(cfg.GitFetchBaseBranch); err != nil {
 			return err
+		}
+		if err := validateGitAcceleratorCloneKit(ctx); err != nil {
+			return err
+		}
+		if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
+				return err
+			}
+		} else if cfg.GitAcceleratorURL != "" || len(cfg.GitAcceleratorHosts) > 0 {
+			l.Warnf("git-accelerator-* settings are ignored because the %s experiment is not enabled", experiments.GitAcceleratorMirror)
 		}
 
 		// Force some settings if on Windows (these aren't supported yet)
@@ -1094,9 +1180,16 @@ var AgentStartCommand = &cli.Command{
 
 		if cfg.SigningJWKSFile != "" {
 			// The actual JWKS itself doesn't get used until `buildkite-agent pipeline upload` is called, but validate it here anyway
-			_, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
+			signingJWKS, err := parseAndValidateJWKS(ctx, "signing", cfg.SigningJWKSFile)
 			if err != nil {
 				l.Fatalf("Signing JWKS failed validation: %v", err)
+			}
+
+			for i := range signingJWKS.Len() {
+				key, _ := signingJWKS.Key(i)
+				if err := checkSigningKey(key); err != nil {
+					l.Fatalf("Signing JWKS failed validation: %v", err)
+				}
 			}
 		}
 
@@ -1127,6 +1220,8 @@ var AgentStartCommand = &cli.Command{
 			BootstrapScript:                         cfg.BootstrapScript,
 			BuildPath:                               cfg.BuildPath,
 			SocketsPath:                             cfg.SocketsPath,
+			GitAcceleratorURL:                       cfg.GitAcceleratorURL,
+			GitAcceleratorHosts:                     cfg.GitAcceleratorHosts,
 			GitMirrorsPath:                          cfg.GitMirrorsPath,
 			GitMirrorCheckoutMode:                   cfg.GitMirrorCheckoutMode,
 			GitMirrorsLockTimeout:                   cfg.GitMirrorsLockTimeout,
@@ -1154,6 +1249,7 @@ var AgentStartCommand = &cli.Command{
 			SSHKeyscan:                              !cfg.NoSSHKeyscan,
 			CommandEval:                             !cfg.NoCommandEval,
 			PluginsEnabled:                          !cfg.NoPlugins,
+			ProgramStatusEnabled:                    cfg.programStatusEnabled(noProgramStatusSet),
 			PluginValidation:                        !cfg.NoPluginValidation,
 			PluginsAlwaysCloneFresh:                 cfg.PluginsAlwaysCloneFresh,
 			LocalHooksEnabled:                       !cfg.NoLocalHooks,
@@ -1246,6 +1342,8 @@ var AgentStartCommand = &cli.Command{
 		if cfg.Endpoint != DefaultEndpoint {
 			l.Infof("Connecting to custom endpoint %s", redact.URLCredentials(cfg.Endpoint))
 		}
+
+		warnIfVerificationKeysWeakened(l, verificationJWKS)
 
 		if !agentConf.SSHKeyscan {
 			l.Infof("Strict SSH host key checking has been enabled")
@@ -1369,8 +1467,9 @@ var AgentStartCommand = &cli.Command{
 			// We only want this agent to be ignored in Buildkite
 			// dispatches if it's being booted to acquire a
 			// specific job.
-			IgnoreInDispatches: cfg.AcquireJob != "",
-			Features:           cfg.Features(ctx),
+			IgnoreInDispatches:          cfg.AcquireJob != "",
+			Features:                    cfg.Features(ctx),
+			StartPausedTimeoutInMinutes: cfg.StartPausedTimeoutInMinutes,
 		}
 
 		if cfg.SpawnPerCPU > 0 {
@@ -1450,7 +1549,18 @@ var AgentStartCommand = &cli.Command{
 			// Register the agent with the buildkite API
 			reg, err := client.Register(ctx, regReq)
 			if err != nil {
+				if cfg.StartPausedTimeoutInMinutes > 0 {
+					return nil, fmt.Errorf("startup pause registration failed; agent will not connect or accept work: %w", err)
+				}
 				return nil, err
+			}
+
+			if cfg.StartPausedTimeoutInMinutes > 0 {
+				if reg.StartPausedAt.IsZero() || reg.StartPausedUntil.IsZero() ||
+					reg.StartPausedUntil.Sub(reg.StartPausedAt) != time.Duration(cfg.StartPausedTimeoutInMinutes)*time.Minute {
+					return nil, errors.New("server did not acknowledge the requested timed startup pause; agent will not connect or accept work. Check server support/deployment")
+				}
+				l.Infof("Agent %q startup pause accepted from %s until %s; expiry permits work even if the host has not been repaired", reg.Name, reg.StartPausedAt.Format(time.RFC3339Nano), reg.StartPausedUntil.Format(time.RFC3339Nano))
 			}
 
 			for _, w := range reg.Warnings {

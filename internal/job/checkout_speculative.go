@@ -1,11 +1,18 @@
 package job
 
-import "context"
+import (
+	"context"
+
+	"github.com/buildkite/agent/v4/internal/experiments"
+)
 
 // remoteMirrorTarget is the remote mirror chosen for one site.
 type remoteMirrorTarget struct {
 	site remoteMirrorSite
 	url  string
+	// accelerator is set when url is the Git accelerator's, even when no
+	// site is eligible, so telemetry reports the source.
+	accelerator *gitAccelerator
 }
 
 // speculativeSource is an optional object source tried before canonical Git.
@@ -45,15 +52,30 @@ type speculativePlan struct {
 	// and never grants a remote-mirror hit or bypasses canonical commit
 	// fetching.
 	cloneKit cloneKitSource
+	// seed is set when the Git accelerator is the remote mirror and the
+	// git-accelerator-clonekit experiment is on, so a fresh clone that uses
+	// the accelerator may start from its CloneKit seed. It never makes a
+	// second speculative source: a failed seed falls back to the accelerator.
+	seed bool
 }
 
-func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, remoteMirrorURL string) speculativePlan {
+func (a *gitCheckoutAttempt) resolveSpeculativePlan(ctx context.Context, previousAttempts int, source remoteMirrorSource) speculativePlan {
 	checkoutExists := a.checkoutAlreadyExists()
-	target, skipReason := a.remoteMirrorEligibility(previousAttempts, remoteMirrorURL, checkoutExists)
+	target, skipReason := a.remoteMirrorEligibility(previousAttempts, source.url, checkoutExists)
+	target.accelerator = source.accelerator
+	if skipReason == remoteMirrorSkipNoURL && source.skipReason != remoteMirrorSkipNone {
+		skipReason = source.skipReason
+	}
+	// Origin CloneKit only ever uses a backend-provided mirror URL.
+	cloneKitMirrorURL := source.url
+	if source.accelerator != nil {
+		cloneKitMirrorURL = ""
+	}
 	return speculativePlan{
 		remoteMirror: target,
 		skipReason:   skipReason,
-		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, remoteMirrorURL, checkoutExists),
+		cloneKit:     a.originCloneKitSource(ctx, previousAttempts, cloneKitMirrorURL, checkoutExists),
+		seed:         source.accelerator != nil && experiments.IsEnabled(ctx, experiments.GitAcceleratorCloneKit),
 	}
 }
 

@@ -209,18 +209,13 @@ func (a *AgentWorker) AcceptAndRunJob(ctx context.Context, jobID string, idleMon
 		roko.WithStrategy(roko.Constant(5*time.Second)),
 	)
 
-	accepted, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.Job, error) {
-		accepted, _, err := a.apiClient.AcceptJob(ctx, jobID)
-		if err != nil {
-			if api.IsRetryableError(err) {
-				a.logger.Warnf("%s (%s)", err, r)
-			} else {
-				a.logger.Warnf("Buildkite rejected the call to accept the job (%s)", err)
-				r.Break()
-			}
-		}
-		return accepted, err
-	})
+	retryable := func(_ *api.Response, err error) bool { return api.IsRetryableError(err) }
+	accepted, resp, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) (*api.Job, *api.Response, error) {
+		return a.apiClient.AcceptJob(ctx, jobID)
+	}, api.RetryIf(retryable))
+	if err != nil && !retryable(resp, err) {
+		a.logger.Warnf("Buildkite rejected the call to accept the job (%s)", err)
+	}
 
 	// If `accepted` is nil, then the job was never accepted
 	if accepted == nil {

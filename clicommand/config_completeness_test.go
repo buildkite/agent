@@ -26,6 +26,7 @@ var commandConfigPairs = []configCommandPair{
 	{Config: ArtifactSearchConfig{}, Command: ArtifactSearchCommand},
 	{Config: ArtifactShasumConfig{}, Command: ArtifactShasumCommand},
 	{Config: ArtifactUploadConfig{}, Command: ArtifactUploadCommand},
+	{Config: BazelSetupConfig{}, Command: BazelSetupCommand},
 	{Config: BuildCancelConfig{}, Command: BuildCancelCommand},
 	{Config: BootstrapConfig{}, Command: BootstrapCommand},
 	{Config: CacheExecConfig{}, Command: CacheExecCommand},

@@ -110,20 +110,14 @@ var MetaDataSetCommand = &cli.Command{
 		}
 
 		// Set the meta data
-		if err := roko.NewRetrier(
+		r := roko.NewRetrier(
 			// 10x2 sec -> 2, 3, 5, 8, 13, 21, 34, 55, 89 seconds (total delay: 233 seconds)
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
-		).DoWithContext(ctx, func(r *roko.Retrier) error {
+		)
+		if _, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 			resp, err := client.SetMetaData(ctx, cfg.Job, metaData)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return err
-			}
-			return nil
+			return struct{}{}, resp, err
 		}); err != nil {
 			return fmt.Errorf("failed to set meta-data: %w", err)
 		}

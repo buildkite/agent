@@ -1,6 +1,7 @@
 // Package cache saves and restores cache archives via the Buildkite cache API.
 //
-// The CLI entry points are RunSave and RunRestore in cache.go. Internally they build
+// The CLI entry points are RunSave and RunRestore in cache.go; Save and Restore
+// there serve callers with their own cache definitions. Internally they build
 // a client (a configured handle bundling the API client, storage bucket and
 // the expanded cache definitions) and dispatch Save/Restore per cache ID.
 package cache
@@ -9,6 +10,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"runtime"
 	"strings"
 	"time"
@@ -16,6 +18,7 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/configuration"
 	"github.com/buildkite/agent/v4/logger"
+	"github.com/buildkite/roko"
 )
 
 // cacheAPI is the subset of *api.Client that the cache package depends on.
@@ -35,6 +38,24 @@ type cacheAPI interface {
 	CacheEntryConfirm(ctx context.Context, registry string, req api.CacheEntryConfirmReq) (api.CacheEntryConfirmResp, *api.Response, error)
 }
 
+// newRetrier returns the retrier for cache API calls. Cache operations block a
+// job, so they retry quickly and give up after about 3.4 seconds.
+func newRetrier() *roko.Retrier {
+	return roko.NewRetrier(
+		roko.WithMaxAttempts(5),
+		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
+		roko.WithJitter(),
+	)
+}
+
+// slogWarnf returns an api.Retry warnf that logs msg with the formatted
+// error and retrier state.
+func slogWarnf(msg string) func(string, ...any) {
+	return func(format string, v ...any) {
+		slog.Warn(msg, "err", fmt.Sprintf(format, v...))
+	}
+}
+
 // Sentinel errors for common scenarios.
 var (
 	// ErrCacheNotFound is returned when a requested cache ID doesn't exist in
@@ -52,12 +73,14 @@ var (
 // bucket and the expanded, validated cache definitions used by every call.
 // Safe for concurrent use; honours context cancellation.
 type client struct {
-	api        cacheAPI
-	bucketURL  string
-	format     string
-	platform   string
-	registry   string
-	force      bool
+	api       cacheAPI
+	bucketURL string
+	format    string
+	platform  string
+	registry  string
+	force     bool
+	// dir is the absolute directory relative target paths resolve against.
+	dir        string
 	caches     []configuration.Cache
 	onProgress ProgressCallback
 	// Set only by RunRestore; exec and save retain their own policies.
@@ -79,7 +102,11 @@ func newClient(l logger.Logger, apiClient cacheAPI, cfg Config) (*client, []stri
 	if len(caches) == 0 {
 		return nil, nil, nil
 	}
+	return newClientWithCaches(l, apiClient, cfg, caches)
+}
 
+// newClientWithCaches is newClient for cache definitions the caller already has.
+func newClientWithCaches(l logger.Logger, apiClient cacheAPI, cfg Config, caches []configuration.Cache) (*client, []string, error) {
 	expanded, err := configuration.ExpandCacheConfiguration(caches)
 	if err != nil {
 		return nil, nil, fmt.Errorf("%w: failed to expand cache configuration: %w", ErrInvalidConfiguration, err)
@@ -104,6 +131,7 @@ func newClient(l logger.Logger, apiClient cacheAPI, cfg Config) (*client, []stri
 		platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 		registry:  registry,
 		force:     cfg.Force,
+		dir:       cfg.Dir,
 		caches:    expanded,
 		onProgress: func(cacheID, stage, message string, _, _ int) {
 			l.WithFields(
@@ -172,7 +200,13 @@ func (c *client) findCache(name string) (*configuration.Cache, error) {
 
 // resolveCacheKey resolves the structured cache_key to the flat wire shape the
 // backend expects, reading the live environment/filesystem (nil env = OS env).
+// Check target variables before contacting the registry or touching any files.
 func (c *client) resolveCacheKey(cacheConfig *configuration.Cache) ([]api.CacheKeyPart, error) {
+	for _, path := range cacheConfig.TargetPaths {
+		if _, err := configuration.ExpandEnv(path, nil); err != nil {
+			return nil, fmt.Errorf("target_paths: %w", err)
+		}
+	}
 	return configuration.ResolveCacheKey(cacheConfig.CacheKey, nil)
 }
 

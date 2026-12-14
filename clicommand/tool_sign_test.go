@@ -474,3 +474,43 @@ steps:
 		}
 	}
 }
+
+// TestToolSignRejectsMLDSAKeys checks that `tool sign` refuses ML-DSA keys,
+// which go-pipeline supports but Buildkite can't store signatures from yet.
+func TestToolSignRejectsMLDSAKeys(t *testing.T) {
+	// No t.Parallel(): see the comment in TestSignOfflineMergesPipelineLevelSecrets.
+
+	dir := t.TempDir()
+	priv, _, err := jwkutil.NewKeyPair("pq-key", jwa.MLDSA87())
+	if err != nil {
+		t.Fatalf("jwkutil.NewKeyPair(ML-DSA-87) error = %v", err)
+	}
+	privJSON, err := json.Marshal(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privPath := filepath.Join(dir, "private.json")
+	if err := os.WriteFile(privPath, privJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipelinePath := filepath.Join(dir, "pipeline.yml")
+	if err := os.WriteFile(pipelinePath, []byte("steps:\n  - command: echo hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	sign := *ToolSignCommand
+	app := &cli.Command{Name: "buildkite-agent", Commands: []*cli.Command{&sign}, Writer: &stdout, ErrWriter: io.Discard}
+	err = app.Run(t.Context(), []string{
+		"buildkite-agent", "sign",
+		"--jwks-file", privPath,
+		"--repo", "fake-repo",
+		pipelinePath,
+	})
+	if err == nil || !strings.Contains(err.Error(), "signing pipelines with ML-DSA-87 keys isn't supported yet") {
+		t.Errorf("tool sign error = %v, want an unsupported ML-DSA error", err)
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("tool sign output = %q, want nothing", stdout.String())
+	}
+}

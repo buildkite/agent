@@ -148,7 +148,11 @@ func TestCacheSaveForce(t *testing.T) {
 			if err := os.Remove("rubocop-cache"); err != nil {
 				t.Fatal(err)
 			}
-			if _, err := archive.ExtractFiles(t.Context(), blob, entry.Blobs[0].FileSize, entry.TargetPaths); err != nil {
+			dir, err := os.Getwd()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := archive.ExtractFiles(t.Context(), blob, entry.Blobs[0].FileSize, entry.TargetPaths, dir); err != nil {
 				t.Fatal(err)
 			}
 			contents, err := os.ReadFile("rubocop-cache")
