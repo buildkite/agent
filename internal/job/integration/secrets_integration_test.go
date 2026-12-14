@@ -699,6 +699,9 @@ func TestSecretsIntegration_ProtectedEnv(t *testing.T) {
 		{name: "custom_policy_override", variable: "BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", wantErr: true},
 		{name: "custom_exact", patterns: "BASH_ENV,LD_PRELOAD", variable: "BASH_ENV", wantErr: true},
 		{name: "custom_prefix", patterns: "LD_*", variable: "LD_PRELOAD", wantErr: true},
+		{name: "vault_signing_reference", variable: "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY", wantErr: true},
+		{name: "vault_token_without_signing_policy", variable: "VAULT_TOKEN"},
+		{name: "vault_token_with_signing_policy", patterns: "VAULT_*", variable: "VAULT_TOKEN", wantErr: true},
 		{name: "both_custom", enabled: true, patterns: "BASH_ENV", variable: "BASH_ENV", wantErr: true},
 		{name: "both_git", enabled: true, patterns: "BASH_ENV", variable: "GIT_SSH_COMMAND", wantErr: true},
 		{name: "exact_not_prefix", patterns: "MY_VAR", variable: "MY_VAR_SUFFIX"},
@@ -960,6 +963,13 @@ func TestSecretsIntegration_FailuresAreCaptured(t *testing.T) {
 			secrets: []pipeline.Secret{{Key: "VALID_SECRET"}, {Key: "MISSING_SECRET"}},
 			code:    "buildkite.secrets_fetch_failed",
 			message: "- MISSING_SECRET: 404 Not Found: Not Found: method = GET",
+		},
+		{
+			name:    "malformed environment variable name",
+			secrets: []pipeline.Secret{{Key: "VALID_SECRET", EnvironmentVariable: "TEST_VAR=extra"}},
+			env:     []string{"BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES=TEST_VAR"},
+			code:    "buildkite.secret_environment_variable_invalid",
+			message: `secret "VALID_SECRET" has an invalid environment_variable name`,
 		},
 		{
 			name:    "protected environment variable",
