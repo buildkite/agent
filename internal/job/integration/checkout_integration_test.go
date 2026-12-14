@@ -1496,11 +1496,22 @@ func TestCheckoutHeadWithAppendCommitVerification(t *testing.T) {
 				"BUILDKITE_COMMIT=HEAD",
 				"BUILDKITE_BRANCH=update-test-txt",
 				"BUILDKITE_PULL_REQUEST=false",
-				"BUILDKITE_GIT_FETCH_FLAGS=--append",
+				"BUILDKITE_GIT_FETCH_FLAGS=--append --depth=1",
 			)
 			if mode == "fail-closed" {
 				if err != nil {
 					t.Fatalf("checkout error = %v; output:\n%s", err, tester.Output)
+				}
+				// With --append, each fetch leaves an entry for the requested tip.
+				entries, err := os.ReadFile(filepath.Join(checkout.Path, ".git", "FETCH_HEAD"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Count(string(entries), strings.TrimSpace(want)+"\t"); got != 1 {
+					t.Errorf("fetched branch tip %d times, want once; FETCH_HEAD:\n%s", got, entries)
+				}
+				if depth, err := checkout.Execute("rev-list", "--count", "HEAD"); err != nil || strings.TrimSpace(depth) != "1" {
+					t.Errorf("checkout depth = %q, %v; want 1", depth, err)
 				}
 			} else {
 				if err == nil || !strings.Contains(tester.Output, "cannot use --append (-a) with BUILDKITE_COMMIT=HEAD") {

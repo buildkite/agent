@@ -93,7 +93,7 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	ctx = spanCtx
 
 	// Reject append for HEAD checkouts that use FETCH_HEAD rather than a verified pin.
-	if a.Commit == "HEAD" && !a.pinHEADForVerification() && hasAppendFetchFlags(a.flags.fetch) {
+	if a.usesFetchHead() && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 
