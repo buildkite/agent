@@ -7,6 +7,8 @@ func TestSmartCheckoutFlags(t *testing.T) {
 	for _, tc := range []struct{ operator, request, want string }{
 		{"", "--depth=1", "--depth=1"},
 		{"-v --prune", "--filter=blob:none", "-v --prune --filter=blob:none"},
+		{"-v", "--filter=tree:0", "-v --filter=tree:0"},
+		{"--filter tree:0", "--filter=tree:0 --depth=5", "--filter tree:0 --depth=5"},
 		{"--no-tags", " --depth=007  --filter=blob:none ", "--no-tags --depth=7 --filter=blob:none"},
 		{"--depth=5", "--depth=5 --filter=blob:none", "--depth=5 --filter=blob:none"},
 		{"--depth 5", "--depth=5 --filter=blob:none", "--depth 5 --filter=blob:none"},
@@ -21,6 +23,8 @@ func TestSmartCheckoutFlags(t *testing.T) {
 	for _, request := range []string{
 		"", " ", "--depth", "--depth 1", "--depth=0", "--depth=-1", "--depth=+1", "--depth=2147483648",
 		"--depth=1 --depth=2", "--depth=1 --no-tags", "--filter=blob:none extra", "--filter=blob:limit=1",
+		"--filter=tree:1", "--filter=tree:00", "--filter tree:0", "--filter=tree:0 --depth=0",
+		"--filter=tree:0 --filter=blob:none", "--depth=5 --filter=blob:none --filter=tree:0",
 		"--filter=blob:none --depth=x", "--depth=1\n--filter=blob:none", "'--depth=1'", "--dept=1", "--depth=2;",
 	} {
 		if _, ok := smartCheckoutFlags("-v", request); ok {

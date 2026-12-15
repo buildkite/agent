@@ -101,9 +101,12 @@ the agent configuration before upgrading.
 
 In `smart` mode, anyone who can supply build environment variables (including
 through New Build or the API) can request the same options as pipeline YAML.
-`BUILDKITE_GIT_CLONE_FLAGS` and `BUILDKITE_GIT_FETCH_FLAGS` can each add
-`--depth=N` (a positive integer), `--filter=blob:none`, or both. This means
-previously ignored settings can now limit Git history or defer blob downloads.
+`BUILDKITE_GIT_CLONE_FLAGS` and `BUILDKITE_GIT_FETCH_FLAGS` can each request
+`--depth=N` (a positive integer) and up to one filter: `--filter=blob:none`
+(blobless) or `--filter=tree:0` (treeless). Either filter works with or without
+depth. Previously ignored settings can now limit Git history or defer tree
+and blob downloads.
+
 The agent retains its own flags, including defaults. If a request contains
 an unsupported option or a conflict, the agent warns and ignores that entire
 variable without discarding a valid request for the other operation.

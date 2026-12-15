@@ -1111,7 +1111,7 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 
 		for name := range strings.SplitSeq(ignored, ",") {
 			if e.CheckoutOverrideMode.AllowsSmartFlags(name) {
-				e.shell.Warningf("Ignored %s: smart mode only accepts --depth=N (positive integer) and --filter=blob:none that do not conflict with agent settings", name)
+				e.shell.Warningf("Ignored %s: smart mode accepts positive --depth=N and at most one filter (--filter=blob:none or --filter=tree:0). Agent settings take precedence.", name)
 				continue
 			}
 			e.shell.Warningf("Ignored %s", name)

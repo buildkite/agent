@@ -9,7 +9,8 @@ import (
 )
 
 // smartCheckoutFlags accepts a complete request or none of it. Only the
-// operator's flags use shell syntax. Never splice job text into that string.
+// operator's flags use shell syntax. Append only exact filter literals and
+// canonical depth arguments.
 func smartCheckoutFlags(operator, request string) (string, bool) {
 	args := strings.FieldsFunc(request, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(args) == 0 {
@@ -24,8 +25,8 @@ func smartCheckoutFlags(operator, request string) (string, bool) {
 		var approved string
 		var conflicts []string
 		switch {
-		case arg == "--filter=blob:none":
-			approved = "--filter=blob:none"
+		case arg == "--filter=blob:none", arg == "--filter=tree:0":
+			approved = arg
 			conflicts = []string{"--filter", "--no-filter"}
 		case strings.HasPrefix(arg, "--depth="):
 			// Git stores depth in a signed int.

@@ -590,6 +590,28 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantEnvValue: "-v --filter=blob:none --depth=20",
 		},
 		{
+			name:         "default_combines_treeless_clone_and_depth",
+			varName:      "BUILDKITE_GIT_CLONE_FLAGS",
+			jobEnv:       map[string]string{"BUILDKITE_GIT_CLONE_FLAGS": "--filter=tree:0 --depth=20"},
+			agentCfg:     agent.AgentConfiguration{GitCloneFlags: "-v"},
+			wantEnvValue: "-v --filter=tree:0 --depth=20",
+		},
+		{
+			name:         "smart_combines_depth_and_treeless_fetch",
+			varName:      "BUILDKITE_GIT_FETCH_FLAGS",
+			jobEnv:       map[string]string{"BUILDKITE_GIT_FETCH_FLAGS": "--depth=5 --filter=tree:0"},
+			agentCfg:     agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideSmart, GitFetchFlags: "-v --prune"},
+			wantEnvValue: "-v --prune --depth=5 --filter=tree:0",
+		},
+		{
+			name:               "smart_keeps_operator_filter_and_rejects_entire_conflicting_request",
+			varName:            "BUILDKITE_GIT_FETCH_FLAGS",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_FETCH_FLAGS": "--depth=5 --filter=tree:0"},
+			agentCfg:           agent.AgentConfiguration{GitFetchFlags: "--prune --filter=blob:none"},
+			wantEnvValue:       "--prune --filter=blob:none",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_FETCH_FLAGS"},
+		},
+		{
 			name:    "smart_rejects_mixed_clone_without_losing_fetch",
 			varName: "BUILDKITE_GIT_FETCH_FLAGS",
 			jobEnv: map[string]string{
