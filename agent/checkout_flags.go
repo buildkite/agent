@@ -21,7 +21,13 @@ func limitedCheckoutFlags(operator, request string) (string, bool) {
 	if err != nil || slices.Contains(flags, "--") {
 		return "", false
 	}
+	// Git intersects filters. tree:0 already excludes blobs, so a blob:none
+	// in the same job request adds nothing. Operator flags stay separate.
+	treeless := slices.Contains(args, "--filter=tree:0")
 	for _, arg := range args {
+		if treeless && arg == "--filter=blob:none" {
+			continue
+		}
 		var approved string
 		var conflicts []string
 		switch {

@@ -1111,7 +1111,7 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 
 		for name := range strings.SplitSeq(ignored, ",") {
 			if e.CheckoutOverrideMode.AllowsLimitedFlags(name) {
-				e.shell.Warningf("Ignored %s: limited mode accepts positive --depth=N and at most one filter (--filter=blob:none or --filter=tree:0). Agent settings take precedence.", name)
+				e.shell.Warningf("Ignored %s: limited mode accepts positive --depth=N, --filter=blob:none and --filter=tree:0. Agent settings take precedence.", name)
 				continue
 			}
 			e.shell.Warningf("Ignored %s", name)

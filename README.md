@@ -102,9 +102,10 @@ the agent configuration before upgrading.
 In `limited` mode, anyone who can supply build environment variables (including
 through New Build or the API) can request the same options as pipeline YAML.
 `BUILDKITE_GIT_CLONE_FLAGS` and `BUILDKITE_GIT_FETCH_FLAGS` can each request
-`--depth=N` (a positive integer) and up to one filter: `--filter=blob:none`
-(blobless) or `--filter=tree:0` (treeless). Either filter works with or without
-depth. Previously ignored settings can now limit Git history or defer tree
+`--depth=N` (a positive integer), `--filter=blob:none` (blobless) and
+`--filter=tree:0` (treeless) in any combination. If a variable requests both
+filters, the agent keeps only `--filter=tree:0` because it already excludes
+blobs. Previously ignored settings can now limit Git history or defer tree
 and blob downloads.
 
 The agent retains its own flags, including defaults. If a request contains
