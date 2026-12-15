@@ -535,19 +535,19 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// For some checkout env vars, we allow the Job env (if present) to have
 	// higher precedence than the agent configuration, unless the checkout-override
 	// mode locks them. Only checkout-scoped vars are passed here.
-	setCheckoutEnv := func(name, value string) {
-		if requested, exists := env[name]; exists {
+	setCheckoutEnv := func(name, agentValue string) {
+		if jobValue, exists := env[name]; exists {
 			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
 			if checkoutMode.AllowsLimitedFlags(name) {
-				if flags, ok := limitedCheckoutFlags(value, requested); ok {
-					env[name] = flags
+				if mergedFlags, accepted := mergeLimitedCheckoutFlags(agentValue, jobValue); accepted {
+					env[name] = mergedFlags
 					return
 				}
 			}
 		}
-		setEnv(name, value)
+		setEnv(name, agentValue)
 	}
 
 	// Write out the job environment to file:

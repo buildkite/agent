@@ -8,21 +8,21 @@ import (
 	"github.com/buildkite/shellwords"
 )
 
-// limitedCheckoutFlags accepts a complete request or none of it. Only the
-// operator's flags use shell syntax. Append only exact filter literals and
-// canonical depth arguments.
-func limitedCheckoutFlags(operator, request string) (string, bool) {
-	args := strings.FieldsFunc(request, func(r rune) bool { return r == ' ' || r == '\t' })
-	if len(args) == 0 {
+// mergeLimitedCheckoutFlags appends approved job flags to the agent flags.
+// A false result rejects all job flags; the caller keeps the original agent flags.
+func mergeLimitedCheckoutFlags(agentFlags, jobFlags string) (string, bool) {
+	jobArgs := strings.FieldsFunc(jobFlags, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(jobArgs) == 0 {
 		return "", false
 	}
-	// Match the checkout executor's parsing, including quoted operator flags.
-	flags, err := shellwords.Split(operator)
-	if err != nil || slices.Contains(flags, "--") {
+	// Only agent flags use shell syntax, matching the checkout executor.
+	mergedArgs, err := shellwords.Split(agentFlags)
+	if err != nil || slices.Contains(mergedArgs, "--") {
 		return "", false
 	}
-	operatorCount := len(flags)
-	for _, arg := range args {
+	agentArgCount := len(mergedArgs)
+	mergedFlags := agentFlags
+	for _, arg := range jobArgs {
 		var approved string
 		var conflicts []string
 		switch {
@@ -42,18 +42,18 @@ func limitedCheckoutFlags(operator, request string) (string, bool) {
 		}
 
 		present := false
-		for i, flag := range flags {
+		for i, flag := range mergedArgs {
 			if !strings.HasPrefix(flag, "--") {
 				continue
 			}
-			if flag == approved || (i+1 < len(flags) && flag+"="+flags[i+1] == approved) {
+			if flag == approved || (i+1 < len(mergedArgs) && flag+"="+mergedArgs[i+1] == approved) {
 				present = true
 				continue
 			}
 			// Git also accepts abbreviated long options and separate values.
 			name, _, _ := strings.Cut(flag, "=")
-			// Git can combine job filters, but an operator filter takes precedence.
-			if i >= operatorCount && name == "--filter" {
+			// Git can combine job filters, but an agent filter takes precedence.
+			if i >= agentArgCount && name == "--filter" {
 				continue
 			}
 			for _, conflict := range conflicts {
@@ -63,12 +63,12 @@ func limitedCheckoutFlags(operator, request string) (string, bool) {
 			}
 		}
 		if !present {
-			if operator != "" {
-				operator += " "
+			if mergedFlags != "" {
+				mergedFlags += " "
 			}
-			operator += approved
-			flags = append(flags, approved)
+			mergedFlags += approved
+			mergedArgs = append(mergedArgs, approved)
 		}
 	}
-	return operator, true
+	return mergedFlags, true
 }
