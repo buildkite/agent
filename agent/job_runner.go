@@ -415,7 +415,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// only strict locks them (see IsCheckoutLockedForJobEnv). Within-job sources
 	// (hooks, plugins, the Job API) are governed separately and only strict locks
 	// them.
-	checkoutMode := cmp.Or(r.conf.AgentConfiguration.CheckoutOverrideMode, envutil.CheckoutOverrideSmart)
+	checkoutMode := cmp.Or(r.conf.AgentConfiguration.CheckoutOverrideMode, envutil.CheckoutOverrideLimited)
 
 	protectedEnvPatterns, err := envutil.ProtectedEnvPatterns(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables)
 	if err != nil {
@@ -540,8 +540,8 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
-			if checkoutMode.AllowsSmartFlags(name) {
-				if flags, ok := smartCheckoutFlags(value, requested); ok {
+			if checkoutMode.AllowsLimitedFlags(name) {
+				if flags, ok := limitedCheckoutFlags(value, requested); ok {
 					env[name] = flags
 					return
 				}

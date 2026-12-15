@@ -748,7 +748,7 @@ func TestSecretsIntegration_ProtectedEnv(t *testing.T) {
 func TestSecretsIntegration_CheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
-	// Secrets are an outside-the-job source, so smart, from-job and
+	// Secrets are an outside-the-job source, so limited, from-job and
 	// strict block a secret from setting a checkout-scoped var; only none allows
 	// it.
 	tests := []struct {

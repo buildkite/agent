@@ -240,10 +240,10 @@ func IsCheckoutOverrideScoped(name string) bool {
 type CheckoutOverrideMode string
 
 const (
-	// CheckoutOverrideSmart is the default. It keeps the from-job locks on raw
+	// CheckoutOverrideLimited is the default. It keeps the from-job locks on raw
 	// values, but the runner can add validated depth and filter arguments to
 	// the agent's clone and fetch flags.
-	CheckoutOverrideSmart CheckoutOverrideMode = "smart"
+	CheckoutOverrideLimited CheckoutOverrideMode = "limited"
 
 	// CheckoutOverrideFromJob matches the agent's historical
 	// behaviour: the job may configure its own checkout from within-job sources
@@ -273,7 +273,7 @@ const (
 var CheckoutOverrideModeNames = []string{
 	string(CheckoutOverrideStrict),
 	string(CheckoutOverrideFromJob),
-	string(CheckoutOverrideSmart),
+	string(CheckoutOverrideLimited),
 	string(CheckoutOverrideNone),
 }
 
@@ -281,17 +281,17 @@ func (m CheckoutOverrideMode) String() string {
 	return string(m)
 }
 
-// AllowsSmartFlags identifies the only job settings eligible for a validated
+// AllowsLimitedFlags identifies the only job settings eligible for a validated
 // addition to the agent's flags. The raw override remains locked.
-func (m CheckoutOverrideMode) AllowsSmartFlags(name string) bool {
-	return m == CheckoutOverrideSmart && (name == "BUILDKITE_GIT_CLONE_FLAGS" || name == "BUILDKITE_GIT_FETCH_FLAGS")
+func (m CheckoutOverrideMode) AllowsLimitedFlags(name string) bool {
+	return m == CheckoutOverrideLimited && (name == "BUILDKITE_GIT_CLONE_FLAGS" || name == "BUILDKITE_GIT_FETCH_FLAGS")
 }
 
 // ParseCheckoutOverrideMode maps a flag/env value to a mode. An empty string
-// selects the default (smart).
+// selects the default (limited).
 func ParseCheckoutOverrideMode(s string) (CheckoutOverrideMode, error) {
 	if s == "" {
-		return CheckoutOverrideSmart, nil
+		return CheckoutOverrideLimited, nil
 	}
 	if !slices.Contains(CheckoutOverrideModeNames, s) {
 		return CheckoutOverrideFromJob, fmt.Errorf("invalid checkout-override mode %q, must be one of %v", s, CheckoutOverrideModeNames)
@@ -327,7 +327,7 @@ func IsCheckoutLocked(name string, mode CheckoutOverrideMode) bool {
 
 // IsCheckoutLockedForSecrets reports whether a checkout-scoped var is locked
 // against secret-to-env mappings under the given mode. Secrets are an external
-// source, so strict, from-job and smart block them; only none lets a secret set
+// source, so strict, from-job and limited block them; only none lets a secret set
 // checkout config. The backend job env is mostly the same (enforced in
 // createEnvironment, agent/job_runner.go), except that under from-job it still
 // lets pipeline/step env set the submodules/skip-checkout/skip-fetch/timeout

@@ -95,11 +95,11 @@ buildkite-agent start --token=<your token> --build-path=/tmp/buildkite-builds
 
 ### Upgrading checkout settings
 
-The default `--checkout-override-mode` has changed from `from-job` to `smart`.
+The default `--checkout-override-mode` has changed from `from-job` to `limited`.
 To keep the previous behavior, set `checkout-override-mode="from-job"` in
 the agent configuration before upgrading.
 
-In `smart` mode, anyone who can supply build environment variables (including
+In `limited` mode, anyone who can supply build environment variables (including
 through New Build or the API) can request the same options as pipeline YAML.
 `BUILDKITE_GIT_CLONE_FLAGS` and `BUILDKITE_GIT_FETCH_FLAGS` can each request
 `--depth=N` (a positive integer) and up to one filter: `--filter=blob:none`

@@ -253,8 +253,8 @@ var (
 
 	CheckoutOverrideModeFlag = &cli.StringFlag{
 		Name:    "checkout-override-mode",
-		Value:   env.CheckoutOverrideSmart.String(),
-		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′smart′ (default) extends ′from-job′ by allowing build and pipeline env to add --depth=N (positive integer), one filter (--filter=blob:none or --filter=tree:0), or both depth and a filter to clone and fetch flags. Unsupported or conflicting requests leave the agent's flags unchanged. Set ′from-job′ to retain the previous default: hooks, plugins and the Job API can set checkout vars, secrets cannot, and the agent controls Git flags. Both modes allow sparse checkout and toggles left unset by the agent. ′strict′ locks checkout settings against all these sources. ′none′ also permits pipeline/step env and secrets to override settings. Mirror configuration and submodule clone config stay agent-authoritative. The checkout SSH key and Git LFS toggle remain job-settable. Disabling command-eval forces ′strict′.", env.CheckoutOverrideModeNames),
+		Value:   env.CheckoutOverrideLimited.String(),
+		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′limited′ (default) extends ′from-job′ by allowing build and pipeline env to add --depth=N (positive integer), one filter (--filter=blob:none or --filter=tree:0), or both depth and a filter to clone and fetch flags. Unsupported or conflicting requests leave the agent's flags unchanged. Set ′from-job′ to retain the previous default: hooks, plugins and the Job API can set checkout vars, secrets cannot, and the agent controls Git flags. Both modes allow sparse checkout and toggles left unset by the agent. ′strict′ locks checkout settings against all these sources. ′none′ also permits pipeline/step env and secrets to override settings. Mirror configuration and submodule clone config stay agent-authoritative. The checkout SSH key and Git LFS toggle remain job-settable. Disabling command-eval forces ′strict′.", env.CheckoutOverrideModeNames),
 		Sources: cli.EnvVars("BUILDKITE_CHECKOUT_OVERRIDE_MODE"),
 	}
 

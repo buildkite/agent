@@ -185,8 +185,8 @@ func TestParseCheckoutOverrideMode(t *testing.T) {
 		want    CheckoutOverrideMode
 		wantErr bool
 	}{
-		{"", CheckoutOverrideSmart, false}, // empty selects the default
-		{"smart", CheckoutOverrideSmart, false},
+		{"", CheckoutOverrideLimited, false}, // empty selects the default
+		{"limited", CheckoutOverrideLimited, false},
 		{"from-job", CheckoutOverrideFromJob, false},
 		{"strict", CheckoutOverrideStrict, false},
 		{"none", CheckoutOverrideNone, false},
@@ -208,7 +208,7 @@ func TestParseCheckoutOverrideMode(t *testing.T) {
 func TestCheckoutOverrideModeStringRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	for _, m := range []CheckoutOverrideMode{CheckoutOverrideSmart, CheckoutOverrideFromJob, CheckoutOverrideStrict, CheckoutOverrideNone} {
+	for _, m := range []CheckoutOverrideMode{CheckoutOverrideLimited, CheckoutOverrideFromJob, CheckoutOverrideStrict, CheckoutOverrideNone} {
 		got, err := ParseCheckoutOverrideMode(m.String())
 		if err != nil {
 			t.Errorf("ParseCheckoutOverrideMode(%q): unexpected err %v", m.String(), err)
@@ -241,7 +241,7 @@ func TestCheckoutLockPredicates(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, true, true},
 		{CheckoutOverrideFromJob, false, true},
-		{CheckoutOverrideSmart, false, true},
+		{CheckoutOverrideLimited, false, true},
 		{CheckoutOverrideNone, false, false},
 	}
 
@@ -288,7 +288,7 @@ func TestIsCheckoutLockedForJobEnv(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, true, true},
 		{CheckoutOverrideFromJob, true, false},
-		{CheckoutOverrideSmart, true, false},
+		{CheckoutOverrideLimited, true, false},
 		{CheckoutOverrideNone, false, false},
 	}
 
@@ -371,7 +371,7 @@ func TestRestrictedForCommandEval(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, CheckoutOverrideStrict, CheckoutOverrideStrict},
 		{CheckoutOverrideFromJob, CheckoutOverrideFromJob, CheckoutOverrideStrict},
-		{CheckoutOverrideSmart, CheckoutOverrideSmart, CheckoutOverrideStrict},
+		{CheckoutOverrideLimited, CheckoutOverrideLimited, CheckoutOverrideStrict},
 		{CheckoutOverrideNone, CheckoutOverrideNone, CheckoutOverrideStrict},
 	}
 

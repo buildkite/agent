@@ -2,7 +2,7 @@ package agent
 
 import "testing"
 
-func TestSmartCheckoutFlags(t *testing.T) {
+func TestLimitedCheckoutFlags(t *testing.T) {
 	t.Parallel()
 	for _, tc := range []struct{ operator, request, want string }{
 		{"", "--depth=1", "--depth=1"},
@@ -15,8 +15,8 @@ func TestSmartCheckoutFlags(t *testing.T) {
 		{"-v", "--depth=3 --depth=3", "-v --depth=3"},
 		{"--filter=blob:none", "--depth=3", "--filter=blob:none --depth=3"},
 	} {
-		if got, ok := smartCheckoutFlags(tc.operator, tc.request); !ok || got != tc.want {
-			t.Errorf("smartCheckoutFlags(%q, %q) = %q, %v; want %q, true", tc.operator, tc.request, got, ok, tc.want)
+		if got, ok := limitedCheckoutFlags(tc.operator, tc.request); !ok || got != tc.want {
+			t.Errorf("limitedCheckoutFlags(%q, %q) = %q, %v; want %q, true", tc.operator, tc.request, got, ok, tc.want)
 		}
 	}
 
@@ -27,7 +27,7 @@ func TestSmartCheckoutFlags(t *testing.T) {
 		"--filter=tree:0 --filter=blob:none", "--depth=5 --filter=blob:none --filter=tree:0",
 		"--filter=blob:none --depth=x", "--depth=1\n--filter=blob:none", "'--depth=1'", "--dept=1", "--depth=2;",
 	} {
-		if _, ok := smartCheckoutFlags("-v", request); ok {
+		if _, ok := limitedCheckoutFlags("-v", request); ok {
 			t.Errorf("accepted invalid request %q", request)
 		}
 	}
@@ -35,7 +35,7 @@ func TestSmartCheckoutFlags(t *testing.T) {
 		"--depth 2", "--dept=5", "--deepen=5", "--shallow-since=yesterday", "--unshallow",
 		"--filter=tree:0", "--no-filter", "--fi blob:limit=5", "--bundle-uri=local", "--", "'",
 	} {
-		if _, ok := smartCheckoutFlags(operator, "--depth=3 --filter=blob:none"); ok {
+		if _, ok := limitedCheckoutFlags(operator, "--depth=3 --filter=blob:none"); ok {
 			t.Errorf("accepted request conflicting with %q", operator)
 		}
 	}
