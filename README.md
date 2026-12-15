@@ -93,28 +93,6 @@ Agents page within Buildkite, and a build path. For example:
 buildkite-agent start --token=<your token> --build-path=/tmp/buildkite-builds
 ```
 
-### Upgrading checkout settings
-
-The default `--checkout-override-mode` has changed from `from-job` to `limited`.
-To keep the previous behavior, set `checkout-override-mode="from-job"` in
-the agent configuration before upgrading.
-
-In `limited` mode, anyone who can supply build environment variables (including
-through New Build or the API) can request the same options as pipeline YAML.
-`BUILDKITE_GIT_CLONE_FLAGS` and `BUILDKITE_GIT_FETCH_FLAGS` can each request
-`--depth=N` (a positive integer), `--filter=blob:none` (blobless) and
-`--filter=tree:0` (treeless) in any combination. If a variable requests both
-filters, the agent keeps only `--filter=tree:0` because it already excludes
-blobs. Previously ignored settings can now limit Git history or defer tree
-and blob downloads.
-
-The agent retains its own flags, including defaults. If a request contains
-an unsupported option or a conflict, the agent warns and ignores that entire
-variable without discarding a valid request for the other operation.
-
-Explicit `from-job`, `strict` and `none` settings are unchanged. Disabling
-command evaluation still forces `strict`.
-
 ### Telemetry
 
 By default, the agent sends some information back to the Buildkite mothership on

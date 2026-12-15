@@ -143,7 +143,7 @@ func TestLimitedCheckoutWarning(t *testing.T) {
 		"BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_FETCH_FLAGS",
 		"BUILDKITE_GIT_FETCH_FLAGS=private-fetch-value",
 	)
-	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_FETCH_FLAGS: limited mode") || !strings.Contains(tester.Output, "Both filters resolve to --filter=tree:0") {
+	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_FETCH_FLAGS: limited mode") || !strings.Contains(tester.Output, "--filter=blob:none and --filter=tree:0 in any combination") {
 		t.Errorf("missing limited mode explanation: %s", tester.Output)
 	}
 	if strings.Contains(tester.Output, "private-fetch-value") {
