@@ -52,12 +52,12 @@ API access token are redacted from job logs unless --skip-redaction is set.
 
 Examples:
 
-    # Request a Buildkite API access token with all scopes granted to the workload identity
-    $ buildkite-agent api request-token --client-id 01900000-0000-0000-0000-000000000000
+    # Request a Buildkite API access token with the workload identity's default scopes
+    $ buildkite-agent api request-token --client-id 0123456789abcdef0123
 
     # Request specific scopes, a custom lifetime, and JSON output
     $ buildkite-agent api request-token \
-        --client-id 01900000-0000-0000-0000-000000000000 \
+        --client-id 0123456789abcdef0123 \
         --scope read_builds,write_builds \
         --lifetime 600 \
         --format json
@@ -66,7 +66,7 @@ Examples:
     $ buildkite-agent oidc request-token \
         --audience "https://api.buildkite.com/v2/organizations/${BUILDKITE_ORGANIZATION_ID}" \
         --claim pipeline_id | \
-        buildkite-agent api request-token --client-id 01900000-0000-0000-0000-000000000000 --oidc-token -
+        buildkite-agent api request-token --client-id 0123456789abcdef0123 --oidc-token -
 
 Exit statuses:
 

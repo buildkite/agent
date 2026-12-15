@@ -53,7 +53,7 @@ func TestExchangeOIDCToken(t *testing.T) {
 			}
 			wantForm := url.Values{
 				"grant_type":            {"client_credentials"},
-				"client_id":             {"client-123"},
+				"client_id":             {"0123456789abcdef0123"},
 				"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 				"client_assertion":      {wantAssertion},
 			}
@@ -71,7 +71,7 @@ func TestExchangeOIDCToken(t *testing.T) {
 			Token:    "bkaa_should_not_be_sent",
 		})
 		got, resp, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
-			ClientID:        "client-123",
+			ClientID:        "0123456789abcdef0123",
 			ClientAssertion: wantAssertion,
 		})
 		if err != nil {
@@ -99,7 +99,7 @@ func TestExchangeOIDCToken(t *testing.T) {
 			}
 			wantForm := url.Values{
 				"grant_type":            {"client_credentials"},
-				"client_id":             {"client-123"},
+				"client_id":             {"0123456789abcdef0123"},
 				"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 				"client_assertion":      {wantAssertion},
 				"scope":                 {"read_builds write_builds"},
@@ -118,7 +118,7 @@ func TestExchangeOIDCToken(t *testing.T) {
 			Endpoint: server.URL + "/oauth/token",
 		})
 		got, _, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
-			ClientID:        "client-123",
+			ClientID:        "0123456789abcdef0123",
 			ClientAssertion: wantAssertion,
 			Scope:           "read_builds write_builds",
 			ExpiresIn:       600,
@@ -147,7 +147,7 @@ func TestExchangeOIDCTokenErrors(t *testing.T) {
 
 		client := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL + "/oauth/token"})
 		_, resp, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
-			ClientID:        "client-123",
+			ClientID:        "0123456789abcdef0123",
 			ClientAssertion: "assertion",
 		})
 		if err == nil {
@@ -179,7 +179,7 @@ func TestExchangeOIDCTokenErrors(t *testing.T) {
 
 		client := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL + "/oauth/token"})
 		_, resp, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
-			ClientID:        "client-123",
+			ClientID:        "0123456789abcdef0123",
 			ClientAssertion: "assertion",
 		})
 		if err == nil {
@@ -203,7 +203,7 @@ func TestExchangeOIDCTokenErrors(t *testing.T) {
 
 		client := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL + "/oauth/token"})
 		_, _, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
-			ClientID:        "client-123",
+			ClientID:        "0123456789abcdef0123",
 			ClientAssertion: "assertion",
 		})
 		if err == nil {

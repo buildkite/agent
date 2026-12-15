@@ -102,7 +102,7 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 		orgID            = "01900000-1111-2222-3333-444444444444"
 		jobID            = "01900000-5555-6666-7777-888888888888"
 		agentAccessToken = "bkaa_" + "MTIzNDU.4hZfF3sRNuRUMZm5m9xGcH2xWCqzHzSHEeq6onKMDAtY"
-		clientID         = "01900000-9999-aaaa-bbbb-cccccccccccc"
+		clientID         = "0123456789abcdef0123"
 		mintedJWT        = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJqdGktMSIsInN1YiI6ImpvYiJ9.sig1"
 		mintedAPIToken   = "bkwi_" + "MTIzNDU.9kLmN2pQrStUvWxYz0123456789abcdefABCDEF0123"
 	)
@@ -311,7 +311,7 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 	t.Run("literal JWT", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsaXRlcmFsIn0.sig"
 		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "client-ext",
+			"--client-id", "fedcba9876543210fedc",
 			"--oidc-token", jwt,
 			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 			"--skip-redaction",
@@ -334,7 +334,7 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 			t.Fatal(err)
 		}
 		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "client-ext",
+			"--client-id", "fedcba9876543210fedc",
 			"--oidc-token", "file://"+path,
 			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 			"--skip-redaction",
@@ -368,7 +368,7 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 		}
 
 		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "client-ext",
+			"--client-id", "fedcba9876543210fedc",
 			"--oidc-token", "fd://"+strconv.FormatUint(uint64(fd), 10),
 			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 			"--skip-redaction",
@@ -387,7 +387,7 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 	t.Run("stdin reference", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzdGRpbiJ9.sig"
 		out, err := runAPIRequestTokenApp(t, strings.NewReader(jwt+"\n"),
-			"--client-id", "client-ext",
+			"--client-id", "fedcba9876543210fedc",
 			"--oidc-token", "-",
 			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 			"--skip-redaction",
@@ -466,7 +466,7 @@ func TestAPIRequestTokenMintsFreshJobOIDCTokenOnRetry(t *testing.T) {
 	defer oauthServer.Close()
 
 	out, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "client-123",
+		"--client-id", "0123456789abcdef0123",
 		"--endpoint", agentServer.URL,
 		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 		"--skip-redaction",
@@ -499,7 +499,7 @@ func TestAPIRequestTokenRefusalExits77AndCapturesSanitizedError(t *testing.T) {
 	defer oauthServer.Close()
 
 	_, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "client-123",
+		"--client-id", "0123456789abcdef0123",
 		"--oidc-token", leakedJWT,
 		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 	)
@@ -556,7 +556,7 @@ func TestAPIRequestTokenJobOIDCRefusalExits77(t *testing.T) {
 	defer agentServer.Close()
 
 	_, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "client-123",
+		"--client-id", "0123456789abcdef0123",
 		"--endpoint", agentServer.URL,
 	)
 	if err == nil {
@@ -595,42 +595,42 @@ func TestAPIRequestTokenValidationErrors(t *testing.T) {
 	})
 
 	t.Run("positional arguments rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "read_builds")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "read_builds")
 		if err == nil || !strings.Contains(err.Error(), "positional arguments") {
 			t.Fatalf("error = %v, want positional arguments error", err)
 		}
 	})
 
 	t.Run("negative lifetime rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--lifetime", "-1")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--lifetime", "-1")
 		if err == nil || !strings.Contains(err.Error(), "between 0 and 3600") {
 			t.Fatalf("error = %v, want lifetime range error", err)
 		}
 	})
 
 	t.Run("lifetime over 3600 rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--lifetime", "3601")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--lifetime", "3601")
 		if err == nil || !strings.Contains(err.Error(), "between 0 and 3600") {
 			t.Fatalf("error = %v, want lifetime range error", err)
 		}
 	})
 
 	t.Run("invalid format rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--format", "env")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--format", "env")
 		if err == nil || !strings.Contains(err.Error(), "Supported values are 'default' and 'json'") {
 			t.Fatalf("error = %v, want format error", err)
 		}
 	})
 
 	t.Run("blank scope flag rejected instead of widening to all scopes", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--scope", " , ")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--scope", " , ")
 		if err == nil || !strings.Contains(err.Error(), "scope must not be empty") {
 			t.Fatalf("error = %v, want empty scope error", err)
 		}
 	})
 
 	t.Run("blank oidc-token flag rejected instead of falling back to job OIDC", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--oidc-token", "")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--oidc-token", "")
 		if err == nil || !strings.Contains(err.Error(), "oidc-token must not be empty") {
 			t.Fatalf("error = %v, want empty oidc-token error", err)
 		}
@@ -638,7 +638,7 @@ func TestAPIRequestTokenValidationErrors(t *testing.T) {
 
 	t.Run("file oidc-token error redacts accidental JWT path", func(t *testing.T) {
 		const accidentalJWT = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhY2NpZGVudCJ9.signature"
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--oidc-token", "file://"+accidentalJWT)
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--oidc-token", "file://"+accidentalJWT)
 		if err == nil {
 			t.Fatal("error = nil, want file error")
 		}
@@ -649,23 +649,23 @@ func TestAPIRequestTokenValidationErrors(t *testing.T) {
 
 	t.Run("missing BUILDKITE_ORGANIZATION_ID when --oidc-token omitted", func(t *testing.T) {
 		t.Setenv("BUILDKITE_ORGANIZATION_ID", "")
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123")
+		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123")
 		if err == nil || !strings.Contains(err.Error(), "BUILDKITE_ORGANIZATION_ID") {
 			t.Fatalf("error = %v, want BUILDKITE_ORGANIZATION_ID error", err)
 		}
 	})
 
 	t.Run("unsupported OIDC customization flags are rejected", func(t *testing.T) {
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Errorf("--audience error = %v, want undefined flag error", err)
 		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--subject-claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--subject-claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Errorf("--subject-claim error = %v, want undefined flag error", err)
 		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Errorf("--claim error = %v, want undefined flag error", err)
 		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "client-123", "--env-var", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--env-var", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 			t.Errorf("--env-var error = %v, want undefined flag error", err)
 		}
 	})
