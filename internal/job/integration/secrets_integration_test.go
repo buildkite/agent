@@ -748,7 +748,7 @@ func TestSecretsIntegration_ProtectedEnv(t *testing.T) {
 func TestSecretsIntegration_CheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
-	// Secrets are an outside-the-job source, so both from-job (the default) and
+	// Secrets are an outside-the-job source, so limited, from-job and
 	// strict block a secret from setting a checkout-scoped var; only none allows
 	// it.
 	tests := []struct {
@@ -763,7 +763,7 @@ func TestSecretsIntegration_CheckoutOverrideMode(t *testing.T) {
 		// reaches git clone (see TestSecretsIntegration_CheckoutScopedSecretReachesCheckout),
 		// so the value must be a checkout-safe clone flag rather than --mirror.
 		{name: "none_allows_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--verbose", mode: "none"},
-		{name: "default_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", wantErr: true},
+		{name: "default_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--depth=1", wantErr: true},
 		{name: "from_job_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", mode: "from-job", wantErr: true},
 		{name: "strict_rejects_checkout_locked_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", mode: "strict", wantErr: true},
 		{name: "strict_rejects_sparse_checkout_paths_secret", envVar: "BUILDKITE_GIT_SPARSE_CHECKOUT_PATHS", secretValue: "a/b", mode: "strict", wantErr: true},

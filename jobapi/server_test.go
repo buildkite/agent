@@ -366,7 +366,7 @@ func TestPatchEnv(t *testing.T) {
 func TestPatchEnvAllowsCheckoutScopedVarsUnderDefaultMode(t *testing.T) {
 	t.Parallel()
 
-	// The Job API is a within-job source, so the default mode (from-job) lets it
+	// The Job API is a within-job source, so the default mode lets it
 	// write checkout-scoped vars; only strict blocks it.
 	environ := testEnvironWith("BUILDKITE_GIT_CLONE_FLAGS", "-v")
 	srv, token, err := testServer(t, environ, replacer.NewMux())
@@ -483,7 +483,7 @@ func TestDeleteEnvRejectsCheckoutScopedVarsUnderStrict(t *testing.T) {
 func TestDeleteEnvAllowsCheckoutScopedVarsUnderDefaultMode(t *testing.T) {
 	t.Parallel()
 
-	// The Job API is a within-job source, so the default mode (from-job) lets it
+	// The Job API is a within-job source, so the default mode lets it
 	// delete checkout-scoped vars; only strict blocks it.
 	environ := testEnvironWith("BUILDKITE_GIT_CLONE_FLAGS", "-v")
 	srv, token, err := testServer(t, environ, replacer.NewMux())
