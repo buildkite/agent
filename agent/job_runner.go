@@ -415,7 +415,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// only strict locks them (see IsCheckoutLockedForJobEnv). Within-job sources
 	// (hooks, plugins, the Job API) are governed separately and only strict locks
 	// them.
-	checkoutMode := r.conf.AgentConfiguration.CheckoutOverrideMode
+	checkoutMode := cmp.Or(r.conf.AgentConfiguration.CheckoutOverrideMode, envutil.CheckoutOverrideLimited)
 
 	protectedEnvPatterns, err := envutil.ProtectedEnvPatterns(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables)
 	if err != nil {
@@ -532,16 +532,22 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	setEnv("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", strings.Join(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, ","))
 	setEnv("BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES", fmt.Sprint(r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables))
 
-	// For some checkout env vars, we allow the Job env (if present) to have
-	// higher precedence than the agent configuration, unless the checkout-override
-	// mode locks them. Only checkout-scoped vars are passed here.
-	setCheckoutEnv := func(name, value string) {
-		if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
-			if _, exists := env[name]; exists {
+	// Apply checkout policy to the initial job environment from the backend.
+	// Hooks, plugins and the Job API can change the environment later under
+	// separate rules.
+	setCheckoutEnv := func(name, agentValue string) {
+		if backendValue, exists := env[name]; exists {
+			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
+			if checkoutMode == envutil.CheckoutOverrideLimited {
+				if mergedValue, accepted := mergeLimitedOverride(name, agentValue, backendValue); accepted {
+					env[name] = mergedValue
+					return
+				}
+			}
 		}
-		setEnv(name, value)
+		setEnv(name, agentValue)
 	}
 
 	// Write out the job environment to file:
@@ -709,11 +715,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	// silent, side the agent stays quiet and historically let pipeline/step env
 	// decide. Only strict closes that silent side, emitting the agent value
 	// unconditionally so a job can't reintroduce a setting the agent left at its
-	// default. from-job and none keep the historical conditional emit;
-	// setCheckoutEnv then decides precedence against backend job env: from-job keeps
-	// agent config authoritative on the emitted side, none lets job env win. The
-	// checkout flags above are agent-authoritative in both from-job and strict (they
-	// were always emitted), so only these five differ by mode here.
+	// default. On the emitted side, only none lets the job value win.
 	if checkoutMode == envutil.CheckoutOverrideStrict {
 		setEnv("BUILDKITE_GIT_SUBMODULES", fmt.Sprint(r.conf.AgentConfiguration.GitSubmodules))
 		setEnv("BUILDKITE_SKIP_CHECKOUT", fmt.Sprint(r.conf.AgentConfiguration.SkipCheckout))

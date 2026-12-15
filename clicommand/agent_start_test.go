@@ -719,7 +719,9 @@ func TestAgentStartCheckoutOverrideMode(t *testing.T) {
 		cfg  AgentStartConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: AgentStartConfig{}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: AgentStartConfig{}, want: env.CheckoutOverrideLimited},
+		{name: "explicit_from_job", cfg: AgentStartConfig{CheckoutOverrideMode: "from-job"}, want: env.CheckoutOverrideFromJob},
+		{name: "no_command_eval_floors_limited_to_strict", cfg: AgentStartConfig{NoCommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "strict"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: AgentStartConfig{CheckoutOverrideMode: "none"}, want: env.CheckoutOverrideNone},
 		{name: "no_command_eval_floors_none_to_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "none", NoCommandEval: true}, want: env.CheckoutOverrideStrict},
@@ -787,7 +789,8 @@ func TestBootstrapCheckoutOverrideMode(t *testing.T) {
 		cfg  BootstrapConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideLimited},
+		{name: "command_eval_disabled_floors_limited_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "limited"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "strict", CommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: true}, want: env.CheckoutOverrideNone},
 		{name: "command_eval_disabled_floors_none_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: false}, want: env.CheckoutOverrideStrict},

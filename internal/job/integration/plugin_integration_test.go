@@ -83,7 +83,7 @@ func TestPluginEnvironmentHookCheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
 	// A plugin's environment hook (e.g. git-clean) is a within-job source: the
-	// default (from-job) lets it set checkout flags; only strict blocks it.
+	// default lets it set checkout flags; only strict blocks it.
 	tests := []struct {
 		name        string
 		envVar      string
