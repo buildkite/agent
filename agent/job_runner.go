@@ -541,7 +541,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 				return
 			}
 			if checkoutMode.AllowsLimitedFlags(name) {
-				if mergedFlags, accepted := mergeLimitedCheckoutFlags(agentValue, backendValue); accepted {
+				if mergedFlags, accepted := mergeLimitedFlags(agentValue, backendValue); accepted {
 					env[name] = mergedFlags
 					return
 				}

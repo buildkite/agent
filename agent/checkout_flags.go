@@ -8,9 +8,10 @@ import (
 	"github.com/buildkite/shellwords"
 )
 
-// mergeLimitedCheckoutFlags appends approved backend flags to the agent flags.
+// mergeLimitedFlags appends approved backend flags to the agent flags for
+// one operation at a time: git clone or git fetch, never git checkout.
 // A false result rejects all backend flags; the caller keeps the original agent flags.
-func mergeLimitedCheckoutFlags(agentFlags, backendFlags string) (string, bool) {
+func mergeLimitedFlags(agentFlags, backendFlags string) (string, bool) {
 	backendArgs := strings.FieldsFunc(backendFlags, func(r rune) bool { return r == ' ' || r == '\t' })
 	if len(backendArgs) == 0 {
 		return "", false
