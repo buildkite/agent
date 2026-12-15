@@ -623,6 +623,22 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CLONE_FLAGS"},
 		},
 		{
+			name:               "limited_rejects_depth_for_checkout_flags",
+			varName:            "BUILDKITE_GIT_CHECKOUT_FLAGS",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_CHECKOUT_FLAGS": "--depth=5"},
+			agentCfg:           agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitCheckoutFlags: "-f"},
+			wantEnvValue:       "-f",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CHECKOUT_FLAGS"},
+		},
+		{
+			name:               "limited_rejects_filter_for_commit_verification",
+			varName:            "BUILDKITE_GIT_COMMIT_VERIFICATION",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_COMMIT_VERIFICATION": "--filter=blob:none"},
+			agentCfg:           agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitCommitVerification: "strict"},
+			wantEnvValue:       "strict",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_COMMIT_VERIFICATION"},
+		},
+		{
 			name:               "limited_preserves_operator_depth_on_conflict",
 			varName:            "BUILDKITE_GIT_CLONE_FLAGS",
 			jobEnv:             map[string]string{"BUILDKITE_GIT_CLONE_FLAGS": "--filter=blob:none --depth=20"},

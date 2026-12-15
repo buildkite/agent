@@ -6,7 +6,17 @@ import (
 	"strings"
 
 	"github.com/buildkite/shellwords"
+
+	"github.com/buildkite/agent/v4/env"
 )
+
+// mergeLimitedOverride rejects backend values without a rule for their variable.
+func mergeLimitedOverride(name, agentValue, backendValue string) (string, bool) {
+	if env.IsCloneOrFetchFlags(name) {
+		return mergeLimitedFlags(agentValue, backendValue)
+	}
+	return "", false
+}
 
 // mergeLimitedFlags appends approved backend flags to the agent flags for
 // one operation at a time: git clone or git fetch, never git checkout.

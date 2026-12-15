@@ -540,9 +540,9 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
-			if checkoutMode.AllowsLimitedFlags(name) {
-				if mergedFlags, accepted := mergeLimitedFlags(agentValue, backendValue); accepted {
-					env[name] = mergedFlags
+			if checkoutMode == envutil.CheckoutOverrideLimited {
+				if mergedValue, accepted := mergeLimitedOverride(name, agentValue, backendValue); accepted {
+					env[name] = mergedValue
 					return
 				}
 			}

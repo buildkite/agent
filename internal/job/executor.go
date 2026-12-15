@@ -1110,7 +1110,7 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 			"These can only be set via hooks, plugins or the agent configuration.")
 
 		for name := range strings.SplitSeq(ignored, ",") {
-			if e.CheckoutOverrideMode.AllowsLimitedFlags(name) {
+			if e.CheckoutOverrideMode == env.CheckoutOverrideLimited && env.IsCloneOrFetchFlags(name) {
 				e.shell.Warningf("Ignored %s: limited mode accepts --depth=N (N > 0), --filter=blob:none and --filter=tree:0 in any combination. Agent settings take precedence.", name)
 				continue
 			}

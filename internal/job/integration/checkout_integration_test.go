@@ -140,11 +140,14 @@ func TestLimitedCheckoutWarning(t *testing.T) {
 	tester.RunAndCheck(t,
 		"BUILDKITE_AGENT_DEBUG=false",
 		"BUILDKITE_SKIP_CHECKOUT=true",
-		"BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_FETCH_FLAGS",
+		"BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_FETCH_FLAGS,BUILDKITE_GIT_CHECKOUT_FLAGS",
 		"BUILDKITE_GIT_FETCH_FLAGS=private-fetch-value",
 	)
 	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_FETCH_FLAGS: limited mode") || !strings.Contains(tester.Output, "--filter=blob:none and --filter=tree:0 in any combination") {
 		t.Errorf("missing limited mode explanation: %s", tester.Output)
+	}
+	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_CHECKOUT_FLAGS") || strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_CHECKOUT_FLAGS: limited mode") {
+		t.Errorf("expected a generic warning for checkout flags: %s", tester.Output)
 	}
 	if strings.Contains(tester.Output, "private-fetch-value") {
 		t.Error("checkout warning exposed the flag value")
