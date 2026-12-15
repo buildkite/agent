@@ -8,11 +8,11 @@ import (
 	"github.com/buildkite/shellwords"
 )
 
-// mergeLimitedCheckoutFlags appends approved job flags to the agent flags.
-// A false result rejects all job flags; the caller keeps the original agent flags.
-func mergeLimitedCheckoutFlags(agentFlags, jobFlags string) (string, bool) {
-	jobArgs := strings.FieldsFunc(jobFlags, func(r rune) bool { return r == ' ' || r == '\t' })
-	if len(jobArgs) == 0 {
+// mergeLimitedCheckoutFlags appends approved backend flags to the agent flags.
+// A false result rejects all backend flags; the caller keeps the original agent flags.
+func mergeLimitedCheckoutFlags(agentFlags, backendFlags string) (string, bool) {
+	backendArgs := strings.FieldsFunc(backendFlags, func(r rune) bool { return r == ' ' || r == '\t' })
+	if len(backendArgs) == 0 {
 		return "", false
 	}
 	// Only agent flags use shell syntax, matching the checkout executor.
@@ -22,7 +22,7 @@ func mergeLimitedCheckoutFlags(agentFlags, jobFlags string) (string, bool) {
 	}
 	agentArgCount := len(mergedArgs)
 	mergedFlags := agentFlags
-	for _, arg := range jobArgs {
+	for _, arg := range backendArgs {
 		var approved string
 		var conflicts []string
 		switch {
@@ -52,7 +52,7 @@ func mergeLimitedCheckoutFlags(agentFlags, jobFlags string) (string, bool) {
 			}
 			// Git also accepts abbreviated long options and separate values.
 			name, _, _ := strings.Cut(flag, "=")
-			// Git can combine job filters, but an agent filter takes precedence.
+			// Git can combine backend filters, but an agent filter takes precedence.
 			if i >= agentArgCount && name == "--filter" {
 				continue
 			}

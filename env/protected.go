@@ -281,7 +281,7 @@ func (m CheckoutOverrideMode) String() string {
 	return string(m)
 }
 
-// AllowsLimitedFlags identifies the only job settings eligible for a validated
+// AllowsLimitedFlags identifies the only backend settings eligible for a validated
 // addition to the agent's flags. The raw override remains locked.
 func (m CheckoutOverrideMode) AllowsLimitedFlags(name string) bool {
 	return m == CheckoutOverrideLimited && (name == "BUILDKITE_GIT_CLONE_FLAGS" || name == "BUILDKITE_GIT_FETCH_FLAGS")

@@ -532,16 +532,16 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	setEnv("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", strings.Join(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, ","))
 	setEnv("BUILDKITE_PROTECT_DANGEROUS_GIT_ENVIRONMENT_VARIABLES", fmt.Sprint(r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables))
 
-	// For some checkout env vars, we allow the Job env (if present) to have
-	// higher precedence than the agent configuration, unless the checkout-override
-	// mode locks them. Only checkout-scoped vars are passed here.
+	// Apply checkout policy to the initial job environment from the backend.
+	// Hooks, plugins and the Job API can change the environment later under
+	// separate rules.
 	setCheckoutEnv := func(name, agentValue string) {
-		if jobValue, exists := env[name]; exists {
+		if backendValue, exists := env[name]; exists {
 			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
 			if checkoutMode.AllowsLimitedFlags(name) {
-				if mergedFlags, accepted := mergeLimitedCheckoutFlags(agentValue, jobValue); accepted {
+				if mergedFlags, accepted := mergeLimitedCheckoutFlags(agentValue, backendValue); accepted {
 					env[name] = mergedFlags
 					return
 				}
