@@ -1109,8 +1109,12 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 		e.shell.Commentf("Your pipeline environment has protected environment variables set. " +
 			"These can only be set via hooks, plugins or the agent configuration.")
 
-		for env := range strings.SplitSeq(ignored, ",") {
-			e.shell.Warningf("Ignored %s", env)
+		for name := range strings.SplitSeq(ignored, ",") {
+			if e.CheckoutOverrideMode == env.CheckoutOverrideLimited && env.IsCloneOrFetchFlags(name) {
+				e.shell.Warningf("Ignored %s: limited mode accepts --depth=N (N > 0), --filter=blob:none and --filter=tree:0 in any combination. Agent settings take precedence.", name)
+				continue
+			}
+			e.shell.Warningf("Ignored %s", name)
 		}
 
 		e.shell.Printf("^^^ +++")

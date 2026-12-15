@@ -130,6 +130,30 @@ func requireGitConfigAbsent(t *testing.T, checkoutDir, key string) {
 	}
 }
 
+func TestLimitedCheckoutWarning(t *testing.T) {
+	t.Parallel()
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+	tester.RunAndCheck(t,
+		"BUILDKITE_AGENT_DEBUG=false",
+		"BUILDKITE_SKIP_CHECKOUT=true",
+		"BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_FETCH_FLAGS,BUILDKITE_GIT_CHECKOUT_FLAGS",
+		"BUILDKITE_GIT_FETCH_FLAGS=private-fetch-value",
+	)
+	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_FETCH_FLAGS: limited mode") || !strings.Contains(tester.Output, "--filter=blob:none and --filter=tree:0 in any combination") {
+		t.Errorf("missing limited mode explanation: %s", tester.Output)
+	}
+	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_CHECKOUT_FLAGS") || strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_CHECKOUT_FLAGS: limited mode") {
+		t.Errorf("expected a generic warning for checkout flags: %s", tester.Output)
+	}
+	if strings.Contains(tester.Output, "private-fetch-value") {
+		t.Error("checkout warning exposed the flag value")
+	}
+}
+
 func TestCheckingOutLocalGitProject(t *testing.T) {
 	t.Parallel()
 
@@ -1458,6 +1482,69 @@ func TestCheckoutHeadRejectsAppendFetchFlags(t *testing.T) {
 			tester.RunAndCheck(t, env...)
 			if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
 				t.Fatalf("pinned checkout HEAD = %q, %v; want %q", got, err, want)
+			}
+		})
+	}
+}
+
+func TestCheckoutHeadWithAppendCommitVerification(t *testing.T) {
+	t.Parallel()
+
+	for _, mode := range []string{"strict", "off", "fail-closed"} {
+		t.Run(mode, func(t *testing.T) {
+			t.Parallel()
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
+			tester.MockAgent(t).Expect("meta-data", "exists", job.CommitMetadataKey).
+				Min(0).Max(bintest.InfiniteTimes).AndExitWith(0)
+			tester.RunAndCheck(t)
+
+			checkout := &gitRepository{Path: tester.CheckoutDir()}
+			stale, err := checkout.RevParse("HEAD")
+			if err != nil {
+				t.Fatal(err)
+			}
+			want, err := tester.Repo.RevParse("update-test-txt")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if stale == want {
+				t.Fatal("fixture must have distinct default and requested branch tips")
+			}
+
+			err = tester.Run(t,
+				"BUILDKITE_GIT_COMMIT_VERIFICATION="+mode,
+				"BUILDKITE_COMMIT=HEAD",
+				"BUILDKITE_BRANCH=update-test-txt",
+				"BUILDKITE_PULL_REQUEST=false",
+				"BUILDKITE_GIT_FETCH_FLAGS=--append --depth=1",
+			)
+			if mode == "fail-closed" {
+				if err != nil {
+					t.Fatalf("checkout error = %v; output:\n%s", err, tester.Output)
+				}
+				// With --append, each fetch leaves an entry for the requested tip.
+				entries, err := os.ReadFile(filepath.Join(checkout.Path, ".git", "FETCH_HEAD"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got := strings.Count(string(entries), strings.TrimSpace(want)+"\t"); got != 1 {
+					t.Errorf("fetched branch tip %d times, want once; FETCH_HEAD:\n%s", got, entries)
+				}
+				if depth, err := checkout.Execute("rev-list", "--count", "HEAD"); err != nil || strings.TrimSpace(depth) != "1" {
+					t.Errorf("checkout depth = %q, %v; want 1", depth, err)
+				}
+			} else {
+				if err == nil || !strings.Contains(tester.Output, "cannot use --append (-a) with BUILDKITE_COMMIT=HEAD") {
+					t.Fatalf("expected append rejection, got %v; output:\n%s", err, tester.Output)
+				}
+				want = stale
+			}
+			if got, err := checkout.RevParse("HEAD"); err != nil || got != want {
+				t.Errorf("checkout HEAD = %q, %v; want %q", got, err, want)
 			}
 		})
 	}
@@ -2895,7 +2982,7 @@ func TestCommitVerificationFailClosed(t *testing.T) {
 			{name: "verified ancestor", env: []string{"BUILDKITE_BRANCH=update-test-txt"}},
 			{name: "off branch", commitRef: "update-test-txt", wantError: "is not on branch", strictFail: true},
 			{name: "unavailable branch", env: []string{"BUILDKITE_BRANCH=deleted-branch"}, wantError: "unable to fetch branch"},
-			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}, wantError: "commit is HEAD"},
+			{name: "HEAD", env: []string{"BUILDKITE_COMMIT=HEAD"}},
 			{name: "tag", env: []string{"BUILDKITE_TAG=v1.0.0"}, wantError: "tag build"},
 			{name: "pull request", env: []string{"BUILDKITE_PULL_REQUEST=123"}, wantError: "pull request build"},
 			{name: "custom refspec", env: []string{"BUILDKITE_REFSPEC=refs/heads/main"}, wantError: "custom refspec"},

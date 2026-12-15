@@ -245,8 +245,12 @@ func (a *gitCheckoutAttempt) fetchSource(ctx context.Context, addBloblessFilter 
 		a.shell.Commentf("FETCH_HEAD is now `%s`", gitFetchHead)
 
 	case refspecBranch:
-		// If the commit is "HEAD" then we can't do a commit-specific fetch and will
-		// need to fetch the remote head and checkout the fetched head explicitly.
+		if !a.usesFetchHead() {
+			// Verification fetches the branch into its own ref. Carry the sparse
+			// checkout filter through to that fetch instead of fetching twice.
+			a.flags.fetch = gitFetchFlags
+			return nil
+		}
 		a.shell.Commentf("Fetch and checkout remote branch HEAD commit")
 		if err := gitFetchHeadRef(ctx, plan.headRefs, gitFetchArgs{
 			Shell:         a.shell,

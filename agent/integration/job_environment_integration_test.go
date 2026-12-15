@@ -573,7 +573,7 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			name:    "strict_locks_clone_flags_to_agent_config",
 			varName: "BUILDKITE_GIT_CLONE_FLAGS",
 			jobEnv: map[string]string{
-				"BUILDKITE_GIT_CLONE_FLAGS": "--no-tags",
+				"BUILDKITE_GIT_CLONE_FLAGS": "--filter=blob:none",
 			},
 			agentCfg: agent.AgentConfiguration{
 				GitCloneFlags:        "--mirror",
@@ -583,10 +583,70 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CLONE_FLAGS"},
 		},
 		{
-			// The zero value (unset CheckoutOverrideMode) is the default, from-job.
-			// Pin that the default locks the backend job env out of checkout config
-			// (matching the agent's historical behaviour), so a future predicate
-			// change can't silently reopen it.
+			name:         "default_combines_clone_filter_and_depth",
+			varName:      "BUILDKITE_GIT_CLONE_FLAGS",
+			jobEnv:       map[string]string{"BUILDKITE_GIT_CLONE_FLAGS": "--filter=blob:none --depth=20"},
+			agentCfg:     agent.AgentConfiguration{GitCloneFlags: "-v"},
+			wantEnvValue: "-v --filter=blob:none --depth=20",
+		},
+		{
+			name:         "default_combines_treeless_clone_and_depth",
+			varName:      "BUILDKITE_GIT_CLONE_FLAGS",
+			jobEnv:       map[string]string{"BUILDKITE_GIT_CLONE_FLAGS": "--filter=tree:0 --depth=20"},
+			agentCfg:     agent.AgentConfiguration{GitCloneFlags: "-v"},
+			wantEnvValue: "-v --filter=tree:0 --depth=20",
+		},
+		{
+			name:         "limited_combines_depth_and_treeless_fetch",
+			varName:      "BUILDKITE_GIT_FETCH_FLAGS",
+			jobEnv:       map[string]string{"BUILDKITE_GIT_FETCH_FLAGS": "--depth=5 --filter=tree:0"},
+			agentCfg:     agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitFetchFlags: "-v --prune"},
+			wantEnvValue: "-v --prune --depth=5 --filter=tree:0",
+		},
+		{
+			name:               "limited_keeps_operator_filter_and_rejects_entire_conflicting_request",
+			varName:            "BUILDKITE_GIT_FETCH_FLAGS",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_FETCH_FLAGS": "--depth=5 --filter=tree:0"},
+			agentCfg:           agent.AgentConfiguration{GitFetchFlags: "--prune --filter=blob:none"},
+			wantEnvValue:       "--prune --filter=blob:none",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_FETCH_FLAGS"},
+		},
+		{
+			name:    "limited_rejects_mixed_clone_without_losing_fetch",
+			varName: "BUILDKITE_GIT_FETCH_FLAGS",
+			jobEnv: map[string]string{
+				"BUILDKITE_GIT_CLONE_FLAGS": "--no-tags --depth=20",
+				"BUILDKITE_GIT_FETCH_FLAGS": "--depth=20 --filter=blob:none",
+			},
+			agentCfg:           agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitFetchFlags: "-v --prune"},
+			wantEnvValue:       "-v --prune --depth=20 --filter=blob:none",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CLONE_FLAGS"},
+		},
+		{
+			name:               "limited_rejects_depth_for_checkout_flags",
+			varName:            "BUILDKITE_GIT_CHECKOUT_FLAGS",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_CHECKOUT_FLAGS": "--depth=5"},
+			agentCfg:           agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitCheckoutFlags: "-f"},
+			wantEnvValue:       "-f",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CHECKOUT_FLAGS"},
+		},
+		{
+			name:               "limited_rejects_filter_for_commit_verification",
+			varName:            "BUILDKITE_GIT_COMMIT_VERIFICATION",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_COMMIT_VERIFICATION": "--filter=blob:none"},
+			agentCfg:           agent.AgentConfiguration{CheckoutOverrideMode: env.CheckoutOverrideLimited, GitCommitVerification: "strict"},
+			wantEnvValue:       "strict",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_COMMIT_VERIFICATION"},
+		},
+		{
+			name:               "limited_preserves_operator_depth_on_conflict",
+			varName:            "BUILDKITE_GIT_CLONE_FLAGS",
+			jobEnv:             map[string]string{"BUILDKITE_GIT_CLONE_FLAGS": "--filter=blob:none --depth=20"},
+			agentCfg:           agent.AgentConfiguration{GitCloneFlags: "--depth 50"},
+			wantEnvValue:       "--depth 50",
+			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CLONE_FLAGS"},
+		},
+		{
 			name:    "default_locks_clone_flags_to_agent_config",
 			varName: "BUILDKITE_GIT_CLONE_FLAGS",
 			jobEnv: map[string]string{
@@ -599,12 +659,10 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_CLONE_FLAGS"},
 		},
 		{
-			// Same as above but with the mode named explicitly, pinning that from-job
-			// (not just the zero value) locks the backend job env, matching strict.
 			name:    "from_job_locks_clone_flags_to_agent_config",
 			varName: "BUILDKITE_GIT_CLONE_FLAGS",
 			jobEnv: map[string]string{
-				"BUILDKITE_GIT_CLONE_FLAGS": "--no-tags",
+				"BUILDKITE_GIT_CLONE_FLAGS": "--depth=10",
 			},
 			agentCfg: agent.AgentConfiguration{
 				GitCloneFlags:        "--mirror",
@@ -1153,7 +1211,7 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			wantIgnoredEnvVars: []string{"BUILDKITE_GIT_FETCH_BASE_BRANCH"},
 		},
 		{
-			// from-job (the default) keeps the agent authoritative over the backend
+			// from-job keeps the agent authoritative over the backend
 			// job env, matching the other checkout vars: only none opens it up.
 			name:    "from_job_locks_commit_verification_to_agent_config",
 			varName: "BUILDKITE_GIT_COMMIT_VERIFICATION",
@@ -1192,8 +1250,9 @@ func TestCheckoutScopedJobEnvOverrideHonorsCheckoutOverrideMode(t *testing.T) {
 			defer mb.CheckAndClose(t) //nolint:errcheck // bintest logs to t
 
 			mb.Expect().Once().AndExitWith(0).AndCallFunc(func(c *bintest.Call) {
-				if got, want := c.GetEnv(tc.varName), tc.wantEnvValue; got != want {
-					t.Errorf("c.GetEnv(%s) = %q, want %q", tc.varName, got, want)
+				// bintest.GetEnv truncates values containing '='.
+				if got, _ := env.FromSlice(c.Env).Get(tc.varName); got != tc.wantEnvValue {
+					t.Errorf("%s = %q, want %q", tc.varName, got, tc.wantEnvValue)
 					c.Exit(1)
 					return
 				}
