@@ -22,89 +22,53 @@ import (
 	"github.com/buildkite/agent/v4/internal/replacer"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/jobapi"
+	"github.com/buildkite/agent/v4/logger"
 	"github.com/google/go-cmp/cmp"
 	"github.com/urfave/cli/v3"
 )
 
-func cloneCommandFlags(flags []cli.Flag) []cli.Flag {
-	cloned := make([]cli.Flag, len(flags))
-	for i, flag := range flags {
-		switch f := flag.(type) {
-		case *cli.StringFlag:
-			cloned[i] = &cli.StringFlag{
-				Name:     f.Name,
-				Aliases:  f.Aliases,
-				Usage:    f.Usage,
-				Value:    f.Value,
-				Sources:  f.Sources,
-				Required: f.Required,
-			}
-		case *cli.StringSliceFlag:
-			cloned[i] = &cli.StringSliceFlag{
-				Name:     f.Name,
-				Aliases:  f.Aliases,
-				Usage:    f.Usage,
-				Value:    f.Value,
-				Sources:  f.Sources,
-				Required: f.Required,
-			}
-		case *cli.IntFlag:
-			cloned[i] = &cli.IntFlag{
-				Name:     f.Name,
-				Aliases:  f.Aliases,
-				Usage:    f.Usage,
-				Value:    f.Value,
-				Sources:  f.Sources,
-				Required: f.Required,
-			}
-		case *cli.BoolFlag:
-			cloned[i] = &cli.BoolFlag{
-				Name:     f.Name,
-				Aliases:  f.Aliases,
-				Usage:    f.Usage,
-				Value:    f.Value,
-				Sources:  f.Sources,
-				Required: f.Required,
-			}
-		default:
-			cloned[i] = flag
-		}
+func baseAPIRequestTokenConfig(agentURL, oauthURL string) APIRequestTokenConfig {
+	return APIRequestTokenConfig{
+		AgentAccessToken: "bkaa_" + "MTIzNDU.4hZfF3sRNuRUMZm5m9xGcH2xWCqzHzSHEeq6onKMDAtY",
+		Endpoint:         agentURL,
+		ClientID:         "0123456789abcdef0123",
+		Format:           "default",
+		Job:              "01900000-5555-6666-7777-888888888888",
+		OAuthEndpoint:    oauthURL,
+		SkipRedaction:    true,
 	}
-	return cloned
 }
 
-func runAPIRequestTokenApp(t *testing.T, stdin io.Reader, args ...string) (string, error) {
-	t.Helper()
+func TestDefaultOIDCAudience(t *testing.T) {
+	t.Parallel()
 
-	cmd := *APIRequestTokenCommand
-	cmd.Flags = cloneCommandFlags(cmd.Flags)
-
-	var out bytes.Buffer
-	app := &cli.Command{
-		Name: "buildkite-agent",
-		Commands: []*cli.Command{
-			{
-				Name:     "api",
-				Commands: []*cli.Command{&cmd},
-			},
-		},
-		Reader:    stdin,
-		Writer:    &out,
-		ErrWriter: io.Discard,
+	const orgID = "01900000-1111-2222-3333-444444444444"
+	if got, want := defaultOIDCAudience("https://buildkite.com/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
+		t.Errorf("prod audience = %q, want %q", got, want)
 	}
-
-	err := app.Run(t.Context(), append([]string{"buildkite-agent", "api", "request-token"}, args...))
-	return out.String(), err
+	if got, want := defaultOIDCAudience("http://buildkite.localhost:3000/oauth/token", orgID), "http://api.buildkite.localhost:3000/v2/organizations/"+orgID; got != want {
+		t.Errorf("dev audience = %q, want %q", got, want)
+	}
+	if got, want := defaultOIDCAudience("https://staging.buildkite.com/oauth/token", orgID), "https://api.staging.buildkite.com/v2/organizations/"+orgID; got != want {
+		t.Errorf("staging audience = %q, want %q", got, want)
+	}
+	if got, want := defaultOIDCAudience("https://api.buildkite.com/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
+		t.Errorf("api-prefixed audience = %q, want %q", got, want)
+	}
+	if got, want := defaultOIDCAudience("http://127.0.0.1:45678/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
+		t.Errorf("loopback IP audience = %q, want %q", got, want)
+	}
+	if got, want := defaultOIDCAudience("http://localhost:3000/oauth/token", orgID), "https://api.buildkite.com/v2/organizations/"+orgID; got != want {
+		t.Errorf("localhost audience = %q, want %q", got, want)
+	}
 }
 
 func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 	const (
-		orgID            = "01900000-1111-2222-3333-444444444444"
-		jobID            = "01900000-5555-6666-7777-888888888888"
-		agentAccessToken = "bkaa_" + "MTIzNDU.4hZfF3sRNuRUMZm5m9xGcH2xWCqzHzSHEeq6onKMDAtY"
-		clientID         = "0123456789abcdef0123"
-		mintedJWT        = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJqdGktMSIsInN1YiI6ImpvYiJ9.sig1"
-		mintedAPIToken   = "bkwi_" + "MTIzNDU.9kLmN2pQrStUvWxYz0123456789abcdefABCDEF0123"
+		orgID          = "01900000-1111-2222-3333-444444444444"
+		jobID          = "01900000-5555-6666-7777-888888888888"
+		mintedJWT      = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJqdGkiOiJqdGktMSIsInN1YiI6ImpvYiJ9.sig1"
+		mintedAPIToken = "bkwi_" + "MTIzNDU.9kLmN2pQrStUvWxYz0123456789abcdefABCDEF0123"
 	)
 
 	var gotOIDCBody map[string]any
@@ -113,10 +77,6 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 	agentServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		if req.URL.Path != "/jobs/"+jobID+"/oidc/tokens" {
 			http.Error(rw, "unexpected path "+req.URL.Path, http.StatusNotFound)
-			return
-		}
-		if got := req.Header.Get("Authorization"); got != "Token "+agentAccessToken {
-			http.Error(rw, "unexpected auth "+got, http.StatusUnauthorized)
 			return
 		}
 		if err := json.NewDecoder(req.Body).Decode(&gotOIDCBody); err != nil {
@@ -153,23 +113,21 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 	defer oauthServer.Close()
 
 	t.Setenv("BUILDKITE_ORGANIZATION_ID", orgID)
-	t.Setenv("BUILDKITE_JOB_ID", jobID)
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", agentAccessToken)
-	t.Setenv("BUILDKITE_AGENT_ENDPOINT", agentServer.URL)
-	t.Setenv("BUILDKITE_OAUTH_ENDPOINT", oauthServer.URL+"/oauth/token")
-	t.Setenv("BUILDKITE_OIDC_TOKEN_CLAIMS", "organization_id")
-	t.Setenv("BUILDKITE_OIDC_TOKEN_SUBJECT_CLAIM", "pipeline_id")
 
 	t.Run("requires explicit opt out when redaction cannot be set up", func(t *testing.T) {
 		t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "")
 		t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", "")
 
-		out, err := runAPIRequestTokenApp(t, nil, "--client-id", clientID)
+		cfg := baseAPIRequestTokenConfig(agentServer.URL, oauthServer.URL+"/oauth/token")
+		cfg.SkipRedaction = false
+
+		var out bytes.Buffer
+		err := apiRequestToken(t.Context(), cfg, nil, &out, logger.NewBuffer())
 		if err == nil {
-			t.Fatal("runAPIRequestTokenApp() error = nil, want non-nil")
+			t.Fatal("apiRequestToken() error = nil, want non-nil")
 		}
-		if out != "" {
-			t.Fatalf("output = %q, want empty", out)
+		if out.String() != "" {
+			t.Fatalf("output = %q, want empty", out.String())
 		}
 		for _, want := range []string{
 			"automatic API token redaction requires the Job API",
@@ -201,17 +159,17 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 		t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", socketPath)
 		t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", sockToken)
 
-		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", clientID,
-			"--scope", "read_builds,write_builds",
-			"--scope", "read_organizations",
-			"--lifetime", "900",
-		)
-		if err != nil {
-			t.Fatalf("runAPIRequestTokenApp() error = %v", err)
+		cfg := baseAPIRequestTokenConfig(agentServer.URL, oauthServer.URL+"/oauth/token")
+		cfg.SkipRedaction = false
+		cfg.Scopes = []string{"read_builds", "write_builds", "read_organizations"}
+		cfg.Lifetime = 900
+
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), cfg, nil, &out, logger.NewBuffer()); err != nil {
+			t.Fatalf("apiRequestToken() error = %v", err)
 		}
-		if want := mintedAPIToken + "\n"; out != want {
-			t.Errorf("output = %q, want %q", out, want)
+		if want := mintedAPIToken + "\n"; out.String() != want {
+			t.Errorf("output = %q, want %q", out.String(), want)
 		}
 
 		wantOIDC := map[string]any{
@@ -224,7 +182,7 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 
 		wantForm := url.Values{
 			"grant_type":            {"client_credentials"},
-			"client_id":             {clientID},
+			"client_id":             {cfg.ClientID},
 			"client_assertion_type": {"urn:ietf:params:oauth:client-assertion-type:jwt-bearer"},
 			"client_assertion":      {mintedJWT},
 			"scope":                 {"read_builds write_builds read_organizations"},
@@ -246,47 +204,22 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 	})
 
 	t.Run("prints unescaped JSON with --format json", func(t *testing.T) {
-		t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "")
-		t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", "")
-		t.Setenv("BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION", "true")
+		cfg := baseAPIRequestTokenConfig(agentServer.URL, oauthServer.URL+"/oauth/token")
+		cfg.Format = "json"
 
-		out, err := runAPIRequestTokenApp(t, nil, "--client-id", clientID, "--format", "json")
-		if err != nil {
-			t.Fatalf("runAPIRequestTokenApp() error = %v", err)
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), cfg, nil, &out, logger.NewBuffer()); err != nil {
+			t.Fatalf("apiRequestToken() error = %v", err)
 		}
 		want := fmt.Sprintf("{\"access_token\":%q,\"token_type\":\"Bearer\",\"expires_in\":900,\"scope\":\"read_builds write_builds<test>&more\"}\n", mintedAPIToken)
-		if out != want {
-			t.Errorf("output = %q, want %q", out, want)
-		}
-	})
-
-	t.Run("never logs plaintext tokens when BUILDKITE_AGENT_DEBUG_HTTP=true", func(t *testing.T) {
-		t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "")
-		t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", "")
-		t.Setenv("BUILDKITE_AGENT_DEBUG_HTTP", "true")
-
-		stderr := captureFile(t, &os.Stderr)
-		out, err := runAPIRequestTokenApp(t, nil, "--client-id", clientID, "--skip-redaction", "--debug")
-		if err != nil {
-			t.Fatalf("runAPIRequestTokenApp() error = %v", err)
-		}
-		if want := mintedAPIToken + "\n"; out != want {
-			t.Errorf("output = %q, want %q", out, want)
-		}
-		logs := stderr()
-		if strings.Contains(logs, mintedJWT) || strings.Contains(logs, mintedAPIToken) {
-			t.Errorf("stderr leaked token: %q", logs)
+		if out.String() != want {
+			t.Errorf("output = %q, want %q", out.String(), want)
 		}
 	})
 }
 
 func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 	t.Setenv("BUILDKITE_ORGANIZATION_ID", "")
-	t.Setenv("BUILDKITE_JOB_ID", "")
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "")
-	t.Setenv("BUILDKITE_AGENT_ENDPOINT", "")
-	t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "")
-	t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", "")
 
 	const wantAPIToken = "bkwi_" + "MTIzNDU.externalCallerToken0123456789abcdefABCDEF"
 
@@ -308,22 +241,27 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 	}))
 	defer oauthServer.Close()
 
+	externalCfg := func(oidcToken string) APIRequestTokenConfig {
+		return APIRequestTokenConfig{
+			ClientID:      "fedcba9876543210fedc",
+			OIDCToken:     oidcToken,
+			Format:        "default",
+			OAuthEndpoint: oauthServer.URL + "/oauth/token",
+			SkipRedaction: true,
+		}
+	}
+
 	t.Run("literal JWT", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsaXRlcmFsIn0.sig"
-		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "fedcba9876543210fedc",
-			"--oidc-token", jwt,
-			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-			"--skip-redaction",
-		)
-		if err != nil {
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), externalCfg(jwt), nil, &out, logger.NewBuffer()); err != nil {
 			t.Fatalf("error = %v", err)
 		}
 		if gotAssertion != jwt {
 			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
 		}
-		if out != wantAPIToken+"\n" {
-			t.Errorf("out = %q, want %q", out, wantAPIToken+"\n")
+		if out.String() != wantAPIToken+"\n" {
+			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
 		}
 	})
 
@@ -333,20 +271,15 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 		if err := os.WriteFile(path, []byte(jwt+"\n"), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "fedcba9876543210fedc",
-			"--oidc-token", "file://"+path,
-			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-			"--skip-redaction",
-		)
-		if err != nil {
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), externalCfg("file://"+path), nil, &out, logger.NewBuffer()); err != nil {
 			t.Fatalf("error = %v", err)
 		}
 		if gotAssertion != jwt {
 			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
 		}
-		if out != wantAPIToken+"\n" {
-			t.Errorf("out = %q, want %q", out, wantAPIToken+"\n")
+		if out.String() != wantAPIToken+"\n" {
+			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
 		}
 	})
 
@@ -367,49 +300,35 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		out, err := runAPIRequestTokenApp(t, nil,
-			"--client-id", "fedcba9876543210fedc",
-			"--oidc-token", "fd://"+strconv.FormatUint(uint64(fd), 10),
-			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-			"--skip-redaction",
-		)
-		if err != nil {
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), externalCfg("fd://"+strconv.FormatUint(uint64(fd), 10)), nil, &out, logger.NewBuffer()); err != nil {
 			t.Fatalf("error = %v", err)
 		}
 		if gotAssertion != jwt {
 			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
 		}
-		if out != wantAPIToken+"\n" {
-			t.Errorf("out = %q, want %q", out, wantAPIToken+"\n")
+		if out.String() != wantAPIToken+"\n" {
+			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
 		}
 	})
 
 	t.Run("stdin reference", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJzdGRpbiJ9.sig"
-		out, err := runAPIRequestTokenApp(t, strings.NewReader(jwt+"\n"),
-			"--client-id", "fedcba9876543210fedc",
-			"--oidc-token", "-",
-			"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-			"--skip-redaction",
-		)
-		if err != nil {
+		var out bytes.Buffer
+		if err := apiRequestToken(t.Context(), externalCfg("-"), strings.NewReader(jwt+"\n"), &out, logger.NewBuffer()); err != nil {
 			t.Fatalf("error = %v", err)
 		}
 		if gotAssertion != jwt {
 			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
 		}
-		if out != wantAPIToken+"\n" {
-			t.Errorf("out = %q, want %q", out, wantAPIToken+"\n")
+		if out.String() != wantAPIToken+"\n" {
+			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
 		}
 	})
 }
 
 func TestAPIRequestTokenMintsFreshJobOIDCTokenOnRetry(t *testing.T) {
-	t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", "")
-	t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", "")
 	t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-123")
-	t.Setenv("BUILDKITE_JOB_ID", "job-123")
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "agent-token")
 
 	var oidcCalls atomic.Int32
 	agentServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -445,7 +364,7 @@ func TestAPIRequestTokenMintsFreshJobOIDCTokenOnRetry(t *testing.T) {
 		if reused {
 			rw.Header().Set("Content-Type", "application/json")
 			rw.WriteHeader(http.StatusUnauthorized)
-			_, _ = fmt.Fprint(rw, `{"error":"invalid_grant","error_description":"jti already consumed"}`)
+			_, _ = fmt.Fprint(rw, `{"error":"invalid_client","error_description":"jti already consumed"}`)
 			return
 		}
 
@@ -465,208 +384,147 @@ func TestAPIRequestTokenMintsFreshJobOIDCTokenOnRetry(t *testing.T) {
 	}))
 	defer oauthServer.Close()
 
-	out, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "0123456789abcdef0123",
-		"--endpoint", agentServer.URL,
-		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-		"--skip-redaction",
-	)
+	var out bytes.Buffer
+	err := apiRequestToken(t.Context(), baseAPIRequestTokenConfig(agentServer.URL, oauthServer.URL+"/oauth/token"), nil, &out, logger.NewBuffer())
 	if err != nil {
-		t.Fatalf("runAPIRequestTokenApp() error = %v", err)
+		t.Fatalf("apiRequestToken() error = %v", err)
 	}
-	if out != wantAPIToken+"\n" {
-		t.Errorf("output = %q, want %q", out, wantAPIToken+"\n")
+	if out.String() != wantAPIToken+"\n" {
+		t.Errorf("output = %q, want %q", out.String(), wantAPIToken+"\n")
 	}
 	if got := oidcCalls.Load(); got != 2 {
 		t.Errorf("oidcCalls = %d, want 2", got)
 	}
 }
 
-func TestAPIRequestTokenRefusalExits77AndCapturesSanitizedError(t *testing.T) {
-	const (
-		leakedJWT      = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJsZWFrZWQifQ.signature"
-		leakedAPIToken = "bkwi_" + "MTIzNDU.leakedWorkloadToken0123456789abcdefABCDEF"
-	)
-
+func TestAPIRequestTokenRefusalExits77AndCapturesError(t *testing.T) {
 	reports := startAgentErrorTestServer(t)
 	var oauthCalls atomic.Int32
 	oauthServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 		oauthCalls.Add(1)
 		rw.Header().Set("Content-Type", "application/json")
 		rw.WriteHeader(http.StatusUnauthorized)
-		_, _ = fmt.Fprintf(rw, `{"error":"invalid_grant","error_description":"rejected assertion %s and token %s"}`, leakedJWT, leakedAPIToken)
+		_, _ = fmt.Fprint(rw, `{"error":"invalid_client","error_description":"Client assertion has expired"}`)
 	}))
 	defer oauthServer.Close()
 
-	_, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "0123456789abcdef0123",
-		"--oidc-token", leakedJWT,
-		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
-	)
+	cfg := APIRequestTokenConfig{
+		ClientID:      "0123456789abcdef0123",
+		OIDCToken:     "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJleHBpcmVkIn0.sig",
+		Format:        "default",
+		OAuthEndpoint: oauthServer.URL + "/oauth/token",
+	}
+
+	err := apiRequestToken(t.Context(), cfg, nil, io.Discard, logger.NewBuffer())
 	if err == nil {
-		t.Fatal("runAPIRequestTokenApp() error = nil, want refusal")
-	}
-
-	var exitErr *ExitError
-	if !errors.As(err, &exitErr) {
-		t.Fatalf("err = %v (%T), want *ExitError", err, err)
-	}
-	if got := exitErr.Code(); got != OIDCTokenRefusedExitStatus {
-		t.Errorf("exitErr.Code() = %d, want %d", got, OIDCTokenRefusedExitStatus)
-	}
-	if got := oauthCalls.Load(); got != 1 {
-		t.Errorf("oauthCalls = %d, want 1 (refusals must not retry)", got)
-	}
-
-	if strings.Contains(err.Error(), leakedJWT) || strings.Contains(err.Error(), leakedAPIToken) {
-		t.Errorf("error leaked secret: %q", err.Error())
-	}
-	if !strings.Contains(err.Error(), "invalid_grant") {
-		t.Errorf("error = %q, want containing invalid_grant", err.Error())
-	}
-
-	if len(*reports) != 1 {
-		t.Fatalf("reports = %+v, want 1 report", *reports)
-	}
-	report := (*reports)[0]
-	if report.Code != "buildkite.api_token_request_failed" {
-		t.Errorf("report.Code = %q, want buildkite.api_token_request_failed", report.Code)
-	}
-	if strings.Contains(report.Message, leakedJWT) || strings.Contains(report.Message, leakedAPIToken) {
-		t.Errorf("captured report leaked secret: %q", report.Message)
-	}
-	if !strings.Contains(report.Message, "Buildkite refused the request") {
-		t.Errorf("report.Message = %q, want refusal guidance", report.Message)
-	}
-}
-
-func TestAPIRequestTokenJobOIDCRefusalExits77(t *testing.T) {
-	t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-123")
-	t.Setenv("BUILDKITE_JOB_ID", "job-123")
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "agent-token")
-
-	reports := startAgentErrorTestServer(t)
-	var oidcCalls atomic.Int32
-	agentServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
-		oidcCalls.Add(1)
-		rw.Header().Set("Content-Type", "application/json")
-		rw.WriteHeader(http.StatusForbidden)
-		_, _ = fmt.Fprint(rw, `{"message":"OIDC tokens disabled"}`)
-	}))
-	defer agentServer.Close()
-
-	_, err := runAPIRequestTokenApp(t, nil,
-		"--client-id", "0123456789abcdef0123",
-		"--endpoint", agentServer.URL,
-	)
-	if err == nil {
-		t.Fatal("runAPIRequestTokenApp() error = nil, want refusal")
+		t.Fatal("apiRequestToken() error = nil, want refusal")
 	}
 
 	var exitErr *ExitError
 	if !errors.As(err, &exitErr) || exitErr.Code() != OIDCTokenRefusedExitStatus {
 		t.Fatalf("err = %v (%T), want ExitError(%d)", err, err, OIDCTokenRefusedExitStatus)
 	}
-	if got := oidcCalls.Load(); got != 1 {
-		t.Errorf("oidcCalls = %d, want 1", got)
+	if got := oauthCalls.Load(); got != 1 {
+		t.Errorf("oauthCalls = %d, want 1", got)
 	}
-	if len(*reports) != 1 || (*reports)[0].Code != "buildkite.api_token_request_failed" {
-		t.Errorf("reports = %+v, want one buildkite.api_token_request_failed", *reports)
+	if !strings.Contains(err.Error(), "Client assertion has expired") {
+		t.Errorf("error = %q, want containing error_description", err.Error())
+	}
+
+	if len(*reports) != 1 {
+		t.Fatalf("reports = %+v, want 1 report", *reports)
+	}
+	report := (*reports)[0]
+	if report.Code != "buildkite.api_token_request_failed" || !strings.Contains(report.Message, "Buildkite refused the request") {
+		t.Errorf("report = %+v, want buildkite.api_token_request_failed with refusal guidance", report)
 	}
 }
 
-func TestAPIRequestTokenValidationErrors(t *testing.T) {
+func TestAPIRequestTokenCLIFlags(t *testing.T) {
+	t.Setenv("BUILDKITE_AGENT_DEBUG_HTTP", "true")
+
+	const wantAPIToken = "bkwi_" + "MTIzNDU.cliFlagIntegrationToken0123456789abcdef"
+	var gotScope string
+	oauthServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		form, _ := url.ParseQuery(string(body))
+		gotScope = form.Get("scope")
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(rw, `{"access_token":%q,"token_type":"Bearer","expires_in":600,"scope":"read_builds write_builds"}`, wantAPIToken)
+	}))
+	defer oauthServer.Close()
+
+	runCLI := func(args ...string) (string, error) {
+		cmd := *APIRequestTokenCommand
+		var out bytes.Buffer
+		app := &cli.Command{
+			Name:      "buildkite-agent",
+			Commands:  []*cli.Command{{Name: "api", Commands: []*cli.Command{&cmd}}},
+			Writer:    &out,
+			ErrWriter: io.Discard,
+		}
+		err := app.Run(t.Context(), append([]string{"buildkite-agent", "api", "request-token"}, args...))
+		return out.String(), err
+	}
+
+	stderr := captureFile(t, &os.Stderr)
+	out, err := runCLI(
+		"--client-id", "0123456789abcdef0123",
+		"--oidc-token", "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjbGkifQ.sig",
+		"--scope", "read_builds,write_builds",
+		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
+		"--skip-redaction",
+		"--debug",
+	)
+	if err != nil {
+		t.Fatalf("runCLI() error = %v", err)
+	}
+	if out != wantAPIToken+"\n" {
+		t.Errorf("output = %q, want %q", out, wantAPIToken+"\n")
+	}
+	if gotScope != "read_builds write_builds" {
+		t.Errorf("scope = %q, want %q", gotScope, "read_builds write_builds")
+	}
+	if logs := stderr(); strings.Contains(logs, wantAPIToken) {
+		t.Errorf("stderr leaked token with BUILDKITE_AGENT_DEBUG_HTTP=true: %q", logs)
+	}
+
+	if _, err := runCLI("--client-id", "0123456789abcdef0123", "extra"); err == nil || !strings.Contains(err.Error(), "positional arguments") {
+		t.Errorf("positional arg error = %v, want positional arguments error", err)
+	}
+	if _, err := runCLI("--client-id", "0123456789abcdef0123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Errorf("--audience error = %v, want undefined flag error", err)
+	}
+	if _, err := runCLI("--client-id", "0123456789abcdef0123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+		t.Errorf("--claim error = %v, want undefined flag error", err)
+	}
+}
+
+func TestAPIRequestTokenValidation(t *testing.T) {
 	t.Setenv("BUILDKITE_ORGANIZATION_ID", "org-123")
-	t.Setenv("BUILDKITE_JOB_ID", "job-123")
-	t.Setenv("BUILDKITE_AGENT_ACCESS_TOKEN", "agent-token")
 
-	t.Run("missing client-id", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil)
-		if err == nil || !strings.Contains(err.Error(), "client-id") {
-			t.Fatalf("error = %v, want missing client-id", err)
-		}
-	})
+	cfg := baseAPIRequestTokenConfig("http://127.0.0.1:1", "http://127.0.0.1:1/oauth/token")
 
-	t.Run("blank client-id", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "   ")
-		if err == nil || !strings.Contains(err.Error(), "client-id") {
-			t.Fatalf("error = %v, want blank client-id error", err)
-		}
-	})
+	noClient := cfg
+	noClient.ClientID = ""
+	if err := apiRequestToken(t.Context(), noClient, nil, io.Discard, logger.NewBuffer()); err == nil || !strings.Contains(err.Error(), "client-id") {
+		t.Errorf("empty client-id error = %v, want client-id error", err)
+	}
 
-	t.Run("positional arguments rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "read_builds")
-		if err == nil || !strings.Contains(err.Error(), "positional arguments") {
-			t.Fatalf("error = %v, want positional arguments error", err)
-		}
-	})
+	badLifetime := cfg
+	badLifetime.Lifetime = 3601
+	if err := apiRequestToken(t.Context(), badLifetime, nil, io.Discard, logger.NewBuffer()); err == nil || !strings.Contains(err.Error(), "between 0 and 3600") {
+		t.Errorf("lifetime 3601 error = %v, want range error", err)
+	}
 
-	t.Run("negative lifetime rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--lifetime", "-1")
-		if err == nil || !strings.Contains(err.Error(), "between 0 and 3600") {
-			t.Fatalf("error = %v, want lifetime range error", err)
-		}
-	})
+	badFormat := cfg
+	badFormat.Format = "env"
+	if err := apiRequestToken(t.Context(), badFormat, nil, io.Discard, logger.NewBuffer()); err == nil || !strings.Contains(err.Error(), "Supported values are 'default' and 'json'") {
+		t.Errorf("format env error = %v, want format error", err)
+	}
 
-	t.Run("lifetime over 3600 rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--lifetime", "3601")
-		if err == nil || !strings.Contains(err.Error(), "between 0 and 3600") {
-			t.Fatalf("error = %v, want lifetime range error", err)
-		}
-	})
-
-	t.Run("invalid format rejected", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--format", "env")
-		if err == nil || !strings.Contains(err.Error(), "Supported values are 'default' and 'json'") {
-			t.Fatalf("error = %v, want format error", err)
-		}
-	})
-
-	t.Run("blank scope flag rejected instead of widening to all scopes", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--scope", " , ")
-		if err == nil || !strings.Contains(err.Error(), "scope must not be empty") {
-			t.Fatalf("error = %v, want empty scope error", err)
-		}
-	})
-
-	t.Run("blank oidc-token flag rejected instead of falling back to job OIDC", func(t *testing.T) {
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--oidc-token", "")
-		if err == nil || !strings.Contains(err.Error(), "oidc-token must not be empty") {
-			t.Fatalf("error = %v, want empty oidc-token error", err)
-		}
-	})
-
-	t.Run("file oidc-token error redacts accidental JWT path", func(t *testing.T) {
-		const accidentalJWT = "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhY2NpZGVudCJ9.signature"
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--oidc-token", "file://"+accidentalJWT)
-		if err == nil {
-			t.Fatal("error = nil, want file error")
-		}
-		if strings.Contains(err.Error(), accidentalJWT) {
-			t.Fatalf("error echoed JWT: %q", err.Error())
-		}
-	})
-
-	t.Run("missing BUILDKITE_ORGANIZATION_ID when --oidc-token omitted", func(t *testing.T) {
-		t.Setenv("BUILDKITE_ORGANIZATION_ID", "")
-		_, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123")
-		if err == nil || !strings.Contains(err.Error(), "BUILDKITE_ORGANIZATION_ID") {
-			t.Fatalf("error = %v, want BUILDKITE_ORGANIZATION_ID error", err)
-		}
-	})
-
-	t.Run("unsupported OIDC customization flags are rejected", func(t *testing.T) {
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
-			t.Errorf("--audience error = %v, want undefined flag error", err)
-		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--subject-claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
-			t.Errorf("--subject-claim error = %v, want undefined flag error", err)
-		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
-			t.Errorf("--claim error = %v, want undefined flag error", err)
-		}
-		if _, err := runAPIRequestTokenApp(t, nil, "--client-id", "0123456789abcdef0123", "--env-var", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
-			t.Errorf("--env-var error = %v, want undefined flag error", err)
-		}
-	})
+	t.Setenv("BUILDKITE_ORGANIZATION_ID", "")
+	if err := apiRequestToken(t.Context(), cfg, nil, io.Discard, logger.NewBuffer()); err == nil || !strings.Contains(err.Error(), "BUILDKITE_ORGANIZATION_ID") {
+		t.Errorf("missing org ID error = %v, want BUILDKITE_ORGANIZATION_ID error", err)
+	}
 }

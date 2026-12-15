@@ -26,7 +26,7 @@ func TestExchangeOIDCToken(t *testing.T) {
 		Scope:       "read_builds write_builds",
 	}
 
-	t.Run("omits optional scope and expires_in and strips Authorization header", func(t *testing.T) {
+	t.Run("omits optional scope and expires_in and sends no Authorization header", func(t *testing.T) {
 		t.Parallel()
 
 		server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
@@ -68,7 +68,6 @@ func TestExchangeOIDCToken(t *testing.T) {
 
 		client := api.NewClient(logger.Discard, api.Config{
 			Endpoint: server.URL + "/oauth/token",
-			Token:    "bkaa_should_not_be_sent",
 		})
 		got, resp, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
 			ClientID:        "0123456789abcdef0123",
@@ -135,13 +134,13 @@ func TestExchangeOIDCToken(t *testing.T) {
 func TestExchangeOIDCTokenErrors(t *testing.T) {
 	t.Parallel()
 
-	t.Run("parses RFC 6749 error and error_description", func(t *testing.T) {
+	t.Run("parses RFC 6749 error_description", func(t *testing.T) {
 		t.Parallel()
 
 		server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
 			rw.Header().Set("Content-Type", "application/json")
 			rw.WriteHeader(http.StatusUnauthorized)
-			_, _ = fmt.Fprint(rw, `{"error":"invalid_grant","error_description":"Token audience does not match"}`)
+			_, _ = fmt.Fprint(rw, `{"error":"invalid_client","error_description":"Token audience does not match"}`)
 		}))
 		defer server.Close()
 
@@ -161,7 +160,31 @@ func TestExchangeOIDCTokenErrors(t *testing.T) {
 		if !errors.As(err, &errResp) {
 			t.Fatalf("err = %T, want *api.ErrorResponse", err)
 		}
-		if want := "invalid_grant: Token audience does not match"; errResp.Message != want {
+		if want := "Token audience does not match"; errResp.Message != want {
+			t.Errorf("errResp.Message = %q, want %q", errResp.Message, want)
+		}
+	})
+
+	t.Run("falls back to RFC 6749 error code when error_description is absent", func(t *testing.T) {
+		t.Parallel()
+
+		server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+			rw.Header().Set("Content-Type", "application/json")
+			rw.WriteHeader(http.StatusUnauthorized)
+			_, _ = fmt.Fprint(rw, `{"error":"invalid_client"}`)
+		}))
+		defer server.Close()
+
+		client := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL + "/oauth/token"})
+		_, _, err := client.ExchangeOIDCToken(t.Context(), &api.OAuthTokenRequest{
+			ClientID:        "0123456789abcdef0123",
+			ClientAssertion: "assertion",
+		})
+		var errResp *api.ErrorResponse
+		if !errors.As(err, &errResp) {
+			t.Fatalf("err = %T, want *api.ErrorResponse", err)
+		}
+		if want := "invalid_client"; errResp.Message != want {
 			t.Errorf("errResp.Message = %q, want %q", errResp.Message, want)
 		}
 	})

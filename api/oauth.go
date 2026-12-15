@@ -1,6 +1,7 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"io"
@@ -8,7 +9,6 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/buildkite/agent/v4/internal/agenthttp"
 )
@@ -47,23 +47,12 @@ func (c *Client) ExchangeOIDCToken(ctx context.Context, methodReq *OAuthTokenReq
 	}
 
 	httpReq.Header.Set("User-Agent", c.conf.UserAgent)
-	if deadline, ok := ctx.Deadline(); ok {
-		if ms := time.Until(deadline).Milliseconds(); ms > 0 {
-			httpReq.Header.Set("Buildkite-Timeout-Milliseconds", strconv.FormatInt(ms, 10))
-		}
-	}
+	httpReq.Header.Set("Accept", "application/json")
+	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	for k, values := range c.requestHeadersSnapshot() {
 		for _, v := range values {
 			httpReq.Header.Add(k, v)
 		}
-	}
-	httpReq.Header.Set("Accept", "application/json")
-	httpReq.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-
-	if c.conf.Token != "" {
-		conf := c.conf
-		conf.Token = ""
-		c = c.New(conf)
 	}
 
 	resp, err := agenthttp.Do(c.logger, c.client, httpReq,
@@ -72,8 +61,8 @@ func (c *Client) ExchangeOIDCToken(ctx context.Context, methodReq *OAuthTokenReq
 	if err != nil {
 		return nil, nil, err
 	}
-	defer func() { _ = resp.Body.Close() }()
-	defer func() { _, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64*1024)) }()
+	defer resp.Body.Close()              //nolint:errcheck // This is idiomatic for response bodies.
+	defer io.Copy(io.Discard, resp.Body) //nolint:errcheck // Body is a reader, io.Discard never errors.
 
 	if resp.Header.Get("Retry-After") == "" {
 		if reset := resp.Header.Get("RateLimit-WorkloadIdentityTokenExchange-Reset"); reset != "" {
@@ -98,7 +87,7 @@ func (c *Client) ExchangeOIDCToken(ctx context.Context, methodReq *OAuthTokenReq
 func checkOAuthResponse(r *http.Response) error {
 	contentType := r.Header.Get("Content-Type")
 	errorResponse := &ErrorResponse{Response: r, ContentType: contentType}
-	data, err := io.ReadAll(io.LimitReader(r.Body, 64*1024))
+	data, err := io.ReadAll(r.Body)
 	if err != nil || len(data) == 0 {
 		return errorResponse
 	}
@@ -115,16 +104,6 @@ func checkOAuthResponse(r *http.Response) error {
 		return errorResponse
 	}
 
-	switch {
-	case oauthErr.Error != "" && oauthErr.ErrorDescription != "":
-		errorResponse.Message = oauthErr.Error + ": " + oauthErr.ErrorDescription
-	case oauthErr.ErrorDescription != "":
-		errorResponse.Message = oauthErr.ErrorDescription
-	case oauthErr.Error != "":
-		errorResponse.Message = oauthErr.Error
-	case oauthErr.Message != "":
-		errorResponse.Message = oauthErr.Message
-	}
-
+	errorResponse.Message = cmp.Or(oauthErr.ErrorDescription, oauthErr.Error, oauthErr.Message)
 	return errorResponse
 }

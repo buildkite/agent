@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/url"
 	"os"
 	"slices"
@@ -13,9 +14,8 @@ import (
 	"time"
 
 	"github.com/buildkite/agent/v4/api"
-	"github.com/buildkite/agent/v4/internal/redact"
-	"github.com/buildkite/agent/v4/internal/replacer"
 	"github.com/buildkite/agent/v4/jobapi"
+	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/roko"
 	"github.com/urfave/cli/v3"
 	"go.opentelemetry.io/otel"
@@ -131,181 +131,171 @@ var APIRequestTokenCommand = &cli.Command{
 		if c.Args().Present() {
 			return errors.New("api request-token does not accept positional arguments")
 		}
-
 		ctx, cfg, l, _, done := setupLoggerAndConfig[APIRequestTokenConfig](ctx, c)
 		defer done()
 		ctx, span := otel.Tracer("buildkite-agent").Start(ctx, "api-request-token")
 		defer span.End()
+		return apiRequestToken(ctx, cfg, c.Root().Reader, c.Root().Writer, l)
+	},
+}
 
-		clientID := strings.TrimSpace(cfg.ClientID)
-		if clientID == "" {
-			return errors.New("client-id must not be empty")
+func apiRequestToken(ctx context.Context, cfg APIRequestTokenConfig, stdin io.Reader, w io.Writer, l logger.Logger) error {
+	if cfg.ClientID == "" {
+		return errors.New("client-id must not be empty")
+	}
+
+	if cfg.Lifetime < 0 || cfg.Lifetime > 3600 {
+		return fmt.Errorf("lifetime %d must be between 0 and 3600 seconds", cfg.Lifetime)
+	}
+
+	if cfg.Format != "default" && cfg.Format != "json" {
+		return fmt.Errorf("format %q is not valid. Supported values are 'default' and 'json'", cfg.Format)
+	}
+
+	var (
+		oidcTokens  []string
+		presetOIDC  string
+		agentClient *api.Client
+		oidcReq     *api.OIDCTokenRequest
+	)
+
+	if cfg.OIDCToken != "" {
+		resolved, err := resolveOIDCToken(cfg.OIDCToken, stdin)
+		if err != nil {
+			return err
+		}
+		if resolved == "" {
+			return errors.New("oidc-token must not be empty")
+		}
+		presetOIDC = resolved
+		oidcTokens = append(oidcTokens, presetOIDC)
+	} else {
+		if cfg.Job == "" {
+			return errors.New("missing job: set --job or $BUILDKITE_JOB_ID, or pass --oidc-token")
+		}
+		if cfg.AgentAccessToken == "" {
+			return errors.New("missing agent-access-token: set --agent-access-token or $BUILDKITE_AGENT_ACCESS_TOKEN, or pass --oidc-token")
+		}
+		if cfg.Endpoint == "" {
+			return errors.New("missing endpoint: set --endpoint or $BUILDKITE_AGENT_ENDPOINT, or pass --oidc-token")
+		}
+		orgID := os.Getenv("BUILDKITE_ORGANIZATION_ID")
+		if orgID == "" {
+			return errors.New("missing $BUILDKITE_ORGANIZATION_ID; required when --oidc-token is omitted")
 		}
 
-		if cfg.Lifetime < 0 || cfg.Lifetime > 3600 {
-			return fmt.Errorf("lifetime %d must be between 0 and 3600 seconds", cfg.Lifetime)
+		agentClient = api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
+		oidcReq = &api.OIDCTokenRequest{
+			Job:      cfg.Job,
+			Audience: defaultOIDCAudience(cfg.OAuthEndpoint, orgID),
+			Lifetime: 3600,
 		}
+	}
 
-		if cfg.Format != "default" && cfg.Format != "json" {
-			return fmt.Errorf("format %q is not valid. Supported values are 'default' and 'json'", cfg.Format)
-		}
+	oauthConf := loadAPIClientConfig(cfg, "")
+	oauthConf.Endpoint = cfg.OAuthEndpoint
+	oauthClient := api.NewClient(l, oauthConf)
 
-		var scopes []string
-		for _, s := range cfg.Scopes {
-			for field := range strings.FieldsSeq(s) {
-				scopes = append(scopes, field)
-			}
-		}
-		if c.IsSet("scope") && len(scopes) == 0 {
-			return errors.New("scope must not be empty")
-		}
-		scope := strings.Join(scopes, " ")
+	r := roko.NewRetrier(
+		roko.WithMaxAttempts(maxAttempts),
+		roko.WithStrategy(roko.Exponential(backoffSeconds*time.Second, 0)),
+	)
+	scope := strings.Join(cfg.Scopes, " ")
 
-		oauthURL, err := url.Parse(cfg.OAuthEndpoint)
-		if err != nil || (oauthURL.Scheme != "http" && oauthURL.Scheme != "https") || oauthURL.Host == "" {
-			return fmt.Errorf("invalid oauth-endpoint %q: must be an http or https URL", redact.URL(cfg.OAuthEndpoint))
-		}
-
-		oidcTokenSet := c.IsSet("oidc-token")
-		var (
-			oidcTokens  []string
-			presetOIDC  string
-			agentClient *api.Client
-			oidcReq     *api.OIDCTokenRequest
-		)
-
-		if oidcTokenSet {
-			resolved, err := resolveOIDCToken(cfg.OIDCToken, c.Root().Reader)
+	oauthToken, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.OAuthToken, *api.Response, error) {
+		assertion := presetOIDC
+		if cfg.OIDCToken == "" {
+			minted, oidcResp, err := agentClient.OIDCToken(ctx, oidcReq)
 			if err != nil {
-				return errors.New(redactTokenErrorText(err.Error(), cfg.AgentAccessToken))
+				return nil, oidcResp, fmt.Errorf("requesting job OIDC token: %w", err)
 			}
-			if resolved == "" {
-				return errors.New("oidc-token must not be empty")
+			if minted.Token == "" {
+				return nil, oidcResp, errors.New("job OIDC token response contained an empty token")
 			}
-			presetOIDC = resolved
-			oidcTokens = append(oidcTokens, presetOIDC)
-		} else {
-			if strings.TrimSpace(cfg.Job) == "" {
-				return errors.New("missing job: set --job or $BUILDKITE_JOB_ID, or pass --oidc-token")
-			}
-			if strings.TrimSpace(cfg.AgentAccessToken) == "" {
-				return errors.New("missing agent-access-token: set --agent-access-token or $BUILDKITE_AGENT_ACCESS_TOKEN, or pass --oidc-token")
-			}
-			if strings.TrimSpace(cfg.Endpoint) == "" {
-				return errors.New("missing endpoint: set --endpoint or $BUILDKITE_AGENT_ENDPOINT, or pass --oidc-token")
-			}
-			orgID := strings.TrimSpace(os.Getenv("BUILDKITE_ORGANIZATION_ID"))
-			if orgID == "" {
-				return errors.New("missing $BUILDKITE_ORGANIZATION_ID; required when --oidc-token is omitted")
-			}
-
-			agentClient = api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
-			oidcReq = &api.OIDCTokenRequest{
-				Job:      cfg.Job,
-				Audience: "https://api.buildkite.com/v2/organizations/" + url.PathEscape(orgID),
-				Lifetime: 3600,
+			assertion = minted.Token
+			if !slices.Contains(oidcTokens, assertion) {
+				oidcTokens = append(oidcTokens, assertion)
 			}
 		}
 
-		oauthConf := loadAPIClientConfig(cfg, "")
-		oauthConf.Endpoint = cfg.OAuthEndpoint
-		oauthClient := api.NewClient(l, oauthConf)
-
-		r := roko.NewRetrier(
-			roko.WithMaxAttempts(maxAttempts),
-			roko.WithStrategy(roko.Exponential(backoffSeconds*time.Second, 0)),
-		)
-		warnf := func(format string, v ...any) {
-			l.Warnf("%s", redactTokenErrorText(fmt.Sprintf(format, v...), slices.Concat(oidcTokens, []string{cfg.AgentAccessToken})...))
-		}
-
-		oauthToken, _, err := api.Retry(ctx, r, warnf, func(ctx context.Context) (*api.OAuthToken, *api.Response, error) {
-			assertion := presetOIDC
-			if !oidcTokenSet {
-				minted, oidcResp, err := agentClient.OIDCToken(ctx, oidcReq)
-				if err != nil {
-					return nil, oidcResp, fmt.Errorf("requesting job OIDC token: %w", err)
-				}
-				if minted.Token == "" {
-					return nil, oidcResp, errors.New("job OIDC token response contained an empty token")
-				}
-				assertion = minted.Token
-				if !slices.Contains(oidcTokens, assertion) {
-					oidcTokens = append(oidcTokens, assertion)
-				}
-			}
-
-			tok, oauthResp, err := oauthClient.ExchangeOIDCToken(ctx, &api.OAuthTokenRequest{
-				ClientID:        clientID,
-				ClientAssertion: assertion,
-				Scope:           scope,
-				ExpiresIn:       cfg.Lifetime,
-			})
-			if err != nil {
-				return nil, oauthResp, err
-			}
-			if tok.AccessToken == "" {
-				return nil, oauthResp, errors.New("OAuth token response contained an empty access_token")
-			}
-			return tok, oauthResp, nil
+		tok, oauthResp, err := oauthClient.ExchangeOIDCToken(ctx, &api.OAuthTokenRequest{
+			ClientID:        cfg.ClientID,
+			ClientAssertion: assertion,
+			Scope:           scope,
+			ExpiresIn:       cfg.Lifetime,
 		})
 		if err != nil {
-			refused := oidcTokenRefused(err)
-			cleanMsg := redactTokenErrorText(
-				fmt.Sprintf("could not obtain API token for client %s: %v", clientID, err),
-				slices.Concat(oidcTokens, []string{cfg.AgentAccessToken})...,
+			return nil, oauthResp, err
+		}
+		if tok.AccessToken == "" {
+			return nil, oauthResp, errors.New("OAuth token response contained an empty access_token")
+		}
+		return tok, oauthResp, nil
+	})
+	if err != nil {
+		err = fmt.Errorf("could not obtain API token for client %s: %w", cfg.ClientID, err)
+		fix := "This looks transient, so the request may succeed if retried."
+		if oidcTokenRefused(err) {
+			fix = "Buildkite refused the request, so check the workload identity policy, --client-id, --scope, and --lifetime passed to `buildkite-agent api request-token`."
+		}
+		captureAgentError(ctx, l, "buildkite.api_token_request_failed",
+			jobapi.CapturedErrorMessage(err.Error()+". "+fix, "Could not obtain a Buildkite API token. "+fix))
+		if oidcTokenRefused(err) {
+			return NewExitError(OIDCTokenRefusedExitStatus, err)
+		}
+		return err
+	}
+
+	if !cfg.SkipRedaction {
+		jobClient, err := jobapi.NewDefaultClient(ctx)
+		if err != nil {
+			err = fmt.Errorf("the Job API client could not be created (error: %w)", err)
+			if errors.Is(err, jobapi.ErrJobAPIUnavailable) {
+				err = fmt.Errorf("the Job API is unavailable on this machine, as it requires Unix domain sockets to function. On Windows, Unix domain sockets require Windows build 17063 or newer (Windows 10 version 1803 / Windows Server 2019 onwards)")
+			}
+			return fmt.Errorf(
+				"automatic API token redaction requires the Job API, but %w. The command failed instead of outputting the token because it could leak in logs without redaction. To output the token anyway, explicitly opt out of redaction with --skip-redaction or BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION=true",
+				err,
 			)
-			fix := "This looks transient, so the request may succeed if retried."
-			if refused {
-				fix = "Buildkite refused the request, so check the workload identity policy, --client-id, --scope, and --lifetime passed to `buildkite-agent api request-token`."
-			}
-			captureAgentError(ctx, l, "buildkite.api_token_request_failed",
-				jobapi.CapturedErrorMessage(cleanMsg+". "+fix, "Could not obtain a Buildkite API token. "+fix))
-			cleanErr := errors.New(cleanMsg)
-			if refused {
-				return NewExitError(OIDCTokenRefusedExitStatus, cleanErr)
-			}
-			return cleanErr
 		}
 
-		toRedact := slices.Concat(oidcTokens, []string{oauthToken.AccessToken})
-		if !cfg.SkipRedaction {
-			jobClient, err := jobapi.NewDefaultClient(ctx)
-			if err != nil {
-				err = fmt.Errorf("the Job API client could not be created (error: %w)", err)
-				if errors.Is(err, jobapi.ErrJobAPIUnavailable) {
-					err = fmt.Errorf("the Job API is unavailable on this machine, as it requires Unix domain sockets to function. On Windows, Unix domain sockets require Windows build 17063 or newer (Windows 10 version 1803 / Windows Server 2019 onwards)")
-				}
-				return fmt.Errorf(
-					"automatic API token redaction requires the Job API, but %w. The command failed instead of outputting the token because it could leak in logs without redaction. To output the token anyway, explicitly opt out of redaction with --skip-redaction or BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION=true",
-					err,
-				)
+		if err := AddToRedactor(ctx, l, jobClient, append(oidcTokens, oauthToken.AccessToken)...); err != nil {
+			if cfg.Debug {
+				return err
 			}
-
-			if err := AddToRedactor(ctx, l, jobClient, toRedact...); err != nil {
-				if cfg.Debug {
-					return errors.New(redactTokenErrorText(err.Error(), slices.Concat(toRedact, []string{cfg.AgentAccessToken})...))
-				}
-				return errors.New("failed to redact API token")
-			}
+			return errors.New("failed to redact API token")
 		}
+	}
 
-		w := c.Root().Writer
-		switch cfg.Format {
-		case "default":
-			if _, err := fmt.Fprintln(w, oauthToken.AccessToken); err != nil {
-				return fmt.Errorf("failed to write token: %w", err)
-			}
-		case "json":
-			enc := json.NewEncoder(w)
-			enc.SetEscapeHTML(false)
-			if err := enc.Encode(oauthToken); err != nil {
-				return fmt.Errorf("failed to write JSON response: %w", err)
-			}
+	switch cfg.Format {
+	case "default":
+		_, _ = fmt.Fprintln(w, oauthToken.AccessToken)
+	case "json":
+		enc := json.NewEncoder(w)
+		enc.SetEscapeHTML(false)
+		if err := enc.Encode(oauthToken); err != nil {
+			return fmt.Errorf("failed to write JSON response: %w", err)
 		}
+	}
 
-		return nil
-	},
+	return nil
+}
+
+func defaultOIDCAudience(oauthEndpoint, orgID string) string {
+	origin := "https://api.buildkite.com"
+	if u, err := url.Parse(oauthEndpoint); err == nil && (u.Scheme == "http" || u.Scheme == "https") {
+		host := u.Hostname()
+		if strings.Contains(host, ".") && net.ParseIP(host) == nil {
+			if !strings.HasPrefix(host, "api.") {
+				host = "api." + host
+			}
+			if port := u.Port(); port != "" {
+				host = net.JoinHostPort(host, port)
+			}
+			origin = u.Scheme + "://" + host
+		}
+	}
+	return origin + "/v2/organizations/" + url.PathEscape(orgID)
 }
 
 func resolveOIDCToken(raw string, stdin io.Reader) (string, error) {
@@ -320,32 +310,5 @@ func resolveOIDCToken(raw string, stdin io.Reader) (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 
-	token, err := resolveRegistrationToken(raw)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimSpace(token), nil
-}
-
-var jwtPrefix = replacer.Prefix{
-	Prefix:  "eyJ",
-	Body:    "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.",
-	MinBody: 20,
-	MaxBody: 8192,
-}
-
-func redactTokenErrorText(text string, secrets ...string) string {
-	var needles []string
-	for _, s := range secrets {
-		if s != "" {
-			needles = append(needles, s)
-		}
-	}
-	var out strings.Builder
-	r := redact.New(&out, needles)
-	r.AddPrefixes(redact.TokenPrefixes()...)
-	r.AddPrefixes(jwtPrefix)
-	_, _ = r.Write([]byte(text))
-	_ = r.Flush()
-	return redact.URLQueriesInText(redact.URLCredentialsInText(out.String()))
+	return resolveRegistrationToken(raw)
 }
