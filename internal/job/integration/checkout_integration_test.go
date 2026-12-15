@@ -130,6 +130,19 @@ func requireGitConfigAbsent(t *testing.T, checkoutDir, key string) {
 	}
 }
 
+func TestSmartCheckoutWarning(t *testing.T) {
+	t.Parallel()
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+	tester.RunAndCheck(t, "BUILDKITE_SKIP_CHECKOUT=true", "BUILDKITE_IGNORED_ENV=BUILDKITE_GIT_FETCH_FLAGS")
+	if !strings.Contains(tester.Output, "Ignored BUILDKITE_GIT_FETCH_FLAGS: smart mode") {
+		t.Errorf("missing smart mode explanation: %s", tester.Output)
+	}
+}
+
 func TestCheckingOutLocalGitProject(t *testing.T) {
 	t.Parallel()
 

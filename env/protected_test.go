@@ -185,7 +185,8 @@ func TestParseCheckoutOverrideMode(t *testing.T) {
 		want    CheckoutOverrideMode
 		wantErr bool
 	}{
-		{"", CheckoutOverrideFromJob, false}, // empty selects the default
+		{"", CheckoutOverrideSmart, false}, // empty selects the default
+		{"smart", CheckoutOverrideSmart, false},
 		{"from-job", CheckoutOverrideFromJob, false},
 		{"strict", CheckoutOverrideStrict, false},
 		{"none", CheckoutOverrideNone, false},
@@ -207,7 +208,7 @@ func TestParseCheckoutOverrideMode(t *testing.T) {
 func TestCheckoutOverrideModeStringRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	for _, m := range []CheckoutOverrideMode{CheckoutOverrideFromJob, CheckoutOverrideStrict, CheckoutOverrideNone} {
+	for _, m := range []CheckoutOverrideMode{CheckoutOverrideSmart, CheckoutOverrideFromJob, CheckoutOverrideStrict, CheckoutOverrideNone} {
 		got, err := ParseCheckoutOverrideMode(m.String())
 		if err != nil {
 			t.Errorf("ParseCheckoutOverrideMode(%q): unexpected err %v", m.String(), err)
@@ -240,6 +241,7 @@ func TestCheckoutLockPredicates(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, true, true},
 		{CheckoutOverrideFromJob, false, true},
+		{CheckoutOverrideSmart, false, true},
 		{CheckoutOverrideNone, false, false},
 	}
 
@@ -286,6 +288,7 @@ func TestIsCheckoutLockedForJobEnv(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, true, true},
 		{CheckoutOverrideFromJob, true, false},
+		{CheckoutOverrideSmart, true, false},
 		{CheckoutOverrideNone, false, false},
 	}
 
@@ -368,6 +371,7 @@ func TestRestrictedForCommandEval(t *testing.T) {
 	}{
 		{CheckoutOverrideStrict, CheckoutOverrideStrict, CheckoutOverrideStrict},
 		{CheckoutOverrideFromJob, CheckoutOverrideFromJob, CheckoutOverrideStrict},
+		{CheckoutOverrideSmart, CheckoutOverrideSmart, CheckoutOverrideStrict},
 		{CheckoutOverrideNone, CheckoutOverrideNone, CheckoutOverrideStrict},
 	}
 

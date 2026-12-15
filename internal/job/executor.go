@@ -1109,8 +1109,12 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 		e.shell.Commentf("Your pipeline environment has protected environment variables set. " +
 			"These can only be set via hooks, plugins or the agent configuration.")
 
-		for env := range strings.SplitSeq(ignored, ",") {
-			e.shell.Warningf("Ignored %s", env)
+		for name := range strings.SplitSeq(ignored, ",") {
+			if e.CheckoutOverrideMode.AllowsSmartFlags(name) {
+				e.shell.Warningf("Ignored %s: smart mode only accepts --depth=N (positive integer) and --filter=blob:none that do not conflict with agent settings", name)
+				continue
+			}
+			e.shell.Warningf("Ignored %s", name)
 		}
 
 		e.shell.Printf("^^^ +++")
