@@ -71,10 +71,15 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 		mintedAPIToken = "bkwi_" + "MTIzNDU.9kLmN2pQrStUvWxYz0123456789abcdefABCDEF0123"
 	)
 
-	var gotOIDCBody map[string]any
-	var gotOAuthForm url.Values
+	var (
+		oidcRequests  atomic.Int32
+		oauthRequests atomic.Int32
+		gotOIDCBody   map[string]any
+		gotOAuthForm  url.Values
+	)
 
 	agentServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		oidcRequests.Add(1)
 		if req.URL.Path != "/jobs/"+jobID+"/oidc/tokens" {
 			http.Error(rw, "unexpected path "+req.URL.Path, http.StatusNotFound)
 			return
@@ -89,6 +94,7 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 	defer agentServer.Close()
 
 	oauthServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		oauthRequests.Add(1)
 		if req.URL.Path != "/oauth/token" {
 			http.Error(rw, "unexpected path "+req.URL.Path, http.StatusNotFound)
 			return
@@ -128,6 +134,9 @@ func TestAPIRequestTokenDefaultJobOIDCFlow(t *testing.T) {
 		}
 		if out.String() != "" {
 			t.Fatalf("output = %q, want empty", out.String())
+		}
+		if oidcRequests.Load() != 0 || oauthRequests.Load() != 0 {
+			t.Errorf("requests = (%d oidc, %d oauth), want (0, 0) before redaction setup", oidcRequests.Load(), oauthRequests.Load())
 		}
 		for _, want := range []string{
 			"automatic API token redaction requires the Job API",
@@ -435,8 +444,8 @@ func TestAPIRequestTokenRefusalExits77AndCapturesError(t *testing.T) {
 		t.Fatalf("reports = %+v, want 1 report", *reports)
 	}
 	report := (*reports)[0]
-	if report.Code != "buildkite.api_token_request_failed" || !strings.Contains(report.Message, "Buildkite refused the request") {
-		t.Errorf("report = %+v, want buildkite.api_token_request_failed with refusal guidance", report)
+	if report.Code != "buildkite.api_token_request_failed" || !strings.Contains(report.Message, "Client assertion has expired") {
+		t.Errorf("report = %+v, want buildkite.api_token_request_failed containing server error", report)
 	}
 }
 

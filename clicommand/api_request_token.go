@@ -152,6 +152,22 @@ func apiRequestToken(ctx context.Context, cfg APIRequestTokenConfig, stdin io.Re
 		return fmt.Errorf("format %q is not valid. Supported values are 'default' and 'json'", cfg.Format)
 	}
 
+	var jobClient *jobapi.Client
+	if !cfg.SkipRedaction {
+		var err error
+		jobClient, err = jobapi.NewDefaultClient(ctx)
+		if err != nil {
+			err = fmt.Errorf("the Job API client could not be created (error: %w)", err)
+			if errors.Is(err, jobapi.ErrJobAPIUnavailable) {
+				err = fmt.Errorf("the Job API is unavailable on this machine, as it requires Unix domain sockets to function. On Windows, Unix domain sockets require Windows build 17063 or newer (Windows 10 version 1803 / Windows Server 2019 onwards)")
+			}
+			return fmt.Errorf(
+				"automatic API token redaction requires the Job API, but %w. The command failed instead of outputting the token because it could leak in logs without redaction. To output the token anyway, explicitly opt out of redaction with --skip-redaction or BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION=true",
+				err,
+			)
+		}
+	}
+
 	var (
 		oidcTokens  []string
 		presetOIDC  string
@@ -234,31 +250,15 @@ func apiRequestToken(ctx context.Context, cfg APIRequestTokenConfig, stdin io.Re
 	})
 	if err != nil {
 		err = fmt.Errorf("could not obtain API token for client %s: %w", cfg.ClientID, err)
-		fix := "This looks transient, so the request may succeed if retried."
-		if oidcTokenRefused(err) {
-			fix = "Buildkite refused the request, so check the workload identity policy, --client-id, --scope, and --lifetime passed to `buildkite-agent api request-token`."
-		}
 		captureAgentError(ctx, l, "buildkite.api_token_request_failed",
-			jobapi.CapturedErrorMessage(err.Error()+". "+fix, "Could not obtain a Buildkite API token. "+fix))
+			jobapi.CapturedErrorMessage(err.Error()+".", "Could not obtain a Buildkite API token."))
 		if oidcTokenRefused(err) {
 			return NewExitError(OIDCTokenRefusedExitStatus, err)
 		}
 		return err
 	}
 
-	if !cfg.SkipRedaction {
-		jobClient, err := jobapi.NewDefaultClient(ctx)
-		if err != nil {
-			err = fmt.Errorf("the Job API client could not be created (error: %w)", err)
-			if errors.Is(err, jobapi.ErrJobAPIUnavailable) {
-				err = fmt.Errorf("the Job API is unavailable on this machine, as it requires Unix domain sockets to function. On Windows, Unix domain sockets require Windows build 17063 or newer (Windows 10 version 1803 / Windows Server 2019 onwards)")
-			}
-			return fmt.Errorf(
-				"automatic API token redaction requires the Job API, but %w. The command failed instead of outputting the token because it could leak in logs without redaction. To output the token anyway, explicitly opt out of redaction with --skip-redaction or BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION=true",
-				err,
-			)
-		}
-
+	if jobClient != nil {
 		if err := AddToRedactor(ctx, l, jobClient, append(oidcTokens, oauthToken.AccessToken)...); err != nil {
 			if cfg.Debug {
 				return err
@@ -310,5 +310,5 @@ func resolveOIDCToken(raw string, stdin io.Reader) (string, error) {
 		return strings.TrimSpace(string(b)), nil
 	}
 
-	return resolveRegistrationToken(raw)
+	return resolveToken(raw)
 }
