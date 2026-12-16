@@ -45,38 +45,32 @@ const apiRequestTokenDescription = `Usage:
 
 Description:
 
-Exchanges an OIDC token for a short-lived Buildkite API access token using a
-workload identity. When --oidc-token is omitted, requests a Buildkite job OIDC
-token for the current organization first. Both the OIDC token and the minted
-API access token are redacted from job logs unless --skip-redaction is set.
+Exchanges an OIDC token for a short-lived Buildkite API access token. When
+--oidc-token is omitted, requests a Buildkite job OIDC token for the current
+organization first.
 
 Examples:
 
-    # Request a Buildkite API access token with the workload identity's default scopes
+    # Exchange the current job's OIDC token using the workload identity's default scopes
     $ buildkite-agent api request-token --client-id 0123456789abcdef0123
 
-    # Request specific scopes, a custom lifetime, and JSON output
-    $ buildkite-agent api request-token \
-        --client-id 0123456789abcdef0123 \
-        --scope read_builds,write_builds \
-        --lifetime 600 \
-        --format json
-
-    # Exchange a pre-minted OIDC token with custom claims
+    # Exchange a pre-minted OIDC token with specific scopes and JSON output
     $ buildkite-agent oidc request-token \
         --audience "https://api.buildkite.com/v2/organizations/${BUILDKITE_ORGANIZATION_ID}" \
         --claim pipeline_id | \
-        buildkite-agent api request-token --client-id 0123456789abcdef0123 --oidc-token -
+        buildkite-agent api request-token \
+            --client-id 0123456789abcdef0123 \
+            --oidc-token - \
+            --scope read_builds,write_builds \
+            --format json
 
 Exit statuses:
 
 - 0: the token was obtained and printed.
 - 77: Buildkite refused to issue the token (a 400, 401, 403, 404, 410, or 422
-  response, such as an unauthorized workload or disallowed scope). Retrying
-  will not succeed.
-- 1: any other failure, including invalid flags, missing redaction setup, or
-  transient API or network errors (timeouts, 429, 5xx) after exhausting
-  retries.`
+  response). Retrying will not succeed.
+- 1: any other failure, including invalid flags or transient API/network
+  errors after exhausting retries.`
 
 var APIRequestTokenCommand = &cli.Command{
 	Name:        "request-token",
@@ -90,25 +84,25 @@ var APIRequestTokenCommand = &cli.Command{
 		&cli.StringFlag{
 			Name:     "client-id",
 			Required: true,
-			Usage:    "The Client ID of the Buildkite workload identity",
+			Usage:    "Client ID of the Buildkite workload identity",
 		},
 		&cli.StringFlag{
 			Name:  "oidc-token",
-			Usage: "Source of a pre-minted OIDC token to exchange instead of requesting a Buildkite job OIDC token: file://PATH to read from a file, fd://N to read from an inherited file descriptor, or - to read from standard input",
+			Usage: "OIDC token to exchange instead of requesting a Buildkite job OIDC token. Prefix with file:// to read from a file, or pass - to read from stdin",
 		},
 		&cli.StringSliceFlag{
 			Name:  "scope",
 			Value: nil,
-			Usage: "API token scopes to request (subset of the workload identity's grantable scopes). May be specified multiple times or as a comma-separated list",
+			Usage: "API token scopes to request (comma-separated or repeated). Defaults to the workload identity's default scopes",
 		},
 		&cli.IntFlag{
 			Name:  "lifetime",
-			Usage: "The time (in seconds) the API token will be valid for before expiry (0 to 3600). If omitted or 0, the workload identity's maximum token lifetime is used",
+			Usage: "Time in seconds the API token is valid before expiry (0 to 3600). Defaults to the workload identity's maximum lifetime",
 		},
 		&cli.StringFlag{
 			Name:  "format",
 			Value: "default",
-			Usage: "The format to output the token in. Supported values are 'default' and 'json'",
+			Usage: "Output format: 'default' (raw token) or 'json'",
 		},
 		&cli.StringFlag{
 			Name:    "job",
@@ -118,16 +112,19 @@ var APIRequestTokenCommand = &cli.Command{
 		&cli.StringFlag{
 			Name:    "oauth-endpoint",
 			Value:   "https://buildkite.com/oauth/token",
-			Usage:   "The Buildkite OAuth token endpoint",
+			Usage:   "Buildkite OAuth token endpoint",
 			Sources: cli.EnvVars("BUILDKITE_OAUTH_ENDPOINT"),
 		},
 		&cli.BoolFlag{
 			Name:    "skip-redaction",
-			Usage:   "Skip redacting the OIDC and API tokens from the logs. Then, the command will print the token to the Job's logs if called directly (default: false)",
+			Usage:   "Skip redacting the OIDC and API tokens from job logs (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_API_REQUEST_TOKEN_SKIP_TOKEN_REDACTION"),
 		},
 	}),
 	Action: func(ctx context.Context, c *cli.Command) error {
+		if err := reexecToScrubToken("oidc-token", ""); err != nil {
+			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Couldn't re-exec to remove the OIDC token from the process command line, continuing anyway: %v\n", err)
+		}
 		if c.Args().Present() {
 			return errors.New("api request-token does not accept positional arguments")
 		}
@@ -308,10 +305,6 @@ func resolveOIDCToken(raw string, stdin io.Reader) (string, error) {
 			return "", fmt.Errorf("token read from stdin exceeds %d bytes", maxTokenFileSize)
 		}
 		return strings.TrimSpace(string(b)), nil
-	}
-
-	if !isIndirectToken(raw) {
-		return "", errors.New("oidc-token must be '-', 'file://PATH', or 'fd://N'")
 	}
 
 	return resolveToken(raw)

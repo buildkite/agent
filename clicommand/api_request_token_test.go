@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -260,15 +262,17 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 		}
 	}
 
-	t.Run("rejects literal JWT without echoing it", func(t *testing.T) {
+	t.Run("literal JWT", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsaXRlcmFsIn0.sig"
 		var out bytes.Buffer
-		err := apiRequestToken(t.Context(), externalCfg(jwt), nil, &out, logger.NewBuffer())
-		if err == nil || !strings.Contains(err.Error(), "oidc-token must be '-', 'file://PATH', or 'fd://N'") {
-			t.Fatalf("error = %v, want indirect source error", err)
+		if err := apiRequestToken(t.Context(), externalCfg(jwt), nil, &out, logger.NewBuffer()); err != nil {
+			t.Fatalf("error = %v", err)
 		}
-		if strings.Contains(err.Error(), jwt) {
-			t.Errorf("error echoed literal JWT: %q", err.Error())
+		if gotAssertion != jwt {
+			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
+		}
+		if out.String() != wantAPIToken+"\n" {
+			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
 		}
 	})
 
@@ -535,5 +539,96 @@ func TestAPIRequestTokenValidation(t *testing.T) {
 	t.Setenv("BUILDKITE_ORGANIZATION_ID", "")
 	if err := apiRequestToken(t.Context(), cfg, nil, io.Discard, logger.NewBuffer()); err == nil || !strings.Contains(err.Error(), "BUILDKITE_ORGANIZATION_ID") {
 		t.Errorf("missing org ID error = %v, want BUILDKITE_ORGANIZATION_ID error", err)
+	}
+}
+
+func TestAPIRequestTokenReexecScrubsOIDCTokenFromCmdline(t *testing.T) {
+	if os.Getenv("TEST_API_REQUEST_TOKEN_SUBPROCESS") == "1" {
+		var cliArgs []string
+		for i, a := range os.Args {
+			if a == "--" {
+				cliArgs = append([]string{"buildkite-agent"}, os.Args[i+1:]...)
+				break
+			}
+		}
+		cmd := *APIRequestTokenCommand
+		app := &cli.Command{
+			Name:      "buildkite-agent",
+			Commands:  []*cli.Command{{Name: "api", Commands: []*cli.Command{&cmd}}},
+			Writer:    os.Stdout,
+			ErrWriter: os.Stderr,
+		}
+		if err := app.Run(t.Context(), cliArgs); err != nil {
+			os.Exit(1)
+		}
+		os.Exit(0)
+	}
+
+	if runtime.GOOS == "windows" {
+		t.Skip("re-exec scrubbing only runs on Unix")
+	}
+
+	const (
+		secretJWT    = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJyZWV4ZWMtc2VjcmV0In0.sig"
+		wantAPIToken = "bkwi_" + "MTIzNDU.reexecVerifiedToken0123456789abcdefABCDEF"
+	)
+
+	var (
+		childPID     atomic.Int32
+		gotAssertion string
+		gotCmdline   string
+	)
+	oauthServer := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		body, _ := io.ReadAll(req.Body)
+		form, _ := url.ParseQuery(string(body))
+		gotAssertion = form.Get("client_assertion")
+		if runtime.GOOS == "linux" {
+			if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", childPID.Load())); err == nil {
+				gotCmdline = string(data)
+			}
+		}
+		rw.Header().Set("Content-Type", "application/json")
+		_, _ = fmt.Fprintf(rw, `{"access_token":%q,"token_type":"Bearer","expires_in":600,"scope":"read_builds"}`, wantAPIToken)
+	}))
+	defer oauthServer.Close()
+
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	sub := exec.CommandContext(t.Context(), exe,
+		"-test.run=^TestAPIRequestTokenReexecScrubsOIDCTokenFromCmdline$",
+		"--",
+		"api", "request-token",
+		"--client-id", "0123456789abcdef0123",
+		"--oidc-token", secretJWT,
+		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
+		"--skip-redaction",
+	)
+	sub.Env = append(os.Environ(), "TEST_API_REQUEST_TOKEN_SUBPROCESS=1")
+	var stdout, stderr bytes.Buffer
+	sub.Stdout = &stdout
+	sub.Stderr = &stderr
+	if err := sub.Start(); err != nil {
+		t.Fatal(err)
+	}
+	childPID.Store(int32(sub.Process.Pid))
+	if err := sub.Wait(); err != nil {
+		t.Fatalf("subprocess failed: %v (stderr: %s)", err, stderr.String())
+	}
+
+	if gotAssertion != secretJWT {
+		t.Errorf("client_assertion = %q, want %q", gotAssertion, secretJWT)
+	}
+	if stdout.String() != wantAPIToken+"\n" {
+		t.Errorf("stdout = %q, want %q", stdout.String(), wantAPIToken+"\n")
+	}
+	if runtime.GOOS == "linux" {
+		if strings.Contains(gotCmdline, secretJWT) {
+			t.Errorf("/proc/pid/cmdline still contained literal JWT: %q", gotCmdline)
+		}
+		if !strings.Contains(gotCmdline, "fd://") {
+			t.Errorf("/proc/pid/cmdline = %q, want fd:// replacement", gotCmdline)
+		}
 	}
 }

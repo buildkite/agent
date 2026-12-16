@@ -88,12 +88,12 @@ func TestRegistrationTokenFromArgs(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			token, found := registrationTokenFromArgs(test.args)
+			token, found := tokenFromArgs(test.args, "token")
 			if got, want := token, test.wantToken; got != want {
-				t.Errorf("registrationTokenFromArgs(%q) token = %q, want %q", test.args, got, want)
+				t.Errorf("tokenFromArgs(%q, token) token = %q, want %q", test.args, got, want)
 			}
 			if got, want := found, test.wantFound; got != want {
-				t.Errorf("registrationTokenFromArgs(%q) found = %t, want %t", test.args, got, want)
+				t.Errorf("tokenFromArgs(%q, token) found = %t, want %t", test.args, got, want)
 			}
 		})
 	}
@@ -132,9 +132,9 @@ func TestReplaceTokenInArgs(t *testing.T) {
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			got := replaceTokenInArgs(test.args, "fd://3")
+			got := replaceTokenInArgs(test.args, "token", "fd://3")
 			if diff := cmp.Diff(got, test.want); diff != "" {
-				t.Errorf("replaceTokenInArgs(%q, fd://3) diff (-got +want):\n%s", test.args, diff)
+				t.Errorf("replaceTokenInArgs(%q, token, fd://3) diff (-got +want):\n%s", test.args, diff)
 			}
 		})
 	}
@@ -154,7 +154,7 @@ func TestScrubTokenFromEnviron(t *testing.T) {
 		"BUILDKITE_AGENT_TOKENISH=not-scrubbed",
 		"PATH=/usr/bin",
 	}
-	if diff := cmp.Diff(scrubTokenFromEnviron(environ), want); diff != "" {
+	if diff := cmp.Diff(scrubTokenFromEnviron(environ, registrationTokenEnvVar), want); diff != "" {
 		t.Errorf("scrubTokenFromEnviron diff (-got +want):\n%s", diff)
 	}
 }

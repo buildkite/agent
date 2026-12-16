@@ -875,7 +875,7 @@ var AgentStartCommand = &cli.Command{
 		// instead, so it isn't readable in /proc/PID/cmdline or
 		// /proc/PID/environ for the life of the agent. On success this
 		// replaces the process and never returns.
-		if err := reexecToScrubRegistrationToken(); err != nil {
+		if err := reexecToScrubToken("token", registrationTokenEnvVar); err != nil {
 			_, _ = fmt.Fprintf(c.Root().ErrWriter, "Couldn't re-exec to remove the registration token from the process command line/environment, continuing anyway: %v\n", err)
 		}
 
