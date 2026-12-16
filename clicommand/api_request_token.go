@@ -94,7 +94,7 @@ var APIRequestTokenCommand = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:  "oidc-token",
-			Usage: "A pre-minted OIDC token to exchange instead of requesting a Buildkite job OIDC token. Prefix with file:// to read from a file, fd:// to read from an inherited file descriptor, or pass - to read from standard input",
+			Usage: "Source of a pre-minted OIDC token to exchange instead of requesting a Buildkite job OIDC token: file://PATH to read from a file, fd://N to read from an inherited file descriptor, or - to read from standard input",
 		},
 		&cli.StringSliceFlag{
 			Name:  "scope",
@@ -308,6 +308,10 @@ func resolveOIDCToken(raw string, stdin io.Reader) (string, error) {
 			return "", fmt.Errorf("token read from stdin exceeds %d bytes", maxTokenFileSize)
 		}
 		return strings.TrimSpace(string(b)), nil
+	}
+
+	if !isIndirectToken(raw) {
+		return "", errors.New("oidc-token must be '-', 'file://PATH', or 'fd://N'")
 	}
 
 	return resolveToken(raw)

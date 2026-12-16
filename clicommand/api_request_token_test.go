@@ -260,17 +260,15 @@ func TestAPIRequestTokenWithExplicitOIDCTokenSources(t *testing.T) {
 		}
 	}
 
-	t.Run("literal JWT", func(t *testing.T) {
+	t.Run("rejects literal JWT without echoing it", func(t *testing.T) {
 		const jwt = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJsaXRlcmFsIn0.sig"
 		var out bytes.Buffer
-		if err := apiRequestToken(t.Context(), externalCfg(jwt), nil, &out, logger.NewBuffer()); err != nil {
-			t.Fatalf("error = %v", err)
+		err := apiRequestToken(t.Context(), externalCfg(jwt), nil, &out, logger.NewBuffer())
+		if err == nil || !strings.Contains(err.Error(), "oidc-token must be '-', 'file://PATH', or 'fd://N'") {
+			t.Fatalf("error = %v, want indirect source error", err)
 		}
-		if gotAssertion != jwt {
-			t.Errorf("client_assertion = %q, want %q", gotAssertion, jwt)
-		}
-		if out.String() != wantAPIToken+"\n" {
-			t.Errorf("out = %q, want %q", out.String(), wantAPIToken+"\n")
+		if strings.Contains(err.Error(), jwt) {
+			t.Errorf("error echoed literal JWT: %q", err.Error())
 		}
 	})
 
@@ -419,12 +417,12 @@ func TestAPIRequestTokenRefusalExits77AndCapturesError(t *testing.T) {
 
 	cfg := APIRequestTokenConfig{
 		ClientID:      "0123456789abcdef0123",
-		OIDCToken:     "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJleHBpcmVkIn0.sig",
+		OIDCToken:     "-",
 		Format:        "default",
 		OAuthEndpoint: oauthServer.URL + "/oauth/token",
 	}
 
-	err := apiRequestToken(t.Context(), cfg, nil, io.Discard, logger.NewBuffer())
+	err := apiRequestToken(t.Context(), cfg, strings.NewReader("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJleHBpcmVkIn0.sig\n"), io.Discard, logger.NewBuffer())
 	if err == nil {
 		t.Fatal("apiRequestToken() error = nil, want refusal")
 	}
@@ -463,12 +461,13 @@ func TestAPIRequestTokenCLIFlags(t *testing.T) {
 	}))
 	defer oauthServer.Close()
 
-	runCLI := func(args ...string) (string, error) {
+	runCLI := func(stdin io.Reader, args ...string) (string, error) {
 		cmd := *APIRequestTokenCommand
 		var out bytes.Buffer
 		app := &cli.Command{
 			Name:      "buildkite-agent",
 			Commands:  []*cli.Command{{Name: "api", Commands: []*cli.Command{&cmd}}},
+			Reader:    stdin,
 			Writer:    &out,
 			ErrWriter: io.Discard,
 		}
@@ -478,8 +477,9 @@ func TestAPIRequestTokenCLIFlags(t *testing.T) {
 
 	stderr := captureFile(t, &os.Stderr)
 	out, err := runCLI(
+		strings.NewReader("eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjbGkifQ.sig\n"),
 		"--client-id", "0123456789abcdef0123",
-		"--oidc-token", "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJjbGkifQ.sig",
+		"--oidc-token", "-",
 		"--scope", "read_builds,write_builds",
 		"--oauth-endpoint", oauthServer.URL+"/oauth/token",
 		"--skip-redaction",
@@ -498,13 +498,13 @@ func TestAPIRequestTokenCLIFlags(t *testing.T) {
 		t.Errorf("stderr leaked token with BUILDKITE_AGENT_DEBUG_HTTP=true: %q", logs)
 	}
 
-	if _, err := runCLI("--client-id", "0123456789abcdef0123", "extra"); err == nil || !strings.Contains(err.Error(), "positional arguments") {
+	if _, err := runCLI(nil, "--client-id", "0123456789abcdef0123", "extra"); err == nil || !strings.Contains(err.Error(), "positional arguments") {
 		t.Errorf("positional arg error = %v, want positional arguments error", err)
 	}
-	if _, err := runCLI("--client-id", "0123456789abcdef0123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+	if _, err := runCLI(nil, "--client-id", "0123456789abcdef0123", "--audience", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 		t.Errorf("--audience error = %v, want undefined flag error", err)
 	}
-	if _, err := runCLI("--client-id", "0123456789abcdef0123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
+	if _, err := runCLI(nil, "--client-id", "0123456789abcdef0123", "--claim", "val"); err == nil || !strings.Contains(err.Error(), "flag provided but not defined") {
 		t.Errorf("--claim error = %v, want undefined flag error", err)
 	}
 }
