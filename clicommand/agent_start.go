@@ -914,7 +914,7 @@ var AgentStartCommand = &cli.Command{
 		// Resolve indirect registration tokens (fd://N from the re-exec
 		// above, or file://PATH) into the real token.
 		if isIndirectToken(cfg.Token) {
-			token, err := resolveRegistrationToken(cfg.Token)
+			token, err := resolveToken(cfg.Token)
 			if err != nil {
 				return fmt.Errorf("failed to resolve registration token %q: %w", cfg.Token, err)
 			}
