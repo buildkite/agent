@@ -23,6 +23,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 	smithy "github.com/aws/smithy-go"
 	smithymiddleware "github.com/aws/smithy-go/middleware"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/buildkite/agent/v4/internal/cache/internal/trace"
 	"github.com/buildkite/roko"
 	"go.opentelemetry.io/otel/attribute"
@@ -228,25 +229,17 @@ func NewS3Blob(ctx context.Context, s3url string) (*S3Blob, error) {
 		}
 	})
 
-	// Create a new S3 client
-	client := s3.NewFromConfig(cfg,
-		func(o *s3.Options) {
-			o.Region = opts.Region
-			o.HTTPClient = httpClient
-			if opts.UsePathStyle {
-				o.UsePathStyle = true
-			}
-
-			// used for local testing or custom S3 endpoints
-			if opts.S3Endpoint != "" {
-				o.BaseEndpoint = aws.String(opts.S3Endpoint)
-			}
-		})
+	client := newS3Client(cfg, opts, httpClient)
 
 	// Create the uploader and downloader with their resolved settings
 	uploader := manager.NewUploader(client, func(u *manager.Uploader) { //nolint:staticcheck // SA1019: pending migration to transfermanager
 		u.Concurrency = settings.uploadConcurrency
 		u.PartSize = settings.uploadPartSize
+		// The uploader adds its own CRC32 checksum to multipart uploads
+		// unless told otherwise, which GCS rejects like the client's default.
+		if isGCSEndpoint(opts.S3Endpoint) {
+			u.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+		}
 	})
 	downloader := manager.NewDownloader(client, func(d *manager.Downloader) { //nolint:staticcheck // SA1019: pending migration to transfermanager
 		d.Concurrency = settings.downloadConcurrency
@@ -271,6 +264,88 @@ func NewS3Blob(ctx context.Context, s3url string) (*S3Blob, error) {
 		uploadConcurrency:   settings.uploadConcurrency,
 		downloadConcurrency: settings.downloadConcurrency,
 	}, nil
+}
+
+// newS3Client creates the S3 client used by the cache store.
+func newS3Client(cfg aws.Config, opts *Options, httpClient aws.HTTPClient) *s3.Client {
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.Region = opts.Region
+		o.HTTPClient = httpClient
+		if opts.UsePathStyle {
+			o.UsePathStyle = true
+		}
+
+		// used for local testing or custom S3 endpoints
+		if opts.S3Endpoint != "" {
+			o.BaseEndpoint = aws.String(opts.S3Endpoint)
+		}
+
+		o.APIOptions = append(o.APIOptions, excludeAcceptEncodingFromSignature)
+
+		// GCS rejects the CRC32 checksums the SDK sends and expects by default
+		// (since service/s3 v1.73.0), so only use them when an operation needs them.
+		if isGCSEndpoint(opts.S3Endpoint) {
+			o.RequestChecksumCalculation = aws.RequestChecksumCalculationWhenRequired
+			o.ResponseChecksumValidation = aws.ResponseChecksumValidationWhenRequired
+		}
+	})
+}
+
+// isGCSEndpoint reports whether endpoint is Google Cloud Storage's
+// S3-compatible XML API.
+func isGCSEndpoint(endpoint string) bool {
+	if endpoint == "" {
+		return false
+	}
+	u, err := url.Parse(endpoint)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "storage.googleapis.com" || strings.HasSuffix(host, ".storage.googleapis.com")
+}
+
+type acceptEncodingKey struct{}
+
+// excludeAcceptEncodingFromSignature keeps the Accept-Encoding header out of
+// the SigV4 signature while still sending it.
+//
+// The SDK sets "Accept-Encoding: identity" before signing, so it ends up in
+// SignedHeaders. Google's front end rewrites it to "identity,gzip(gfe)" before
+// GCS checks the signature, so every request fails with SignatureDoesNotMatch
+// (aws/aws-sdk-go-v2#1816). S3 only verifies headers listed in SignedHeaders,
+// so leaving it out of the signature is safe there too.
+//
+// The header is restored after signing rather than dropped, because without
+// it Go's transport asks for gzip and transparently decompresses responses.
+func excludeAcceptEncodingFromSignature(stack *smithymiddleware.Stack) error {
+	err := stack.Finalize.Insert(smithymiddleware.FinalizeMiddlewareFunc(
+		"RemoveAcceptEncodingBeforeSigning",
+		func(ctx context.Context, in smithymiddleware.FinalizeInput, next smithymiddleware.FinalizeHandler) (smithymiddleware.FinalizeOutput, smithymiddleware.Metadata, error) {
+			if req, ok := in.Request.(*smithyhttp.Request); ok {
+				if v := req.Header.Values("Accept-Encoding"); len(v) > 0 {
+					ctx = smithymiddleware.WithStackValue(ctx, acceptEncodingKey{}, v)
+					req.Header.Del("Accept-Encoding")
+				}
+			}
+			return next.HandleFinalize(ctx, in)
+		},
+	), "Signing", smithymiddleware.Before)
+	if err != nil {
+		return err
+	}
+
+	return stack.Finalize.Insert(smithymiddleware.FinalizeMiddlewareFunc(
+		"RestoreAcceptEncodingAfterSigning",
+		func(ctx context.Context, in smithymiddleware.FinalizeInput, next smithymiddleware.FinalizeHandler) (smithymiddleware.FinalizeOutput, smithymiddleware.Metadata, error) {
+			if req, ok := in.Request.(*smithyhttp.Request); ok {
+				if v, ok := smithymiddleware.GetStackValue(ctx, acceptEncodingKey{}).([]string); ok {
+					req.Header["Accept-Encoding"] = v
+				}
+			}
+			return next.HandleFinalize(ctx, in)
+		},
+	), "Signing", smithymiddleware.After)
 }
 
 // transferSettings holds the resolved concurrency and part sizes for uploads

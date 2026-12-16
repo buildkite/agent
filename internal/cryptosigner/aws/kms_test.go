@@ -16,9 +16,9 @@ import (
 	awssigner "github.com/buildkite/agent/v4/internal/cryptosigner/aws"
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v3/jwa"
-	"github.com/lestrrat-go/jwx/v3/jwk"
-	"github.com/lestrrat-go/jwx/v3/jws"
+	"github.com/lestrrat-go/jwx/v4/jwa"
+	"github.com/lestrrat-go/jwx/v4/jwk"
+	"github.com/lestrrat-go/jwx/v4/jws"
 )
 
 func TestKMSSignedStepKeyID(t *testing.T) {
@@ -92,7 +92,7 @@ func TestKMSSignsVerifiableSteps(t *testing.T) {
 				t.Errorf("signature algorithm = %q, want %q", step.Signature.Algorithm, tc.want)
 			}
 
-			pub, err := jwk.Import(&priv.PublicKey)
+			pub, err := jwk.Import[jwk.Key](&priv.PublicKey)
 			if err != nil {
 				t.Fatal(err)
 			}

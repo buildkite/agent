@@ -86,15 +86,8 @@ var StepGetCommand = &cli.Command{
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.Constant(5*time.Second)),
 		)
-		stepExportResponse, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.StepExportResponse, error) {
-			stepExportResponse, resp, err := client.StepExport(ctx, cfg.StepOrKey, stepExportRequest)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return stepExportResponse, err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-			}
-			return stepExportResponse, err
+		stepExportResponse, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.StepExportResponse, *api.Response, error) {
+			return client.StepExport(ctx, cfg.StepOrKey, stepExportRequest)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to get step: %w", err)

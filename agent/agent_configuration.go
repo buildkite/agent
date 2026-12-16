@@ -22,6 +22,8 @@ type AgentConfiguration struct {
 	HooksPath                               string
 	AdditionalHooksPaths                    []string
 	SocketsPath                             string
+	GitAcceleratorURL                       string
+	GitAcceleratorHosts                     []string
 	GitMirrorsPath                          string
 	GitMirrorCheckoutMode                   string
 	GitMirrorsLockTimeout                   int
@@ -52,6 +54,7 @@ type AgentConfiguration struct {
 	SSHKeyscan                              bool
 	CommandEval                             bool
 	PluginsEnabled                          bool
+	ProgramStatusEnabled                    bool
 	PluginValidation                        bool
 	PluginsAlwaysCloneFresh                 bool
 	LocalHooksEnabled                       bool

@@ -106,6 +106,32 @@ func readArchiveManifest(t *testing.T, info *ArchiveInfo) Manifest {
 	return manifest
 }
 
+// TestRelativePathResolvesAgainstDir covers callers whose working directory is
+// not the process's: relative targets are saved from and restored into dir.
+func TestRelativePathResolvesAgainstDir(t *testing.T) {
+	mustTrace(t)
+	setHomeDir(t, t.TempDir())
+	t.Chdir(t.TempDir())
+
+	saveDir, restoreDir := t.TempDir(), t.TempDir()
+	writeTestFile(t, filepath.Join(saveDir, "cache", "a.txt"), "hello")
+
+	info, err := BuildArchive(t.Context(), []string{"cache"}, "rel", saveDir)
+	if err != nil {
+		t.Fatalf("BuildArchive: %v", err)
+	}
+	defer func() { _ = os.Remove(info.ArchivePath) }()
+
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"cache"}, restoreDir); err != nil {
+		t.Fatalf("ExtractFiles: %v", err)
+	}
+
+	assertFileContent(t, filepath.Join(restoreDir, "cache", "a.txt"), "hello")
+	if _, err := os.Stat("cache"); !os.IsNotExist(err) {
+		t.Errorf("os.Stat(%q) in the process working directory error = %v, want not exist", "cache", err)
+	}
+}
+
 // TestV2_AbsolutePathRoundTrip covers absolute paths — the case v1 could not
 // handle (quickzip cannot chroot at a bare root) and the reason this change
 // unblocks A-1533. Runs on Windows too: the anchor is the drive root there.
@@ -117,7 +143,7 @@ func TestV2_AbsolutePathRoundTrip(t *testing.T) {
 	writeTestFile(t, filepath.Join(absDir, "a.txt"), "hello")
 	writeTestFile(t, filepath.Join(absDir, "sub", "b.txt"), "world")
 
-	info, err := BuildArchive(t.Context(), []string{absDir}, "abs")
+	info, err := BuildArchive(t.Context(), []string{absDir}, "abs", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -132,7 +158,7 @@ func TestV2_AbsolutePathRoundTrip(t *testing.T) {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absDir}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absDir}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -149,7 +175,7 @@ func TestV2_EmptyAbsoluteDirectoryRestored(t *testing.T) {
 
 	absDir := t.TempDir() // absolute, outside home, empty
 
-	info, err := BuildArchive(t.Context(), []string{absDir}, "empty")
+	info, err := BuildArchive(t.Context(), []string{absDir}, "empty", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -159,7 +185,7 @@ func TestV2_EmptyAbsoluteDirectoryRestored(t *testing.T) {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absDir}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absDir}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -189,7 +215,7 @@ func TestV2_DirectorySymlinkRestored(t *testing.T) {
 		t.Fatalf("Symlink: %v", err)
 	}
 
-	info, err := BuildArchive(t.Context(), []string{link}, "symlink")
+	info, err := BuildArchive(t.Context(), []string{link}, "symlink", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -199,7 +225,7 @@ func TestV2_DirectorySymlinkRestored(t *testing.T) {
 		t.Fatalf("Remove link: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{link}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{link}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -227,7 +253,7 @@ func TestV2_AbsolutePathUnderHomeIsPinned(t *testing.T) {
 	absUnderHome := filepath.Join(homeA, ".gradle")
 	writeTestFile(t, filepath.Join(absUnderHome, "caches", "x.bin"), "data")
 
-	info, err := BuildArchive(t.Context(), []string{absUnderHome}, "gradle")
+	info, err := BuildArchive(t.Context(), []string{absUnderHome}, "gradle", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -249,7 +275,7 @@ func TestV2_AbsolutePathUnderHomeIsPinned(t *testing.T) {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absUnderHome}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{absUnderHome}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -330,7 +356,7 @@ func TestV2_TargetOverlap(t *testing.T) {
 				t.Skip("creating a symlink needs privileges on Windows")
 			}
 			paths := tt.setup(t, t.TempDir())
-			_, err := BuildArchive(t.Context(), paths, "overlap")
+			_, err := BuildArchive(t.Context(), paths, "overlap", workDir(t))
 			switch {
 			case tt.wantErr && (err == nil || !strings.Contains(err.Error(), "overlap")):
 				t.Errorf("BuildArchive(%v) = %v, want overlap error", paths, err)
@@ -394,7 +420,7 @@ func TestV2_TargetOverlapCaseVariant(t *testing.T) {
 			upper := filepath.Join(base, tt.upper)
 			writeTestFile(t, filepath.Join(upper, "x.bin"), "data")
 
-			_, err := BuildArchive(t.Context(), []string{upper, filepath.Join(base, tt.lower)}, "case")
+			_, err := BuildArchive(t.Context(), []string{upper, filepath.Join(base, tt.lower)}, "case", workDir(t))
 			if caseInsensitiveFS(t, base) {
 				if err == nil || !strings.Contains(err.Error(), "overlap") {
 					t.Errorf("case-insensitive: BuildArchive = %v, want overlap error", err)
@@ -473,7 +499,7 @@ func TestV2_HomePortability(t *testing.T) {
 	setHomeDir(t, homeA)
 	writeTestFile(t, filepath.Join(homeA, ".cache", "x.txt"), "data")
 
-	info, err := BuildArchive(t.Context(), []string{"~/.cache"}, "home")
+	info, err := BuildArchive(t.Context(), []string{"~/.cache"}, "home", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -487,11 +513,85 @@ func TestV2_HomePortability(t *testing.T) {
 	homeB := t.TempDir()
 	setHomeDir(t, homeB)
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"~/.cache"}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"~/.cache"}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
 	assertFileContent(t, filepath.Join(homeB, ".cache", "x.txt"), "data")
+}
+
+func TestTemplateAnchor(t *testing.T) {
+	mustTrace(t)
+	saved := t.TempDir()
+	t.Setenv("TOOLS", saved)
+	t.Setenv("VERSION", "1")
+	writeTestFile(t, filepath.Join(saved, "go-1", "bin", "go"), "binary")
+	writeTestFile(t, filepath.Join(saved, "file"), "single")
+	t.Setenv("FILE", filepath.Join(saved, "file"))
+	paths := []string{"${TOOLS}/go-${VERSION}/bin", "${FILE}"}
+	info, err := BuildArchive(t.Context(), paths, "tools", saved)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = os.Remove(info.ArchivePath) }()
+	m := readArchiveManifest(t, info).Mappings
+	if m["_0"] != "${TOOLS}/go-${VERSION}" || m["_1"] != "${FILE}" {
+		t.Fatalf("unexpected anchors: %v", m)
+	}
+	restored := t.TempDir()
+	t.Setenv("TOOLS", "relative")
+	t.Setenv("VERSION", "2")
+	t.Setenv("FILE", "renamed")
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, paths, restored); err != nil {
+		t.Fatal(err)
+	}
+	assertFileContent(t, filepath.Join(restored, "relative", "go-2", "bin", "go"), "binary")
+	assertFileContent(t, filepath.Join(restored, "renamed"), "single")
+}
+
+func TestTemplateTargetsRestoreWhereTheyPointNow(t *testing.T) {
+	mustTrace(t)
+	setHomeDir(t, t.TempDir())
+
+	saved := t.TempDir()
+	t.Setenv("MODS", filepath.Join(saved, "agent-1", "mods"))
+	t.Setenv("BUILDS", filepath.Join(saved, "agent-1", "builds"))
+	writeTestFile(t, filepath.Join(saved, "agent-1", "mods", "m.txt"), "mods")
+	writeTestFile(t, filepath.Join(saved, "agent-1", "builds", "sub", "b.txt"), "builds")
+
+	info, err := BuildArchive(t.Context(), []string{"${MODS}", "${BUILDS}"}, "template", saved)
+	if err != nil {
+		t.Fatalf("BuildArchive: %v", err)
+	}
+	defer func() { _ = os.Remove(info.ArchivePath) }()
+	if err := os.RemoveAll(filepath.Join(saved, "agent-1")); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+
+	restored := t.TempDir()
+	t.Setenv("MODS", filepath.Join(restored, "agent-2", "mods"))
+	t.Setenv("BUILDS", filepath.Join(restored, "agent-2", "builds"))
+
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"${BUILDS}", "${MODS}"}, restored); err != nil {
+		t.Fatalf("ExtractFiles: %v", err)
+	}
+
+	assertFileContent(t, filepath.Join(restored, "agent-2", "mods", "m.txt"), "mods")
+	assertFileContent(t, filepath.Join(restored, "agent-2", "builds", "sub", "b.txt"), "builds")
+
+	// A config that names only one of the templates restores only that one.
+	only := t.TempDir()
+	t.Setenv("MODS", filepath.Join(only, "mods"))
+	t.Setenv("BUILDS", filepath.Join(only, "builds"))
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"${MODS}"}, only); err != nil {
+		t.Fatalf("ExtractFiles: %v", err)
+	}
+	assertFileContent(t, filepath.Join(only, "mods", "m.txt"), "mods")
+	for _, dir := range []string{filepath.Join(only, "builds"), filepath.Join(saved, "agent-1")} {
+		if _, err := os.Stat(dir); !os.IsNotExist(err) {
+			t.Errorf("%s should not be restored, stat err = %v", dir, err)
+		}
+	}
 }
 
 // TestV2_ExtractMatchesSpellingVariantsAndSkipsUnconfigured checks that restore
@@ -505,7 +605,7 @@ func TestV2_ExtractMatchesSpellingVariantsAndSkipsUnconfigured(t *testing.T) {
 	writeTestFile(t, filepath.Join(home, ".cache", "keep.txt"), "keep")
 	writeTestFile(t, filepath.Join(home, ".other", "drop.txt"), "drop")
 
-	info, err := BuildArchive(t.Context(), []string{"~/.cache", "~/.other"}, "multi")
+	info, err := BuildArchive(t.Context(), []string{"~/.cache", "~/.other"}, "multi", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -519,7 +619,7 @@ func TestV2_ExtractMatchesSpellingVariantsAndSkipsUnconfigured(t *testing.T) {
 	}
 
 	// Configure only .cache, spelled as an absolute path rather than "~/.cache".
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{filepath.Join(home, ".cache")}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{filepath.Join(home, ".cache")}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -562,7 +662,7 @@ func TestV2_UnrecognizedFormatSoftFails(t *testing.T) {
 		t.Errorf("Validate err = %v, want ErrUnrecognizedFormat", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), tmp, stat.Size(), []string{"cache"}); !errors.Is(err, ErrUnrecognizedFormat) {
+	if _, err := ExtractFiles(t.Context(), tmp, stat.Size(), []string{"cache"}, workDir(t)); !errors.Is(err, ErrUnrecognizedFormat) {
 		t.Errorf("ExtractFiles err = %v, want ErrUnrecognizedFormat", err)
 	}
 }
@@ -600,7 +700,7 @@ func TestV2_UnrecognizedAnchorSoftFails(t *testing.T) {
 		t.Errorf("Validate err = %v, want ErrUnrecognizedFormat", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), tmp, stat.Size(), []string{"cache"}); !errors.Is(err, ErrUnrecognizedFormat) {
+	if _, err := ExtractFiles(t.Context(), tmp, stat.Size(), []string{"cache"}, workDir(t)); !errors.Is(err, ErrUnrecognizedFormat) {
 		t.Errorf("ExtractFiles err = %v, want ErrUnrecognizedFormat", err)
 	}
 }
@@ -617,7 +717,7 @@ func TestV2_AbsoluteFileRoundTrip(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "cache-file") // absolute, outside home
 	writeTestFile(t, file, "payload")
 
-	info, err := BuildArchive(t.Context(), []string{file}, "absfile")
+	info, err := BuildArchive(t.Context(), []string{file}, "absfile", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -631,7 +731,7 @@ func TestV2_AbsoluteFileRoundTrip(t *testing.T) {
 		t.Fatalf("Remove: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{file}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{file}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 
@@ -648,7 +748,7 @@ func TestV2_TrailingSlashHomeRoundTrips(t *testing.T) {
 	setHomeDir(t, home+string(os.PathSeparator)) // trailing slash
 	writeTestFile(t, filepath.Join(home, ".cache", "x.txt"), "data")
 
-	info, err := BuildArchive(t.Context(), []string{"~/.cache"}, "trailing")
+	info, err := BuildArchive(t.Context(), []string{"~/.cache"}, "trailing", workDir(t))
 	if err != nil {
 		t.Fatalf("BuildArchive: %v", err)
 	}
@@ -658,7 +758,7 @@ func TestV2_TrailingSlashHomeRoundTrips(t *testing.T) {
 		t.Fatalf("RemoveAll: %v", err)
 	}
 
-	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"~/.cache"}); err != nil {
+	if _, err := ExtractFiles(t.Context(), openArchive(t, info), info.Size, []string{"~/.cache"}, workDir(t)); err != nil {
 		t.Fatalf("ExtractFiles: %v", err)
 	}
 

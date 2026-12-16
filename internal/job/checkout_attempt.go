@@ -76,7 +76,7 @@ func (a *gitCheckoutAttempt) traceOp(ctx context.Context, name string, fn func(c
 // It then resolves BUILDKITE_COMMIT when an agent access token is available.
 // Results recorded before an error stay on the attempt so the caller can
 // retry or tear down.
-func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remoteMirrorURL string) (retErr error) {
+func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remoteMirror remoteMirrorSource) (retErr error) {
 	span, spanCtx := tracetools.StartSpanFromContext(ctx, "repo-checkout", a.TracingBackend)
 	span.SetAttributes(
 		attribute.String("checkout.repo_name", redact.URLCredentials(a.Repository)),
@@ -86,15 +86,14 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 
-	speculative := newSpeculativeAttempt(a.resolveSpeculativePlan(ctx, previousAttempts, remoteMirrorURL))
+	speculative := newSpeculativeAttempt(a.resolveSpeculativePlan(ctx, previousAttempts, remoteMirror))
 	defer func() { a.emitRemoteMirrorTelemetry(span, speculative) }()
 
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.
 	ctx = spanCtx
 
-	// Reject append before any fetch (including the base branch or mirror) can
-	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	if a.Commit == "HEAD" && hasAppendFetchFlags(a.flags.fetch) {
+	// Reject append for HEAD checkouts that use FETCH_HEAD rather than a verified pin.
+	if a.usesFetchHead() && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 

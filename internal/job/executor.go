@@ -57,8 +57,8 @@ type Executor struct {
 	// Shell is the shell environment for the executor
 	shell *shell.Shell
 
-	// programStatus strips program status reports from stdout. Nil unless the
-	// program-status experiment is enabled.
+	// programStatus redacts program status reports in stdout.
+	// Nil unless ProgramStatusEnabled is set.
 	programStatus *process.ProgramStatusWriter
 
 	// canonicalRepository is the backend-supplied repository captured before
@@ -70,6 +70,10 @@ type Executor struct {
 
 	// Only a successful ancestry check sets this, not a skipped or unavailable check.
 	commitVerified bool
+
+	// The job's Git snapshot restore, which the save after checkout completes.
+	// Nil when no snapshot was restored or seeded.
+	gitSnapshot *gitSnapshot
 
 	// Whether keyscan should be skipped for the primary repository because its
 	// SSH URL is rewritten to HTTPS. Plugins and submodules still use SSHKeyscan.
@@ -173,24 +177,22 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	// they will be flushed at the end of each hook
 	preRedactedStdout, preRedactedLogger := e.setupRedactors(tempLog, environ, stdout, stderr)
 
-	// Report the job's phases and hooks as program status records, if the
-	// experiment and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
+	// Report the job's phases and hooks as program status records, if
+	// ProgramStatusEnabled and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
 	// own reports go on the logger stream, attached to the end of a log line
-	// so they never come before a section header. They never pass through the
-	// program status writer below, which wraps stdout, so they don't get a
-	// description line: the log already has a header for each of them.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) &&
+	// so they never come before a section header.
+	if e.ProgramStatusEnabled &&
 		programstatus.Enabled(environ.Get, term.IsTerminal(int(os.Stdout.Fd()))) {
 		t := &statusTrailer{w: preRedactedLogger.Writer}
 		preRedactedLogger.Writer = t // logger -> trailer -> redactor -> real stderr
 		e.status = newJobStatus(t, e.cancelCh)
 	}
 
-	// Describe OSC 7501 program status reports in the job log. This must
-	// happen before redaction: the report's message is base64-encoded, so
-	// the redactor can only find secrets in it once it has been decoded.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) {
-		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout) // shell -> program status -> redactor
+	// Redact the title and message of OSC 7501 program status reports. This
+	// must happen before redaction: the title and message are base64-encoded,
+	// so the log redactor can't see secrets in them.
+	if e.ProgramStatusEnabled {
+		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout, e.redactText) // shell -> program status -> redactor
 		preRedactedStdout = e.programStatus
 	}
 
@@ -1115,8 +1117,12 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 		e.shell.Commentf("Your pipeline environment has protected environment variables set. " +
 			"These can only be set via hooks, plugins or the agent configuration.")
 
-		for env := range strings.SplitSeq(ignored, ",") {
-			e.shell.Warningf("Ignored %s", env)
+		for name := range strings.SplitSeq(ignored, ",") {
+			if e.CheckoutOverrideMode == env.CheckoutOverrideLimited && env.IsCloneOrFetchFlags(name) {
+				e.shell.Warningf("Ignored %s: limited mode accepts --depth=N (N > 0), --filter=blob:none and --filter=tree:0 in any combination. Agent settings take precedence.", name)
+				continue
+			}
+			e.shell.Warningf("Ignored %s", name)
 		}
 
 		e.shell.Printf("^^^ +++")

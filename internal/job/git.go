@@ -50,6 +50,11 @@ const (
 	gitErrStrNotOurRef             = "not our ref"
 	gitErrStrOperationTooSlow      = "Operation too slow"
 	gitErrStrUnadvertisedObject    = "Server does not allow request for unadvertised object"
+
+	// Remote mirror refusals: Git asked for a credential with prompts
+	// disabled after a 401, or the server returned 403.
+	gitErrStrTerminalPromptsDisabled = "terminal prompts disabled"
+	gitErrStrForbidden               = "The requested URL returned error: 403"
 )
 
 var (
@@ -229,6 +234,10 @@ type gitFetchArgs struct {
 	// instead. Quoting the refspec first is not a fix — shellwords.QuoteBatch
 	// escapes neither quote character, so the round trip loses them on Windows.
 	LiteralRefSpecs []string
+
+	// ExtraEnv is extra environment for this command only, such as a remote
+	// mirror's credential header.
+	ExtraEnv *env.Environment
 }
 
 // newGitOperationRetrier sets the backoff for a single Git operation, not for
@@ -299,8 +308,15 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 		if args.HidePrompt {
 			runOpts = append(runOpts, shell.AlwaysHidePrompt())
 		}
+		extraEnv := args.ExtraEnv
 		if args.CLocale {
-			runOpts = append(runOpts, shell.WithExtraEnv(env.FromSlice([]string{"LC_ALL=C"})))
+			extraEnv = env.FromSlice([]string{"LC_ALL=C"})
+			if args.ExtraEnv != nil {
+				extraEnv.Merge(args.ExtraEnv)
+			}
+		}
+		if extraEnv != nil {
+			runOpts = append(runOpts, shell.WithExtraEnv(extraEnv))
 		}
 		if err := args.Shell.Command("git", commandArgs...).Run(ctx, runOpts...); err != nil {
 			// "fatal: [Cc]ouldn't find remote ref" happens when the remote ref does not exist (e.g. a branch that was deleted)

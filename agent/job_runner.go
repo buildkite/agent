@@ -165,6 +165,8 @@ type JobRunner struct {
 	// bootstrap environment because it did not match --allowed-repositories.
 	// createEnvironment runs before jobLogs exists, so Run emits the warning.
 	droppedRemoteMirrorURL string
+	// droppedRemoteMirrorFallback is what checkout uses instead.
+	droppedRemoteMirrorFallback string
 
 	// jobEnvError means the job env couldn't be normalized (case-colliding
 	// names on Windows). NewJobRunner runs before jobLogs exists, so Run
@@ -413,7 +415,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// only strict locks them (see IsCheckoutLockedForJobEnv). Within-job sources
 	// (hooks, plugins, the Job API) are governed separately and only strict locks
 	// them.
-	checkoutMode := r.conf.AgentConfiguration.CheckoutOverrideMode
+	checkoutMode := cmp.Or(r.conf.AgentConfiguration.CheckoutOverrideMode, envutil.CheckoutOverrideLimited)
 
 	protectedEnvPatterns, err := envutil.ProtectedEnvPatterns(r.conf.AgentConfiguration.ProtectedEnvironmentVariables, r.conf.AgentConfiguration.ProtectDangerousGitEnvironmentVariables)
 	if err != nil {
@@ -482,6 +484,27 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	})
 	env["BUILDKITE_ALLOWED_REPOSITORIES"] = strings.Join(allowedRepositories, ",")
 
+	r.droppedRemoteMirrorFallback = "canonical repository"
+	if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		// Like the repository allowlist, the Git accelerator is operator
+		// config, not job input. Set it even when empty to override the
+		// agent's own env. Without the experiment, bootstrap ignores both.
+		maps.DeleteFunc(env, func(name, _ string) bool {
+			return strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_URL") ||
+				strings.EqualFold(name, "BUILDKITE_GIT_ACCELERATOR_HOSTS")
+		})
+		acceleratorURL, hosts := r.conf.AgentConfiguration.GitAcceleratorURL, r.conf.AgentConfiguration.GitAcceleratorHosts
+		env["BUILDKITE_GIT_ACCELERATOR_URL"] = acceleratorURL
+		env["BUILDKITE_GIT_ACCELERATOR_HOSTS"] = strings.Join(hosts, ",")
+		// A hook could still change BUILDKITE_REPO; bootstrap logs the
+		// source checkout actually used.
+		managedCredentials := env["BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS"] == "true" ||
+			env["BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS"] == "true"
+		if acceleratorURL != "" && job.GitAcceleratorMapsRepository(acceleratorURL, hosts, env["BUILDKITE_REPO"], managedCredentials) {
+			r.droppedRemoteMirrorFallback = "Git accelerator"
+		}
+	}
+
 	// When in KubernetesExec mode, filter out the Kubernetes plugin,
 	// since it's not a real plugin. agent-stack-k8s reads it but we have no
 	// need for it. Supplying it when not using agent-stack-k8s is a mistake
@@ -532,16 +555,22 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 		}
 	}
 
-	// For some checkout env vars, we allow the Job env (if present) to have
-	// higher precedence than the agent configuration, unless the checkout-override
-	// mode locks them. Only checkout-scoped vars are passed here.
-	setCheckoutEnv := func(name, value string) {
-		if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
-			if _, exists := env[name]; exists {
+	// Apply checkout policy to the initial job environment from the backend.
+	// Hooks, plugins and the Job API can change the environment later under
+	// separate rules.
+	setCheckoutEnv := func(name, agentValue string) {
+		if backendValue, exists := env[name]; exists {
+			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
+			if checkoutMode == envutil.CheckoutOverrideLimited {
+				if mergedValue, accepted := mergeLimitedOverride(name, agentValue, backendValue); accepted {
+					env[name] = mergedValue
+					return
+				}
+			}
 		}
-		setEnv(name, value)
+		setEnv(name, agentValue)
 	}
 
 	// Write out the job environment to file:
@@ -565,6 +594,8 @@ BUILDKITE_GIT_CLONE_MIRROR_FLAGS
 BUILDKITE_GIT_MIRROR_CHECKOUT_MODE
 BUILDKITE_GIT_FETCH_FLAGS
 BUILDKITE_GIT_MIRRORS_LOCK_TIMEOUT
+BUILDKITE_GIT_ACCELERATOR_URL
+BUILDKITE_GIT_ACCELERATOR_HOSTS
 BUILDKITE_GIT_MIRRORS_PATH
 BUILDKITE_GIT_MIRRORS_SKIP_UPDATE
 BUILDKITE_GIT_MIRRORS_LFS_CACHE
@@ -577,6 +608,7 @@ BUILDKITE_CANCEL_CLEANUP_TIMEOUT
 BUILDKITE_COMMAND_EVAL
 BUILDKITE_LOCAL_HOOKS_ENABLED
 BUILDKITE_PLUGINS_ENABLED
+BUILDKITE_PROGRAM_STATUS_ENABLED
 BUILDKITE_REDACTED_VARS
 BUILDKITE_SHELL
 BUILDKITE_HOOKS_SHELL
@@ -706,11 +738,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	// silent, side the agent stays quiet and historically let pipeline/step env
 	// decide. Only strict closes that silent side, emitting the agent value
 	// unconditionally so a job can't reintroduce a setting the agent left at its
-	// default. from-job and none keep the historical conditional emit;
-	// setCheckoutEnv then decides precedence against backend job env: from-job keeps
-	// agent config authoritative on the emitted side, none lets job env win. The
-	// checkout flags above are agent-authoritative in both from-job and strict (they
-	// were always emitted), so only these five differ by mode here.
+	// default. On the emitted side, only none lets the job value win.
 	if checkoutMode == envutil.CheckoutOverrideStrict {
 		setEnv("BUILDKITE_GIT_SUBMODULES", fmt.Sprint(r.conf.AgentConfiguration.GitSubmodules))
 		setEnv("BUILDKITE_SKIP_CHECKOUT", fmt.Sprint(r.conf.AgentConfiguration.SkipCheckout))
@@ -751,6 +779,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		setEnv("BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH", "true")
 	}
 	setEnv("BUILDKITE_LOCAL_HOOKS_ENABLED", fmt.Sprint(r.conf.AgentConfiguration.LocalHooksEnabled))
+	setEnv("BUILDKITE_PROGRAM_STATUS_ENABLED", fmt.Sprint(r.conf.AgentConfiguration.ProgramStatusEnabled))
 
 	setCheckoutEnv("BUILDKITE_GIT_CHECKOUT_FLAGS", r.conf.AgentConfiguration.GitCheckoutFlags)
 	setCheckoutEnv("BUILDKITE_GIT_CLONE_FLAGS", r.conf.AgentConfiguration.GitCloneFlags)
@@ -771,7 +800,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	// Tools such as the Buildkite CLI (bk) don't send program status reports
 	// when BUILDKITE or CI are set, unless BUILDKITE_PROGRAM_STATUS turns them
 	// on. A job can still set it to false to turn them off.
-	if _, ok := env["BUILDKITE_PROGRAM_STATUS"]; !ok && experiments.IsEnabled(ctx, experiments.ProgramStatus) {
+	if _, ok := env["BUILDKITE_PROGRAM_STATUS"]; !ok && r.conf.AgentConfiguration.ProgramStatusEnabled {
 		env["BUILDKITE_PROGRAM_STATUS"] = "true"
 	}
 

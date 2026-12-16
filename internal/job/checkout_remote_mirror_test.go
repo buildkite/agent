@@ -409,6 +409,27 @@ func TestRemoteMirrorTelemetrySchema(t *testing.T) {
 			wantLogContains: []string{"outcome=skipped site=on-host-mirror skip_reason=origin-clonekit url=https://mirror.example/acme/widgets.git"},
 		},
 		{
+			name: "Git accelerator refused",
+			plan: speculativePlan{remoteMirror: remoteMirrorTarget{
+				site:        remoteMirrorSiteFreshClone,
+				url:         "https://cache.example.com/github.com/acme/widgets.git",
+				accelerator: &gitAccelerator{},
+			}},
+			result: remoteMirrorResult{
+				outcome:     remoteMirrorOutcomeError,
+				credentials: remoteMirrorCredentialsSent,
+				refusal:     remoteMirrorRefusalAuth,
+			},
+			wantAttrs: map[string]string{
+				"git.remote_mirror.outcome":     "error",
+				"git.remote_mirror.site":        "fresh-clone",
+				"git.remote_mirror.source":      "git-accelerator",
+				"git.remote_mirror.credentials": "sent",
+				"git.remote_mirror.error":       "auth",
+			},
+			wantLogContains: []string{"outcome=error site=fresh-clone source=git-accelerator credentials=sent error=auth url=https://cache.example.com/github.com/acme/widgets.git"},
+		},
+		{
 			name: "hit with duration",
 			plan: speculativePlan{remoteMirror: remoteMirrorTarget{
 				site: remoteMirrorSiteExistingCheckout,
@@ -548,7 +569,10 @@ func TestFormatDebugEnvironmentVariableRedactsRepositoryCredentials(t *testing.T
 func TestRemoteMirrorBulkGitFlags(t *testing.T) {
 	t.Parallel()
 
-	flags := remoteMirrorBulkGitFlags(t.Context())
+	flags, extraEnv := remoteMirrorTarget{url: "https://mirror.example/repo.git"}.bulkGitFlags(t.Context(), nil, &remoteMirrorResult{})
+	if extraEnv != nil {
+		t.Errorf("bulkGitFlags() extra env = %v, want none for a backend-provided mirror", extraEnv.ToSlice())
+	}
 	joined := strings.Join(flags, "\n")
 	for _, want := range []string{
 		"http.lowSpeedLimit=1000",
@@ -556,7 +580,7 @@ func TestRemoteMirrorBulkGitFlags(t *testing.T) {
 		"protocol.version=2",
 	} {
 		if !strings.Contains(joined, want) {
-			t.Errorf("remoteMirrorBulkGitFlags() = %q, want %q", flags, want)
+			t.Errorf("bulkGitFlags() = %q, want %q", flags, want)
 		}
 	}
 }

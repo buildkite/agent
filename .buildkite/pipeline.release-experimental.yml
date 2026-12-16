@@ -1,6 +1,4 @@
 steps:
-  - wait
-
   - name: ":s3: Publish Edge Binaries"
     command: ".buildkite/steps/publish-to-s3.sh"
     env:

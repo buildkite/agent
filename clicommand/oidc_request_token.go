@@ -151,29 +151,16 @@ var OIDCRequestTokenCommand = &cli.Command{
 			roko.WithMaxAttempts(maxAttempts),
 			roko.WithStrategy(roko.Exponential(backoffSeconds*time.Second, 0)),
 		)
-		token, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.OIDCToken, error) {
-			req := &api.OIDCTokenRequest{
-				Job:            cfg.Job,
-				Audience:       cfg.Audience,
-				Lifetime:       cfg.Lifetime,
-				Claims:         cfg.Claims,
-				AWSSessionTags: cfg.AWSSessionTags,
-				SubjectClaim:   cfg.SubjectClaim,
-			}
-
-			token, resp, err := client.OIDCToken(ctx, req)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return nil, err
-			}
-			if err != nil {
-				if resp != nil {
-					if delay, parseErr := time.ParseDuration(resp.Header.Get("Retry-After") + "s"); parseErr == nil && delay >= 0 {
-						r.SetNextInterval(delay)
-					}
-				}
-				l.Warnf("%s (%s)", err, r)
-			}
-			return token, err
+		req := &api.OIDCTokenRequest{
+			Job:            cfg.Job,
+			Audience:       cfg.Audience,
+			Lifetime:       cfg.Lifetime,
+			Claims:         cfg.Claims,
+			AWSSessionTags: cfg.AWSSessionTags,
+			SubjectClaim:   cfg.SubjectClaim,
+		}
+		token, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.OIDCToken, *api.Response, error) {
+			return client.OIDCToken(ctx, req)
 		})
 		if err != nil {
 			if len(cfg.Audience) > 0 {
