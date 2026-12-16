@@ -22,6 +22,7 @@ var commandConfigPairs = []configCommandPair{
 	{Config: AgentResumeConfig{}, Command: AgentResumeCommand},
 	{Config: AnnotateConfig{}, Command: AnnotateCommand},
 	{Config: AnnotationRemoveConfig{}, Command: AnnotationRemoveCommand},
+	{Config: APIRequestTokenConfig{}, Command: APIRequestTokenCommand},
 	{Config: ArtifactDownloadConfig{}, Command: ArtifactDownloadCommand},
 	{Config: ArtifactSearchConfig{}, Command: ArtifactSearchCommand},
 	{Config: ArtifactShasumConfig{}, Command: ArtifactShasumCommand},

@@ -162,12 +162,12 @@ func TestScrubTokenFromEnviron(t *testing.T) {
 func TestResolveRegistrationToken_Plain(t *testing.T) {
 	t.Parallel()
 
-	got, err := resolveRegistrationToken("bkt_llamas")
+	got, err := resolveToken("bkt_llamas")
 	if err != nil {
-		t.Fatalf("resolveRegistrationToken(bkt_llamas) error = %v", err)
+		t.Fatalf("resolveToken(bkt_llamas) error = %v", err)
 	}
 	if want := "bkt_llamas"; got != want {
-		t.Errorf("resolveRegistrationToken(bkt_llamas) = %q, want %q", got, want)
+		t.Errorf("resolveToken(bkt_llamas) = %q, want %q", got, want)
 	}
 }
 
@@ -179,20 +179,20 @@ func TestResolveRegistrationToken_File(t *testing.T) {
 		t.Fatalf("os.WriteFile(%q) = %v", path, err)
 	}
 
-	got, err := resolveRegistrationToken("file://" + path)
+	got, err := resolveToken("file://" + path)
 	if err != nil {
-		t.Fatalf("resolveRegistrationToken(file://%s) error = %v", path, err)
+		t.Fatalf("resolveToken(file://%s) error = %v", path, err)
 	}
 	if want := "bkt_llamas"; got != want {
-		t.Errorf("resolveRegistrationToken(file://%s) = %q, want %q", path, got, want)
+		t.Errorf("resolveToken(file://%s) = %q, want %q", path, got, want)
 	}
 }
 
 func TestResolveRegistrationToken_FileMissing(t *testing.T) {
 	t.Parallel()
 
-	if _, err := resolveRegistrationToken("file:///nonexistent/token"); err == nil {
-		t.Error("resolveRegistrationToken(file:///nonexistent/token) error = nil, want error")
+	if _, err := resolveToken("file:///nonexistent/token"); err == nil {
+		t.Error("resolveToken(file:///nonexistent/token) error = nil, want error")
 	}
 }
 
@@ -210,7 +210,7 @@ func TestResolveRegistrationToken_FD(t *testing.T) {
 		t.Fatalf("w.Close() = %v", err)
 	}
 
-	// resolveRegistrationToken takes ownership of (and closes) the descriptor
+	// resolveToken takes ownership of (and closes) the descriptor
 	// it's given, so pass it a duplicate. Passing r.Fd() directly would close
 	// r's descriptor out from under it, and r's own close (or finalizer) would
 	// then close whatever reused that number. On Windows that can be one of the
@@ -220,19 +220,19 @@ func TestResolveRegistrationToken_FD(t *testing.T) {
 		t.Fatalf("r.Close() = %v", err)
 	}
 
-	got, err := resolveRegistrationToken("fd://" + strconv.FormatUint(uint64(fd), 10))
+	got, err := resolveToken("fd://" + strconv.FormatUint(uint64(fd), 10))
 	if err != nil {
-		t.Fatalf("resolveRegistrationToken(fd://) error = %v", err)
+		t.Fatalf("resolveToken(fd://) error = %v", err)
 	}
 	if want := "bkt_llamas"; got != want {
-		t.Errorf("resolveRegistrationToken(fd://) = %q, want %q", got, want)
+		t.Errorf("resolveToken(fd://) = %q, want %q", got, want)
 	}
 }
 
 func TestResolveRegistrationToken_BadFD(t *testing.T) {
 	t.Parallel()
 
-	if _, err := resolveRegistrationToken("fd://not-a-number"); err == nil {
-		t.Error("resolveRegistrationToken(fd://not-a-number) error = nil, want error")
+	if _, err := resolveToken("fd://not-a-number"); err == nil {
+		t.Error("resolveToken(fd://not-a-number) error = nil, want error")
 	}
 }
