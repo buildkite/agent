@@ -884,6 +884,10 @@ var AgentStartCommand = &cli.Command{
 		))
 		defer done()
 
+		if configFile != nil {
+			l.WithFields(logger.StringField("path", configFile.LoadedPath)).Infof("Configuration loaded")
+		}
+
 		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
 		durationSet := c.IsSet("start-paused-timeout-in-minutes")
 		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
@@ -1309,10 +1313,6 @@ var AgentStartCommand = &cli.Command{
 		l.Noticef("Starting buildkite-agent v%s with PID: %s", version.Version(), strconv.Itoa(os.Getpid()))
 		l.Noticef("The agent source code can be found here: https://github.com/buildkite/agent")
 		l.Noticef("For questions and support, email us at: hello@buildkite.com")
-
-		if agentConf.ConfigPath != "" {
-			l.WithFields(logger.StringField(`path`, agentConf.ConfigPath)).Infof("Configuration loaded")
-		}
 
 		l.Debugf("Bootstrap command: %s", agentConf.BootstrapScript)
 		l.Debugf("Build path: %s", agentConf.BuildPath)
