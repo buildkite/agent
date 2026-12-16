@@ -23,7 +23,7 @@ import (
 //
 // On Unix, when a plaintext token is detected in the command line or
 // environment, the agent re-execs itself with the token passed over a pipe as
-// fd://N instead (see reexecToScrubToken), which replaces the
+// fd://N instead (see reexecToScrubRegistrationToken), which replaces the
 // exec-time cmdline and environ with token-free versions.
 
 const registrationTokenEnvVar = "BUILDKITE_AGENT_TOKEN"
@@ -76,52 +76,43 @@ func resolveToken(token string) (string, error) {
 	}
 }
 
-// tokenFromArgs scans command line arguments for the given flag (-flag/--flag,
-// space- or =-separated) and returns its value. If the flag appears multiple
-// times, the last value wins, matching flag parsing behaviour.
-func tokenFromArgs(args []string, flag string) (token string, found bool) {
-	shortFlag := "-" + flag
-	longFlag := "--" + flag
-	shortEq := shortFlag + "="
-	longEq := longFlag + "="
-
+// registrationTokenFromArgs scans command line arguments for the registration
+// token flag (-token/--token, space- or =-separated) and returns its value.
+// If the flag appears multiple times, the last value wins, matching flag
+// parsing behaviour.
+func registrationTokenFromArgs(args []string) (token string, found bool) {
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
-		case arg == shortFlag || arg == longFlag:
+		case arg == "-token" || arg == "--token":
 			if i+1 < len(args) {
 				token, found = args[i+1], true
 				i++
 			}
-		case strings.HasPrefix(arg, shortEq):
-			token, found = strings.TrimPrefix(arg, shortEq), true
-		case strings.HasPrefix(arg, longEq):
-			token, found = strings.TrimPrefix(arg, longEq), true
+		case strings.HasPrefix(arg, "-token="):
+			token, found = strings.TrimPrefix(arg, "-token="), true
+		case strings.HasPrefix(arg, "--token="):
+			token, found = strings.TrimPrefix(arg, "--token="), true
 		}
 	}
 	return token, found
 }
 
-// replaceTokenInArgs returns a copy of args with the value of every matching
-// flag replaced with the given replacement.
-func replaceTokenInArgs(args []string, flag, replacement string) []string {
-	shortFlag := "-" + flag
-	longFlag := "--" + flag
-	shortEq := shortFlag + "="
-	longEq := longFlag + "="
-
+// replaceTokenInArgs returns a copy of args with the value of every
+// registration token flag replaced with the given replacement.
+func replaceTokenInArgs(args []string, replacement string) []string {
 	out := make([]string, 0, len(args))
 	for i := 0; i < len(args); i++ {
 		switch arg := args[i]; {
-		case arg == shortFlag || arg == longFlag:
+		case arg == "-token" || arg == "--token":
 			out = append(out, arg)
 			if i+1 < len(args) {
 				out = append(out, replacement)
 				i++
 			}
-		case strings.HasPrefix(arg, shortEq):
-			out = append(out, shortEq+replacement)
-		case strings.HasPrefix(arg, longEq):
-			out = append(out, longEq+replacement)
+		case strings.HasPrefix(arg, "-token="):
+			out = append(out, "-token="+replacement)
+		case strings.HasPrefix(arg, "--token="):
+			out = append(out, "--token="+replacement)
 		default:
 			out = append(out, arg)
 		}
@@ -130,12 +121,11 @@ func replaceTokenInArgs(args []string, flag, replacement string) []string {
 }
 
 // scrubTokenFromEnviron returns a copy of environ (in "KEY=value" form) with
-// any entries for envVar removed.
-func scrubTokenFromEnviron(environ []string, envVar string) []string {
-	prefix := envVar + "="
+// any BUILDKITE_AGENT_TOKEN entries removed.
+func scrubTokenFromEnviron(environ []string) []string {
 	out := make([]string, 0, len(environ))
 	for _, kv := range environ {
-		if strings.HasPrefix(kv, prefix) {
+		if strings.HasPrefix(kv, registrationTokenEnvVar+"=") {
 			continue
 		}
 		out = append(out, kv)
