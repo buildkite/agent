@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/buildkite/agent/v4/internal/cache/configuration"
 )
 
 // Anchor identifies where a mapping's stored paths are re-resolved at restore time.
@@ -24,7 +26,8 @@ const (
 // Mapping describes how one configured target path maps into an archive: a
 // numbered namespace ("_0", "_1", ...) whose entries are relative to the anchor.
 type Mapping struct {
-	// Path is the target path exactly as configured.
+	// Path is the target path exactly as configured, before environment
+	// variables are expanded.
 	Path string
 	// Namespace is the archive prefix that isolates this mapping's entries ("_0").
 	Namespace string
@@ -57,35 +60,50 @@ func homeDir() (string, error) {
 	return filepath.Clean(home), nil
 }
 
-// workingDir returns the cleaned working directory.
-func workingDir() (string, error) {
-	cwd, err := os.Getwd()
-	if err != nil {
-		return "", fmt.Errorf("failed to get working directory: %w", err)
+// workingDir returns dir, the absolute directory relative target paths resolve
+// against, cleaned.
+func workingDir(dir string) (string, error) {
+	if !filepath.IsAbs(dir) {
+		return "", fmt.Errorf("working directory %q is not absolute", dir)
 	}
-	return filepath.Clean(cwd), nil
+	return filepath.Clean(dir), nil
 }
 
-// PathsToMappings resolves each configured target path into a Mapping.
-func PathsToMappings(paths []string) ([]Mapping, error) {
+// PathsToMappings resolves each configured target path into a Mapping, with
+// relative paths resolved against dir.
+func PathsToMappings(paths []string, dir string) ([]Mapping, error) {
 	home, err := homeDir()
 	if err != nil {
 		return nil, err
 	}
 
-	cwd, err := workingDir()
+	cwd, err := workingDir(dir)
 	if err != nil {
 		return nil, err
 	}
 
 	mappings := make([]Mapping, 0, len(paths))
 	for i, path := range paths {
-		anchor, base, resolved := classifyAndResolvePath(path, home, cwd)
+		expanded, err := configuration.ExpandEnv(path, nil)
+		if err != nil {
+			return nil, err
+		}
+		anchor, base, resolved := classifyAndResolvePath(expanded, home, cwd)
 		// A target can't be a bare volume/filesystem root ("/", "C:\", or a UNC
 		// share "\\server\share"). resolved may drop the trailing separator that
 		// base (the volume root) keeps — notably for UNC — so compare cleaned.
 		if isRootAnchor(anchor) && filepath.Clean(resolved) == filepath.Clean(base) {
 			return nil, fmt.Errorf("cannot cache the volume/filesystem root %q", resolved)
+		}
+		if template := templateAnchor(path); template != "" {
+			anchor = template
+			base, err = ResolveConfigPath(anchor, dir)
+			if err != nil {
+				return nil, err
+			}
+			if !isUnder(resolved, base) {
+				return nil, fmt.Errorf("target %q escapes its anchor %q", path, anchor)
+			}
 		}
 		mappings = append(mappings, Mapping{
 			Path:      path,
@@ -97,6 +115,21 @@ func PathsToMappings(paths []string) ([]Mapping, error) {
 	}
 
 	return mappings, nil
+}
+
+// templateAnchor keeps the prefix through the last component with a variable.
+// For ${MISE_DATA_DIR}/installs/go, the archive stores installs/go under ${MISE_DATA_DIR}.
+func templateAnchor(path string) string {
+	i := strings.LastIndex(path, "${")
+	if i < 0 {
+		return ""
+	}
+	for j := i; j < len(path); j++ {
+		if os.IsPathSeparator(path[j]) {
+			return path[:j]
+		}
+	}
+	return path
 }
 
 // classifyAndResolvePath determines a configured path's anchor, the absolute
@@ -133,14 +166,15 @@ func isRootAnchor(anchor string) bool {
 }
 
 // resolveAnchor returns the absolute base directory an anchor expands to in the
-// current environment. It is the inverse of the anchor classification done in
-// PathsToMappings and is used at restore time to re-root a stored entry.
-func resolveAnchor(anchor string) (string, error) {
+// current environment, with AnchorCWD expanding to dir. It is the inverse of the
+// anchor classification done in PathsToMappings and is used at restore time to
+// re-root a stored entry.
+func resolveAnchor(anchor, dir string) (string, error) {
 	switch {
 	case anchor == AnchorHome:
 		return homeDir()
 	case anchor == AnchorCWD:
-		return workingDir()
+		return workingDir(dir)
 	case isRootAnchor(anchor):
 		// A volume/filesystem root ("/" or "C:\") is already an absolute base.
 		return anchor, nil
@@ -150,16 +184,19 @@ func resolveAnchor(anchor string) (string, error) {
 }
 
 // ResolveConfigPath normalises a configured target path to the absolute,
-// cleaned path it refers to on this machine, using the same classification as
-// PathsToMappings.
-func ResolveConfigPath(path string) (string, error) {
+// cleaned path it refers to on this machine, using the same expansion and
+// classification as PathsToMappings, with relative paths resolved against dir.
+func ResolveConfigPath(path, dir string) (string, error) {
+	path, err := configuration.ExpandEnv(path, nil)
+	if err != nil {
+		return "", err
+	}
 	var home, cwd string
-	var err error
 	switch {
 	case path == "~" || strings.HasPrefix(path, "~/"):
 		home, err = homeDir()
 	case !filepath.IsAbs(path):
-		cwd, err = workingDir()
+		cwd, err = workingDir(dir)
 	}
 	if err != nil {
 		return "", fmt.Errorf("failed to resolve config path %q: %w", path, err)

@@ -3,6 +3,7 @@ package clicommand
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strconv"
 	"strings"
@@ -66,7 +67,25 @@ to the working directory and hashed together into one digest:
           - { agent: arch }
           - { checksum: [package-lock.json, "patches/*.patch"] }
         target_paths:
-          - node_modules`
+          - node_modules
+
+target_paths can name environment variables as ${VAR}. Entries are addressed
+by the paths as written, not as expanded, so a cache saved where GOMODCACHE is
+/buildkite/builds/agent-1/go/pkg/mod restores on an agent where it points
+somewhere else. An unset or empty variable causes a cache error. By default the
+agent warns and continues; with --cache-fail-on-error the command fails.
+
+    caches:
+      - name: go_modules
+        cache_key:
+          - go_modules
+          - { checksum: [go.mod, go.sum] }
+        target_paths:
+          - ${GOMODCACHE}
+
+A $ not followed by { is literal. A ${ that isn't a well-formed ${VAR} is a
+configuration error. Checksum patterns are not expanded; they stay relative to
+the working directory.`
 
 type CacheSaveConfig struct {
 	GlobalConfig
@@ -108,10 +127,16 @@ var CacheSaveCommand = &cli.Command{
 			return err
 		}
 
+		dir, err := os.Getwd()
+		if err != nil {
+			return err
+		}
+
 		// Build cache configuration
 		cacheCfg := cache.Config{
 			Registry:        cfg.Registry,
 			BucketURL:       cfg.BucketURL,
+			Dir:             dir,
 			CacheConfigFile: cacheConfigFile,
 			Names:           cfg.Names,
 			Concurrency:     cfg.Concurrency,

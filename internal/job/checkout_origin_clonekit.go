@@ -91,27 +91,50 @@ func seedOriginCloneKit(ctx context.Context, sh *shell.Shell, source, repository
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	stage = "manifest"
 	t := time.Now()
-	m, err := fetchCloneKitManifest(ctx, client, source+"/clone-kit", username, password)
+	m, err := fetchCloneKitManifest(ctx, client, source+"/clone-kit", func(req *http.Request) {
+		req.SetBasicAuth(username, password)
+	})
 	span.SetAttributes(attribute.Float64("manifest_seconds", time.Since(t).Seconds()))
 	if err != nil {
 		return stage, err
 	}
-	stage = "prepare"
+	if stage, err := prepareCloneKitSeed(ctx, sh, client, m, staging); err != nil {
+		return stage, err
+	}
+	stage = "publish"
+	for _, config := range [][2]string{{"remote.origin.url", repository}, {"remote.origin.fetch", "+refs/*:refs/*"}, {"remote.origin.mirror", "true"}, {"remote.origin.tagOpt", "--no-tags"}} {
+		if err := cloneKitGit(ctx, sh, "--git-dir", staging, "config", config[0], config[1]); err != nil {
+			return stage, err
+		}
+	}
+	return stage, nil
+}
+
+// cloneKitGit runs a seed Git command quietly. Its error never includes the
+// command's output, which may contain URLs or credentials.
+func cloneKitGit(ctx context.Context, sh *shell.Shell, args ...string) error {
+	if _, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false)); err != nil {
+		return errors.New("seed git operation failed")
+	}
+	return nil
+}
+
+// prepareCloneKitSeed creates staging and builds a verified bare repository
+// there from the manifest's pack, anchoring the tip commit. It returns the
+// last telemetry stage and a URL- and credential-free error, if any, and
+// records timings on the span in ctx. The caller owns staging cleanup and
+// decides what to do with the seed.
+func prepareCloneKitSeed(ctx context.Context, sh *shell.Shell, client *http.Client, m *cloneKitManifest, staging string) (string, error) {
+	span := trace.SpanFromContext(ctx)
+	stage := "prepare"
 	if err := os.Mkdir(staging, 0o777); err != nil {
 		return stage, errors.New("create staging failed")
 	}
-	runGit := func(args ...string) error {
-		_, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, shell.AlwaysHidePrompt(), shell.ShowStderr(false))
-		if err != nil {
-			return errors.New("seed git operation failed")
-		}
-		return nil
-	}
-	if err := runGit("init", "--bare", "--object-format=sha1", "--initial-branch=main", staging); err != nil {
+	if err := cloneKitGit(ctx, sh, "init", "--bare", "--object-format=sha1", "--initial-branch=main", staging); err != nil {
 		return stage, err
 	}
 	stage = "download"
-	t = time.Now()
+	t := time.Now()
 	g, downloadCtx := errgroup.WithContext(ctx)
 	var bytes int64
 	for _, file := range m.Files {
@@ -146,22 +169,16 @@ func seedOriginCloneKit(ctx context.Context, sh *shell.Shell, source, repository
 			return stage, errors.New("install pack data failed")
 		}
 	}
-	if err := runGit("--git-dir", staging, "cat-file", "-e", m.TipCommit+"^{commit}"); err != nil {
+	if err := cloneKitGit(ctx, sh, "--git-dir", staging, "cat-file", "-e", m.TipCommit+"^{commit}"); err != nil {
 		return stage, err
 	}
-	if err := runGit("--git-dir", staging, "fsck", "--connectivity-only", "--no-dangling", m.TipCommit); err != nil {
+	if err := cloneKitGit(ctx, sh, "--git-dir", staging, "fsck", "--connectivity-only", "--no-dangling", m.TipCommit); err != nil {
 		return stage, err
 	}
-	if err := runGit("--git-dir", staging, "update-ref", cloneKitAnchor, m.TipCommit); err != nil {
+	if err := cloneKitGit(ctx, sh, "--git-dir", staging, "update-ref", cloneKitAnchor, m.TipCommit); err != nil {
 		return stage, err
 	}
 	span.SetAttributes(attribute.Float64("verify_seconds", time.Since(t).Seconds()))
-	stage = "publish"
-	for _, config := range [][2]string{{"remote.origin.url", repository}, {"remote.origin.fetch", "+refs/*:refs/*"}, {"remote.origin.mirror", "true"}, {"remote.origin.tagOpt", "--no-tags"}} {
-		if err := runGit("--git-dir", staging, "config", config[0], config[1]); err != nil {
-			return stage, err
-		}
-	}
 	return stage, nil
 }
 
@@ -187,12 +204,13 @@ type cloneKitManifest struct {
 	packID     string
 }
 
-func fetchCloneKitManifest(ctx context.Context, client *http.Client, endpoint, username, password string) (*cloneKitManifest, error) {
+// fetchCloneKitManifest calls authorize to add credentials to the request.
+func fetchCloneKitManifest(ctx context.Context, client *http.Client, endpoint string, authorize func(*http.Request)) (*cloneKitManifest, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return nil, errors.New("invalid manifest request")
 	}
-	req.SetBasicAuth(username, password)
+	authorize(req)
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, errors.New("manifest request failed")

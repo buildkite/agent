@@ -1,6 +1,4 @@
 steps:
-  - wait
-
   - name: ":s3: Upload Unstable Binaries to S3"
     command: ".buildkite/steps/publish-to-s3.sh"
     env:
@@ -31,6 +29,7 @@ steps:
             - "/yum.buildkite.com"
 
   - name: ":octocat: :rocket: Create Github Release (if necessary)"
+    key: github-release
     command: ".buildkite/steps/github-release.sh"
     env:
       CODENAME: "unstable"
@@ -115,9 +114,8 @@ steps:
             - with: { registry: "packages.buildkite.com" }
               soft_fail: true
 
-  - wait
-
   - name: ":beer: Publish Unstable Homebrew Package"
+    depends_on: github-release
     command: ".buildkite/steps/release-homebrew.sh"
     artifact_paths: "pkg/*.rb;pkg/*.json"
     env:

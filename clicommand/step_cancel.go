@@ -93,26 +93,17 @@ func cancelStep(ctx context.Context, cfg StepCancelConfig, l logger.Logger) erro
 	}
 
 	// Post the change
-	if err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(10),
 		roko.WithStrategy(roko.Constant(5*time.Second)),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
-		// Attempt to cancel the step
-		stepCancelResponse, resp, err := client.StepCancel(ctx, cfg.StepOrKey, cancel)
-
-		if api.BreakOnNonRetryable(r, resp, err) {
-			return err
-		}
-		if err != nil {
-			l.Warnf("%s (%s)", err, r)
-			return err
-		}
-
-		l.Infof("Successfully cancelled step: %s", stepCancelResponse.UUID)
-		return nil
-	}); err != nil {
+	)
+	stepCancelResponse, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.StepCancelResponse, *api.Response, error) {
+		return client.StepCancel(ctx, cfg.StepOrKey, cancel)
+	})
+	if err != nil {
 		return fmt.Errorf("failed to cancel step: %w", err)
 	}
 
+	l.Infof("Successfully cancelled step: %s", stepCancelResponse.UUID)
 	return nil
 }

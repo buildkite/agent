@@ -73,15 +73,8 @@ var MetaDataKeysCommand = &cli.Command{
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.Constant(5*time.Second)),
 		)
-		keys, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) ([]string, error) {
-			keys, resp, err := client.MetaDataKeys(ctx, scope, id)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return keys, err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-			}
-			return keys, err
+		keys, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) ([]string, *api.Response, error) {
+			return client.MetaDataKeys(ctx, scope, id)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to find meta-data keys: %w", err)

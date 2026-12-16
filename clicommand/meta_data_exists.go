@@ -74,16 +74,8 @@ var MetaDataExistsCommand = &cli.Command{
 			roko.WithMaxAttempts(10),
 			roko.WithStrategy(roko.Constant(5*time.Second)),
 		)
-		exists, err := roko.DoFunc(ctx, r, func(r *roko.Retrier) (*api.MetaDataExists, error) {
-			exists, resp, err := client.ExistsMetaData(ctx, scope, id, cfg.Key)
-			if api.BreakOnNonRetryable(r, resp, err) {
-				return nil, err
-			}
-			if err != nil {
-				l.Warnf("%s (%s)", err, r)
-				return nil, err
-			}
-			return exists, nil
+		exists, _, err := api.Retry(ctx, r, l.Warnf, func(ctx context.Context) (*api.MetaDataExists, *api.Response, error) {
+			return client.ExistsMetaData(ctx, scope, id, cfg.Key)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to see if meta-data exists: %w", err)

@@ -30,7 +30,7 @@ func TestPathsToMappings(t *testing.T) {
 		filepath.Join(home, ".go-build"),
 	}
 
-	mappings, err := PathsToMappings(paths)
+	mappings, err := PathsToMappings(paths, cwd)
 	if err != nil {
 		t.Fatalf("PathsToMappings: %v", err)
 	}
@@ -90,7 +90,7 @@ func TestResolveConfigPath(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			result, err := ResolveConfigPath(tt.path)
+			result, err := ResolveConfigPath(tt.path, cwd)
 			if err != nil {
 				t.Fatalf("ResolveConfigPath: %v", err)
 			}

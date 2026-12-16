@@ -25,6 +25,14 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	{
+		Name:     "api",
+		Category: categoryJobCommands,
+		Usage:    "Interact with the Buildkite API",
+		Commands: []*cli.Command{
+			APIRequestTokenCommand,
+		},
+	},
+	{
 		Name:     "artifact",
 		Category: categoryJobCommands,
 		Usage:    "Upload/download artifacts from Buildkite jobs",
@@ -34,6 +42,13 @@ var BuildkiteAgentCommands = []*cli.Command{
 			ArtifactSearchCommand,
 			ArtifactShasumCommand,
 		},
+	},
+	{
+		Name:     "bazel",
+		Category: categoryJobCommands,
+		Usage:    "Configure Bazel on Buildkite hosted agents (preview)",
+		Hidden:   true,
+		Commands: []*cli.Command{BazelSetupCommand},
 	},
 	{
 		Name:     "build",

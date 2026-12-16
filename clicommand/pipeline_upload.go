@@ -104,6 +104,8 @@ type PipelineUploadConfig struct {
 	SigningAWSKMSKey string `cli:"signing-aws-kms-key"`
 	SigningGCPKMSKey string `cli:"signing-gcp-kms-key"`
 	DebugSigning     bool   `cli:"debug-signing"`
+
+	DisableWarningsFor []string `cli:"disable-warnings-for" normalize:"list"`
 }
 
 var PipelineUploadCommand = &cli.Command{
@@ -197,6 +199,11 @@ var PipelineUploadCommand = &cli.Command{
 			Name:    "debug-signing",
 			Usage:   "Enable debug logging for pipeline signing. This can potentially leak secrets to the logs as it prints each step in full before signing. Requires debug logging to be enabled (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_DEBUG_SIGNING"),
+		},
+		&cli.StringSliceFlag{
+			Name:    "disable-warnings-for",
+			Usage:   fmt.Sprintf("A list of warning IDs to disable. Currently only %q, the warning about a weakened signing key, can be disabled", weakenedSigningKeyWarningID),
+			Sources: cli.EnvVars("BUILDKITE_AGENT_DISABLE_WARNINGS_FOR"),
 		},
 		RedactedVars,
 	}),
@@ -412,6 +419,12 @@ var PipelineUploadCommand = &cli.Command{
 				}
 
 				if key != nil {
+					if err := checkSigningKey(key); err != nil {
+						return err
+					}
+
+					warnIfUploadSigningKeyWeakened(l, key, cfg.DisableWarningsFor)
+
 					// Merge pipeline-level secrets with step-level secrets before signing
 					restoreSecrets := mergePipelineSecretsIntoSteps(result.Steps, result.Secrets)
 
