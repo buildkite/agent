@@ -56,11 +56,11 @@ func TestTraceGitCheckout_Mirrors(t *testing.T) {
 	recorder := installGlobalSpanRecorder(t)
 
 	// Run 1: fresh mirror -> clone and snapshot.
-	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 		t.Fatalf("first defaultCheckoutPhase error = %v, want nil", err)
 	}
 	// Run 2: mirror and .git exist; Commit=HEAD forces a fetch and dissociate.
-	if err := e.defaultCheckoutPhase(t.Context(), 1, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 1, remoteMirrorSource{}); err != nil {
 		t.Fatalf("second defaultCheckoutPhase error = %v, want nil", err)
 	}
 
@@ -91,7 +91,7 @@ func TestTraceGitCheckout_RedactsUsernameToken(t *testing.T) {
 	e.GitMirrorsLockTimeout = 30
 	recorder := installGlobalSpanRecorder(t)
 
-	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 		t.Fatalf("defaultCheckoutPhase error = %v, want nil", err)
 	}
 
@@ -113,7 +113,7 @@ func TestTraceGitCheckout_Submodules(t *testing.T) {
 
 	recorder := installGlobalSpanRecorder(t)
 
-	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 		t.Fatalf("defaultCheckoutPhase error = %v, want nil", err)
 	}
 
@@ -135,7 +135,7 @@ func TestTraceGitCheckout_GitLFS(t *testing.T) {
 
 	recorder := installGlobalSpanRecorder(t)
 
-	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 		t.Fatalf("defaultCheckoutPhase error = %v, want nil", err)
 	}
 
@@ -154,7 +154,7 @@ func runTracedCheckout(t *testing.T) []sdktrace.ReadOnlySpan {
 
 	recorder := installGlobalSpanRecorder(t)
 
-	if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+	if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 		t.Fatalf("executor.defaultCheckoutPhase(ctx, 0) error = %v, want nil", err)
 	}
 

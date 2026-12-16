@@ -3,14 +3,15 @@ package integration
 import (
 	"encoding/base64"
 	"fmt"
-	"regexp"
+	"io"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/bintest/v3"
+	"github.com/buildkite/osc7501"
+	"github.com/google/go-cmp/cmp"
 )
 
 func TestRedactorRedactsAgentToken(t *testing.T) {
@@ -212,19 +213,42 @@ func redactionTestCommandHook(t *testing.T, secret string) func(c *bintest.Call)
 func TestRedactorRedactsProgramStatusMessages(t *testing.T) {
 	t.Parallel()
 
-	ctx, _ := experiments.Enable(mainCtx, experiments.ProgramStatus)
-	tester, err := NewExecutorTester(ctx)
+	tester, err := NewExecutorTester(mainCtx)
 	if err != nil {
 		t.Fatalf("setting up executor tester: %v", err)
 	}
 	defer tester.Close()
 
-	// The message is base64-encoded in the report, so it can only be redacted
-	// after the agent decodes it.
-	var msg string
+	// A made-up API token, which can only be redacted by its prefix, and a
+	// secret added through the Job API while the command runs.
+	const (
+		apiToken  = "bkua_0123456789abcdefghijklmnopqrstuvwxyzABCD"
+		jobSecret = "hunter2-added-later"
+	)
+	var secrets []string // agent token, apiToken and jobSecret
 	tester.ExpectGlobalHook("command").AndCallFunc(func(c *bintest.Call) {
-		msg = base64.StdEncoding.EncodeToString([]byte("token " + c.GetEnv("BUILDKITE_AGENT_ACCESS_TOKEN")))
-		_, _ = fmt.Fprintf(c.Stderr, "\x1b]7501;state=working:app=bk:msg=%s\x1b\\", msg)
+		agentToken := c.GetEnv("BUILDKITE_AGENT_ACCESS_TOKEN")
+		secrets = []string{agentToken, apiToken, jobSecret}
+		report := func(title, msg string) {
+			r := osc7501.Report{State: "error", ID: "deploy", App: "bk", Title: title, Msg: msg}
+			_, _ = c.Stderr.Write(r.Encode())
+		}
+
+		client, err := jobapi.NewClient(mainCtx, c.GetEnv("BUILDKITE_AGENT_JOB_API_SOCKET"), c.GetEnv("BUILDKITE_AGENT_JOB_API_TOKEN"))
+		if err != nil {
+			t.Errorf("creating Job API client: %v", err)
+			c.Exit(1)
+			return
+		}
+		if _, err := client.RedactionCreate(mainCtx, jobSecret); err != nil {
+			t.Errorf("creating redaction: %v", err)
+			c.Exit(1)
+			return
+		}
+
+		report("Deploying", "Nothing secret here")
+		report("deploy "+apiToken, "token "+agentToken)
+		report("Deploying", "password "+jobSecret)
 		c.Exit(0)
 	})
 
@@ -232,19 +256,41 @@ func TestRedactorRedactsProgramStatusMessages(t *testing.T) {
 		t.Fatalf("running executor tester: %v", err)
 	}
 
-	want := `# Program status: state=working app=bk msg="token [REDACTED]"`
-	if !strings.Contains(tester.Output, want) {
-		t.Errorf("expected output to contain %q, but it didn't. Full output: %s", want, tester.Output)
+	// The reports stay in the log with their redacted title and message,
+	// for anything that reads reports from the log.
+	var got []string
+	scanner := osc7501.Scanner{W: io.Discard, OnReport: func(r osc7501.Report) {
+		if r.App == "bk" {
+			got = append(got, r.Title+" | "+r.Msg)
+		}
+	}}
+	_, _ = scanner.Write([]byte(tester.Output))
+	want := []string{
+		"Deploying | Nothing secret here",
+		"deploy [REDACTED] | token [REDACTED]",
+		"Deploying | password [REDACTED]",
 	}
-	if strings.Contains(tester.Output, "test-token-please-ignore") {
-		t.Errorf("expected agent token to be redacted, but it wasn't. Full output: %s", tester.Output)
+	if diff := cmp.Diff(want, got); diff != "" {
+		t.Errorf("program status reports (-want +got):\n%s\nFull output: %s", diff, tester.Output)
 	}
-	if msg == "" || strings.Contains(tester.Output, msg) {
-		t.Errorf("expected base64 message %q to be absent from output. Full output: %s", msg, tester.Output)
+
+	if strings.Contains(tester.Output, "# Program status:") {
+		t.Errorf("expected output not to contain program status comment lines. Full output: %s", tester.Output)
 	}
-	if programStatusMsgRE.MatchString(tester.Output) {
-		t.Errorf("expected no OSC 7501 sequence with msg= in output. Full output: %s", tester.Output)
+
+	if len(secrets) != 3 || secrets[0] == "" {
+		t.Fatalf("secrets = %q, want the agent token, API token and Job API secret", secrets)
+	}
+	for _, secret := range secrets {
+		for _, leak := range []string{secret, base64.StdEncoding.EncodeToString([]byte(secret)), base64.RawStdEncoding.EncodeToString([]byte(secret))} {
+			if strings.Contains(tester.Output, leak) {
+				t.Errorf("expected output not to contain %q. Full output: %s", leak, tester.Output)
+			}
+		}
+	}
+	for _, text := range []string{"deploy " + apiToken, "token " + secrets[0], "password " + jobSecret} {
+		if leak := base64.StdEncoding.EncodeToString([]byte(text)); strings.Contains(tester.Output, leak) {
+			t.Errorf("expected output not to contain %q, the encoded %q. Full output: %s", leak, text, tester.Output)
+		}
 	}
 }
-
-var programStatusMsgRE = regexp.MustCompile(`\x1b\]7501;[^\x07\x1b]*msg=`)

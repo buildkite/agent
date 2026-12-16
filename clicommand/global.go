@@ -221,6 +221,15 @@ func validateGitFetchBaseBranch(value string) error {
 	return nil
 }
 
+// validateGitAcceleratorCloneKit rejects the CloneKit experiment without the
+// accelerator it seeds from.
+func validateGitAcceleratorCloneKit(ctx context.Context) error {
+	if experiments.IsEnabled(ctx, experiments.GitAcceleratorCloneKit) && !experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+		return fmt.Errorf("the %s experiment requires the %s experiment", experiments.GitAcceleratorCloneKit, experiments.GitAcceleratorMirror)
+	}
+	return nil
+}
+
 func validateGitCommitVerification(value string) error {
 	if value != job.GitCommitVerificationStrict && value != job.GitCommitVerificationFailClosed && value != job.GitCommitVerificationOff {
 		return fmt.Errorf(
@@ -244,8 +253,8 @@ var (
 
 	CheckoutOverrideModeFlag = &cli.StringFlag{
 		Name:    "checkout-override-mode",
-		Value:   "from-job",
-		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′strict′ makes the agent authoritative against pipeline/step env, secrets, hooks, plugins, and the Job API. ′from-job′ (default) lets hooks, plugins, and the Job API set checkout vars, blocks secrets, and keeps the agent's checkout flags authoritative over pipeline/step env; pipeline/step env may still set the checkout timeout, submodules, skip-checkout, and skip-fetch-existing-commits toggles that the agent leaves unset, matching earlier agent behaviour, and may set the sparse-checkout paths and mode outright. ′none′ additionally lets pipeline/step env and secrets set them. All mirror configuration and submodule clone config stay agent-authoritative in every mode. The checkout SSH key and Git LFS toggle are not governed by this flag and stay job-settable in every mode. Disabling command-eval forces this to ′strict′.", env.CheckoutOverrideModeNames),
+		Value:   env.CheckoutOverrideLimited.String(),
+		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′limited′ (default) extends ′from-job′ by allowing build and pipeline env to add --depth=N (positive integer), --filter=blob:none and --filter=tree:0 to clone and fetch flags in any combination. The remote must support combined filters to use both. Unsupported or conflicting requests leave the agent's flags unchanged. Set ′from-job′ to retain the previous default: hooks, plugins and the Job API can set checkout vars, secrets cannot, and the agent controls Git flags. Both modes allow sparse checkout and toggles left unset by the agent. ′strict′ locks checkout settings against all these sources. ′none′ also permits pipeline/step env and secrets to override settings. Mirror configuration and submodule clone config stay agent-authoritative. The checkout SSH key and Git LFS toggle remain job-settable. Disabling command-eval forces ′strict′.", env.CheckoutOverrideModeNames),
 		Sources: cli.EnvVars("BUILDKITE_CHECKOUT_OVERRIDE_MODE"),
 	}
 
@@ -321,6 +330,18 @@ var (
 		Value:   job.SparseCheckoutModeCone.String(),
 		Usage:   fmt.Sprintf("Changes how the sparse checkout paths are interpreted; available modes are %v. ′cone′ treats each path as a directory to include, which is git's default and enables faster pattern matching, but it accepts only directory names. ′no-cone′ treats each path as a gitignore-style pattern, which allows globs and exclusions such as ′!/docs/′, and requires git >= 2.35. Git LFS objects are not scoped to the sparse paths in ′no-cone′ mode.", job.SparseCheckoutModes),
 		Sources: cli.EnvVars("BUILDKITE_GIT_SPARSE_CHECKOUT_MODE"),
+	}
+
+	GitAcceleratorURLFlag = &cli.StringFlag{
+		Name:    "git-accelerator-url",
+		Usage:   "HTTPS origin of a Git accelerator to use as an optional checkout source (requires the git-accelerator-mirror experiment)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_URL"),
+	}
+
+	GitAcceleratorHostsFlag = &cli.StringSliceFlag{
+		Name:    "git-accelerator-hosts",
+		Usage:   "Comma-separated list of exact upstream repository hostnames the Git accelerator serves (required with --git-accelerator-url)",
+		Sources: cli.EnvVars("BUILDKITE_GIT_ACCELERATOR_HOSTS"),
 	}
 
 	GitMirrorsPathFlag = &cli.StringFlag{

@@ -51,7 +51,7 @@ func NewS3Uploader(ctx context.Context, l logger.Logger, c S3UploaderConfig) (*S
 		roko.WithJitter(),
 	)
 
-	s3Client, err := roko.DoFunc(ctx, r, func(*roko.Retrier) (*s3.Client, error) {
+	s3Client, err := roko.DoFunc(ctx, r, func(*roko.Retrier) (*s3.Client, error) { //nolint:forbidigo // This sets up an S3 client, not a Buildkite API call.
 		// Initialize the s3 client, and authenticate it
 		return NewS3Client(ctx, l, bucketName)
 	})

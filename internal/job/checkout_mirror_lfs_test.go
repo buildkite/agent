@@ -247,7 +247,7 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 				if err := e.checkoutDir.create(e.shell, checkout); err != nil {
 					t.Fatal(err)
 				}
-				if err := e.defaultCheckoutPhase(t.Context(), 0, ""); err != nil {
+				if err := e.defaultCheckoutPhase(t.Context(), 0, remoteMirrorSource{}); err != nil {
 					t.Fatalf("checkout %d: %v", attempt, err)
 				}
 				got, err := os.ReadFile(filepath.Join(checkout, "included", "asset.bin"))

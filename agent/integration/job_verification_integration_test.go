@@ -11,7 +11,7 @@ import (
 	"github.com/buildkite/bintest/v3"
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 const (
@@ -774,7 +774,7 @@ func stepWithMatrix() pipeline.CommandStep {
 func symmetricJWKFor(t *testing.T, payload string) jwk.Key {
 	t.Helper()
 
-	key, err := jwk.Import([]byte(payload)) // calling FromRaw on a []byte will always yield a symmetric key
+	key, err := jwk.Import[jwk.Key]([]byte(payload)) // calling FromRaw on a []byte will always yield a symmetric key
 	if err != nil {
 		t.Fatalf("creating jwk: %v", err)
 	}
