@@ -145,6 +145,7 @@ type AgentStartConfig struct {
 	LogFormat            string   `cli:"log-format"`
 	WriteJobLogsToStdout bool     `cli:"write-job-logs-to-stdout"`
 	JobLogsOTLP          bool     `cli:"job-logs-otlp"`
+	NoJobTimings         bool     `cli:"no-job-timings"`
 	DisableWarningsFor   []string `cli:"disable-warnings-for" normalize:"list"`
 
 	BuildPath            string   `cli:"build-path" normalize:"filepath" validate:"required"`
@@ -295,6 +296,10 @@ func (asc AgentStartConfig) Features(ctx context.Context) []string {
 	// the registration response (design:
 	// https://linear.app/buildkite/issue/A-1641).
 	features = append(features, "control-plane-otlp-tracing", "control-plane-otlp-job-logs")
+
+	if !asc.NoJobTimings {
+		features = append(features, "job-timings")
+	}
 
 	if asc.DisconnectAfterJob {
 		features = append(features, "disconnect-after-job")
@@ -494,6 +499,7 @@ var AgentStartCommand = &cli.Command{
 			Usage:   "Export job logs directly as OpenTelemetry log records using the OTEL_EXPORTER_OTLP_LOGS_* / OTEL_EXPORTER_OTLP_* environment configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_JOB_LOGS_OTLP"),
 		},
+		NoJobTimingsFlag,
 		&cli.StringFlag{
 			Name:    "shell",
 			Value:   DefaultShell(),
@@ -884,6 +890,10 @@ var AgentStartCommand = &cli.Command{
 		))
 		defer done()
 
+		if configFile != nil {
+			l.WithFields(logger.StringField("path", configFile.LoadedPath)).Infof("Configuration loaded")
+		}
+
 		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
 		durationSet := c.IsSet("start-paused-timeout-in-minutes")
 		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
@@ -1255,6 +1265,7 @@ var AgentStartCommand = &cli.Command{
 			JobLogPath:                              cfg.JobLogPath,
 			WriteJobLogsToStdout:                    cfg.WriteJobLogsToStdout,
 			JobLogsOTLP:                             cfg.JobLogsOTLP,
+			NoJobTimings:                            cfg.NoJobTimings,
 			LogFormat:                               cfg.LogFormat,
 			Shell:                                   cfg.Shell,
 			HooksShell:                              cfg.HooksShell,
@@ -1309,10 +1320,6 @@ var AgentStartCommand = &cli.Command{
 		l.Noticef("Starting buildkite-agent v%s with PID: %s", version.Version(), strconv.Itoa(os.Getpid()))
 		l.Noticef("The agent source code can be found here: https://github.com/buildkite/agent")
 		l.Noticef("For questions and support, email us at: hello@buildkite.com")
-
-		if agentConf.ConfigPath != "" {
-			l.WithFields(logger.StringField(`path`, agentConf.ConfigPath)).Infof("Configuration loaded")
-		}
 
 		l.Debugf("Bootstrap command: %s", agentConf.BootstrapScript)
 		l.Debugf("Build path: %s", agentConf.BuildPath)
