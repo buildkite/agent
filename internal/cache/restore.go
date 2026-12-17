@@ -46,7 +46,7 @@ func restoreCleanupError(configured, resolved string, err error) error {
 // The function performs the following workflow:
 //  1. Validates the cache configuration
 //  2. Checks if the cache exists (tries exact key, then fallback keys)
-//  3. Downloads the cache archive from cloud storage
+//  3. Fetches and verifies the archive from the local cache directory or the configured store
 //  4. Extracts files to their original paths
 //  5. Cleans up temporary files
 //
@@ -373,7 +373,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 	// extracted) — confirm it with the server so retention refreshes off a
 	// restore that's actually known to be good.
 	stats := &api.CacheStats{
-		Backend:           store.BackendName(retrieveResp.Store, c.bucketURL),
+		Backend:           transferInfo.Backend,
 		TotalMs:           time.Since(startTime).Milliseconds(),
 		ArchiveMs:         archiveInfo.Duration.Milliseconds(),
 		TransferMs:        transferInfo.Duration.Milliseconds(),
@@ -548,11 +548,83 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 	// for concurrent restores and keeps API-supplied paths out of the destination.
 	archiveFile = filepath.Join(tmpDir, "archive")
 
+	transferInfo, err = c.readThrough(ctx, blobStore, retrieveResp.Blobs[0].Digest, archiveFile)
+	if err != nil {
+		_ = os.RemoveAll(tmpDir)
+		span.RecordError(err)
+		if errors.Is(err, errDownloadTimeout) {
+			span.SetAttributes(attribute.Bool("cache.download_timed_out", true))
+		}
+		if errors.Is(err, ErrDigestMismatch) {
+			span.SetAttributes(attribute.Bool("cache.digest_mismatch", true))
+		}
+		span.SetStatus(codes.Error, "cache download or verification failed")
+		return "", "", nil, err
+	}
+	if transferInfo.Backend == "" {
+		transferInfo.Backend = store.BackendName(retrieveResp.Store, bucketURL)
+	}
+	span.SetAttributes(
+		attribute.String("cache.backend", transferInfo.Backend),
+		attribute.Int64("cache.bytes_transferred", transferInfo.BytesTransferred),
+		attribute.Float64("cache.transfer_speed_mbps", transferInfo.TransferSpeed),
+		attribute.String("cache.request_id", transferInfo.RequestID),
+	)
+
+	// Refresh the remote blob even when the local cache directory served the download.
+	maybeRefreshRetention(ctx, blobStore, retrieveResp.Fallback, storeObjectName, time.Duration(retrieveResp.RetentionDays)*24*time.Hour)
+	span.SetStatus(codes.Ok, "download completed")
+	return tmpDir, archiveFile, transferInfo, nil
+}
+
+func (c *client) readThrough(ctx context.Context, remote store.Blob, digest api.CacheDigest, dest string) (*store.TransferInfo, error) {
+	// verifyBlobDigest skips unknown algorithms. Never trust or populate a
+	// shared directory with bytes we can't verify against the registry.
+	if c.localDir == "" || digest.Algorithm != "sha256" {
+		return c.downloadVerified(ctx, remote, digest, dest)
+	}
+	local, err := store.NewLocalFileBlobDir(c.localDir)
+	if err != nil {
+		slog.Warn("cannot open local cache, using remote store", "err", err)
+		return c.downloadVerified(ctx, remote, digest, dest)
+	}
+	info, err := c.downloadVerified(ctx, local, digest, dest)
+	if err == nil {
+		info.Backend = "local"
+		return info, nil
+	}
+	// Cancellation and the shared download deadline apply to both tiers.
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) || errors.Is(err, errDownloadTimeout) {
+		return nil, err
+	}
+	if !errors.Is(err, store.ErrBlobNotFound) {
+		slog.Warn("local cache read failed, using remote store", "object", digest.Value, "err", err)
+		if errors.Is(err, ErrDigestMismatch) {
+			if err := local.Remove(digest.Value); err != nil {
+				slog.Warn("failed to remove corrupt local blob", "err", err)
+			}
+		}
+		// A failed digest check leaves the private download in place.
+		_ = os.Remove(dest)
+	}
+	info, err = c.downloadVerified(ctx, remote, digest, dest)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := local.Upload(ctx, dest, digest.Value, 0); err != nil {
+		slog.Warn("failed to populate local cache", "object", digest.Value, "err", err)
+	}
+	return info, nil
+}
+
+func (c *client) downloadVerified(ctx context.Context, blobStore store.Blob, digest api.CacheDigest, archiveFile string) (*store.TransferInfo, error) {
 	// Only the transfer consumes the shared budget. The stores synchronously
 	// join their writers before returning, including on cancellation.
 	downloadCtx, release := c.downloadBudget.start(ctx)
-	if err = downloadCtx.Err(); err == nil {
-		transferInfo, err = blobStore.Download(downloadCtx, storeObjectName, archiveFile)
+	var transferInfo *store.TransferInfo
+	err := downloadCtx.Err()
+	if err == nil {
+		transferInfo, err = blobStore.Download(downloadCtx, digest.Value, archiveFile)
 	}
 	// A final filesystem write/close can outlast cancellation yet return nil.
 	// Check before release, which itself cancels this download-only context.
@@ -567,41 +639,14 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 			err = ctx.Err() // Job cancellation is never an optional download timeout.
 		} else if timedOut {
 			err = errDownloadTimeout
-			span.SetAttributes(attribute.Bool("cache.download_timed_out", true))
-			slog.Warn("cache download timed out; existing targets left untouched", "object", storeObjectName)
+			slog.Warn("cache download timed out; existing targets left untouched", "object", digest.Value)
 		}
-		// Download has returned and closed its destination; no writer can
-		// recreate these files after removal. Targets have not been touched.
-		_ = os.RemoveAll(tmpDir)
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "failed to download from blob store")
-		return "", "", nil, fmt.Errorf("failed to download cache: %w", err)
+		return nil, fmt.Errorf("failed to download cache: %w", err)
 	}
-
-	span.SetAttributes(
-		attribute.Int64("cache.bytes_transferred", transferInfo.BytesTransferred),
-		attribute.Float64("cache.transfer_speed_mbps", transferInfo.TransferSpeed),
-		attribute.String("cache.request_id", transferInfo.RequestID),
-	)
-
-	// Verify the download matches its content-addressed name before returning it
-	// to the caller, so a bad blob never reaches the target folders.
-	if err := verifyBlobDigest(ctx, archiveFile, retrieveResp.Blobs[0].Digest); err != nil {
-		_ = os.RemoveAll(tmpDir)
-		span.RecordError(err)
-		if errors.Is(err, ErrDigestMismatch) {
-			span.SetAttributes(attribute.Bool("cache.digest_mismatch", true))
-		}
-		span.SetStatus(codes.Error, "cache blob digest verification failed")
-		return "", "", nil, err
+	if err := verifyBlobDigest(ctx, archiveFile, digest); err != nil {
+		return nil, err
 	}
-
-	// Extend the blob's retention now that it's confirmed good.
-	maybeRefreshRetention(ctx, blobStore, retrieveResp.Fallback, storeObjectName, time.Duration(retrieveResp.RetentionDays)*24*time.Hour)
-
-	span.SetStatus(codes.Ok, "download completed")
-
-	return tmpDir, archiveFile, transferInfo, nil
+	return transferInfo, nil
 }
 
 // maybeRefreshRetention extends key's retention via blobStore, unless

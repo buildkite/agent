@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -99,7 +100,12 @@ func NewLocalFileBlob(ctx context.Context, fileURL string) (*LocalFileBlob, erro
 		path = path[1:]
 	}
 
-	root := filepath.Clean(filepath.FromSlash(path))
+	return NewLocalFileBlobDir(filepath.FromSlash(path))
+}
+
+// NewLocalFileBlobDir opens a local store using a native directory path.
+func NewLocalFileBlobDir(path string) (*LocalFileBlob, error) {
+	root := filepath.Clean(path)
 	if root == "" || root == "/" || root == "." {
 		return nil, fmt.Errorf("invalid root directory: %s", root)
 	}
@@ -174,7 +180,7 @@ func (b *LocalFileBlob) Upload(ctx context.Context, srcPath, key string, _ time.
 	// Note: For large files (GB-scale), this adds CPU overhead. Consider making
 	// this optional via configuration if performance becomes an issue.
 	hash := sha256.New()
-	teeReader := io.TeeReader(srcFile, hash)
+	teeReader := io.TeeReader(contextReader{ctx: ctx, r: srcFile}, hash)
 
 	bytesWritten, err := io.Copy(tmpFile, teeReader)
 	if err != nil {
@@ -399,6 +405,20 @@ func (b *LocalFileBlob) Download(ctx context.Context, key, destPath string) (*Tr
 		RequestID:        "",
 		Duration:         duration,
 	}, nil
+}
+
+// Remove discards a local blob and its optional metadata.
+func (b *LocalFileBlob) Remove(key string) error {
+	data, meta, err := b.keyToPaths(key)
+	if err != nil {
+		return err
+	}
+	for _, path := range []string{data, meta} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+	return nil
 }
 
 // Stat returns the size of the cached data file for key.

@@ -21,6 +21,8 @@ type Config struct {
 	Registry string
 	// BucketURL is the URL of the bucket (e.g., s3://bucket-name)
 	BucketURL string
+	// LocalDir optionally caches verified downloads by digest across restores.
+	LocalDir string
 	// CacheConfigFile is the path to the cache configuration YAML file
 	CacheConfigFile string
 	// Dir is the absolute directory relative target paths resolve against: the
