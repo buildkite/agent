@@ -11,11 +11,21 @@ import (
 
 // Job represents a Buildkite Agent API Job
 type Job struct {
-	ID                    string                     `json:"id"`
-	Endpoint              string                     `json:"endpoint"`
-	State                 string                     `json:"state"`
-	Env                   map[string]string          `json:"env"`
-	Step                  pipeline.CommandStep       `json:"step"`
+	ID       string               `json:"id"`
+	Endpoint string               `json:"endpoint"`
+	State    string               `json:"state"`
+	Env      map[string]string    `json:"env"`
+	Step     pipeline.CommandStep `json:"step"`
+
+	// SignatureEnv holds original pipeline env values before checkout derivation.
+	SignatureEnv map[string]string `json:"signature_env,omitempty"`
+
+	// InheritedSecrets contains execution-only secrets below signed step inputs.
+	InheritedSecrets pipeline.Secrets `json:"inherited_secrets,omitempty"`
+
+	// SecretsDisabled suppresses execution secrets without changing signed inputs.
+	SecretsDisabled bool `json:"secrets_disabled,omitempty"`
+
 	Image                 string                     `json:"image,omitempty"`
 	MatrixPermutation     pipeline.MatrixPermutation `json:"matrix_permutation"`
 	ChunksMaxSizeBytes    uint64                     `json:"chunks_max_size_bytes"`
@@ -85,6 +95,8 @@ func (c *Client) GetJobState(ctx context.Context, id string) (*JobState, *Respon
 func (c *Client) AcquireJob(ctx context.Context, id string, headers ...Header) (*Job, *Response, error) {
 	u := fmt.Sprintf("jobs/%s/acquire", railsPathEscape(id))
 
+	// Request the original signed inputs only when this client can execute them.
+	headers = append(headers, Header{Name: "X-Buildkite-Signed-Checkout", Value: "1"})
 	req, err := c.newRequest(ctx, "PUT", u, nil, headers...)
 	if err != nil {
 		return nil, nil, err
@@ -105,7 +117,7 @@ func (c *Client) AcquireJob(ctx context.Context, id string, headers ...Header) (
 func (c *Client) AcceptJob(ctx context.Context, jobID string) (*Job, *Response, error) {
 	u := fmt.Sprintf("jobs/%s/accept", railsPathEscape(jobID))
 
-	req, err := c.newRequest(ctx, "PUT", u, nil)
+	req, err := c.newRequest(ctx, "PUT", u, nil, Header{Name: "X-Buildkite-Signed-Checkout", Value: "1"})
 	if err != nil {
 		return nil, nil, err
 	}
