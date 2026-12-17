@@ -52,7 +52,7 @@ func (e *Executor) reportJobTimings(ctx context.Context, client *api.Client, rec
 	// and no effect on the exit status when reporting fails.
 	reportCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if _, err := client.ReportJobTimings(reportCtx, e.JobID, report); err != nil {
+	if _, err := client.ReportJobTimings(reportCtx, e.JobID, report); err != nil && e.Debug {
 		// Upstream bodies and transport errors can contain sensitive data.
 		e.shell.Warningf("Could not report job timings")
 	}

@@ -28,20 +28,27 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 	}
 	t.Parallel()
 	for _, tc := range []struct {
-		name                              string
-		status, exit                      int
-		instructions, optOut, agentOptOut bool
-		wantReport                        bool
-		pluginIndices                     []int
-		stalled, cancelled                bool
+		name                      string
+		status, exit              int
+		instructions, agentOptOut bool
+		jobOptOut                 string
+		wantIgnored               bool
+		wantReport                bool
+		pluginIndices             []int
+		stalled, cancelled, debug bool
 	}{
 		{name: "success includes pre-exit", status: 202, instructions: true, wantReport: true},
 		{name: "failure preserves exit status", status: 202, exit: 23, instructions: true, wantReport: true},
 		{name: "refused report preserves success", status: 429, instructions: true, wantReport: true},
+		{name: "refused report in debug mode", status: 429, instructions: true, wantReport: true, debug: true},
 		{name: "unavailable API preserves failure", status: 503, exit: 23, instructions: true, wantReport: true},
 		{name: "missing instructions"},
-		{name: "job opt-out", instructions: true, optOut: true},
+		{name: "job opt-out", instructions: true, jobOptOut: "true"},
 		{name: "agent opt-out", instructions: true, agentOptOut: true},
+		{name: "both opt out", instructions: true, agentOptOut: true, jobOptOut: "on"},
+		{name: "agent overrides job", instructions: true, agentOptOut: true, jobOptOut: "false", wantIgnored: true},
+		{name: "job allows reporting", instructions: true, jobOptOut: "off", status: 202, wantReport: true},
+		{name: "invalid job opt-out", instructions: true, jobOptOut: "invalid", wantIgnored: true, status: 202, wantReport: true},
 		{name: "filtered plugin positions", status: 202, instructions: true, wantReport: true, pluginIndices: []int{1, 2}},
 		{name: "report deadline preserves success", status: 202, instructions: true, wantReport: true, stalled: true},
 		{name: "cancelled job skips reporting", instructions: true, cancelled: true},
@@ -117,14 +124,18 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 				}
 				job.JobTimings = &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: indices}
 			}
-			if tc.optOut {
-				job.Env["BUILDKITE_NO_JOB_TIMINGS"] = "true"
+			if tc.jobOptOut != "" {
+				job.Env["BUILDKITE_NO_JOB_TIMINGS"] = tc.jobOptOut
 			}
 
+			bootstrap := shellwords.Quote(executable) + " bootstrap"
+			if tc.debug {
+				bootstrap += " --debug"
+			}
 			err := runJob(t, t.Context(), testRunJobConfig{
 				job: job, server: server, cancelSignal: process.SIGTERM,
 				agentCfg: agent.AgentConfiguration{
-					BootstrapScript: shellwords.Quote(executable) + " bootstrap",
+					BootstrapScript: bootstrap,
 					BuildPath:       t.TempDir(), HooksPath: hooks, SkipCheckout: true, CommandEval: true,
 					GitMirrorCheckoutMode: "reference",
 					Shell:                 "/bin/sh -e -c", GitCommitVerification: "off", LocalHooksEnabled: true,
@@ -147,10 +158,13 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 			if strings.Contains(logs, "Ignored BUILDKITE_JOB_TIMINGS") {
 				t.Error("server timing instructions produced a protected-environment warning")
 			}
+			if got := strings.Contains(logs, "Ignored BUILDKITE_NO_JOB_TIMINGS"); got != tc.wantIgnored {
+				t.Errorf("ignored job timing opt-out warning = %t, want %t", got, tc.wantIgnored)
+			}
 			if strings.Contains(logs, "private upstream response") {
 				t.Error("upstream response body leaked into job logs")
 			}
-			wantWarning := tc.wantReport && (tc.stalled || tc.status != http.StatusAccepted)
+			wantWarning := tc.debug && tc.wantReport && (tc.stalled || tc.status != http.StatusAccepted)
 			if got := strings.Contains(logs, "Could not report job timings"); got != wantWarning {
 				t.Errorf("reporting warning = %t, want %t; logs:\n%s", got, wantWarning, logs)
 			}

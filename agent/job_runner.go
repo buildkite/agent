@@ -546,7 +546,11 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 		return strings.EqualFold(name, "BUILDKITE_JOB_TIMINGS")
 	})
 	setEnv("BUILDKITE_JOB_TIMINGS", "")
-	noJobTimings := r.conf.AgentConfiguration.NoJobTimings || normalizedJobEnv.GetBool("BUILDKITE_NO_JOB_TIMINGS", false)
+	jobOptOut, valid := normalizedJobEnv.LookupBool("BUILDKITE_NO_JOB_TIMINGS")
+	noJobTimings := r.conf.AgentConfiguration.NoJobTimings || jobOptOut
+	if valid && jobOptOut == noJobTimings {
+		delete(env, "BUILDKITE_NO_JOB_TIMINGS")
+	}
 	setEnv("BUILDKITE_NO_JOB_TIMINGS", strconv.FormatBool(noJobTimings))
 	if timingInstructions != nil && !noJobTimings {
 		instructions, err := json.Marshal(timingInstructions)
