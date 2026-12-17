@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
+	"strings"
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/artifact"
@@ -16,11 +18,11 @@ import (
 
 const downloadHelpDescription = `Usage:
 
-    buildkite-agent artifact download [options] <query> <destination>
+    buildkite-agent artifact download [options] <query> [<query> ...] <destination>
 
 Description:
 
-Downloads artifacts matching <query> from Buildkite to <destination>
+Downloads artifacts matching any of the queries from Buildkite to the <destination>
 directory on the local machine.
 
 Note: You need to ensure that your search query is surrounded by quotes if
@@ -45,8 +47,12 @@ Example:
 
     $ buildkite-agent artifact download "pkg/*.tar.gz" . --build xxx
 
-This will search across all the artifacts for the build with files that match that part.
-The first argument is the search query, and the second argument is the download destination.
+To download multiple patterns into the same directory, quote each pattern separately:
+
+    $ buildkite-agent artifact download "tmp/rspec.json" "tmp/rspec-*.json" .
+
+Artifacts matching more than one query are downloaded once. The command fails
+if none of the queries match.
 
 If you're trying to download a specific file, and there are multiple artifacts from different
 jobs, you can target the particular job you want to download the artifact from:
@@ -59,12 +65,11 @@ type ArtifactDownloadConfig struct {
 	GlobalConfig
 	APIConfig
 
-	Query                 string `cli:"arg:0" label:"artifact search query" validate:"required"`
-	Destination           string `cli:"arg:1" label:"artifact download path" validate:"required"`
-	Step                  string `cli:"step"`
-	Build                 string `cli:"build" validate:"required"`
-	IncludeRetriedJobs    bool   `cli:"include-retried-jobs"`
-	NoS3MultipartDownload bool   `cli:"no-s3-multipart-download"`
+	Paths                 []string `cli:"arg:*"`
+	Step                  string   `cli:"step"`
+	Build                 string   `cli:"build" validate:"required"`
+	IncludeRetriedJobs    bool     `cli:"include-retried-jobs"`
+	NoS3MultipartDownload bool     `cli:"no-s3-multipart-download"`
 }
 
 var ArtifactDownloadCommand = &cli.Command{
@@ -100,13 +105,21 @@ var ArtifactDownloadCommand = &cli.Command{
 		ctx, span := otel.Tracer("buildkite-agent").Start(ctx, "artifact-download")
 		defer span.End()
 
+		if len(cfg.Paths) < 2 {
+			return errors.New("provide at least one artifact search query and a download destination")
+		}
+		queries, destination := cfg.Paths[:len(cfg.Paths)-1], cfg.Paths[len(cfg.Paths)-1]
+		if destination == "" || slices.Contains(queries, "") {
+			return errors.New("artifact search queries and download destination must be non-empty")
+		}
+
 		// Create the API client
 		client := api.NewClient(l, loadAPIClientConfig(cfg, "AgentAccessToken"))
 
 		// Setup the downloader
 		downloader := artifact.NewDownloader(l, client, artifact.DownloaderConfig{
-			Query:              cfg.Query,
-			Destination:        cfg.Destination,
+			Queries:            queries,
+			Destination:        destination,
 			BuildID:            cfg.Build,
 			Step:               cfg.Step,
 			IncludeRetriedJobs: cfg.IncludeRetriedJobs,
@@ -126,14 +139,19 @@ var ArtifactDownloadCommand = &cli.Command{
 			if cfg.Step != "" {
 				where = fmt.Sprintf("step %q of %s", cfg.Step, where)
 			}
-			summary := fmt.Sprintf("Failed to download artifacts matching %q from %s", cfg.Query, where)
+			quoted := make([]string, len(queries))
+			for i, q := range queries {
+				quoted[i] = strconv.Quote(q)
+			}
+			queryList := strings.Join(quoted, ", ")
+			summary := fmt.Sprintf("Failed to download artifacts matching %s from %s", queryList, where)
 			detail := summary + ": " + storageErrorText(err)
 			fallback := jobapi.CapturedErrorMessage(summary+".", "Failed to download artifacts.")
 			code := "buildkite.artifact_download_failed"
 			if errors.Is(err, artifact.ErrNoArtifactsFound) {
 				code = "buildkite.artifact_not_found"
 				fix := "Check that the pattern matches the uploaded paths, and that the step uploading them finishes before this one starts, for example by adding depends_on."
-				detail = fmt.Sprintf("No artifacts uploaded to %s matched %q. %s", where, cfg.Query, fix)
+				detail = fmt.Sprintf("No artifacts uploaded to %s matched %s. %s", where, queryList, fix)
 				fallback = "No uploaded artifacts matched the download pattern. " + fix
 			}
 			captureAgentError(ctx, l, code, jobapi.CapturedErrorMessage(detail, fallback))
