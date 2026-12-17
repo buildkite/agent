@@ -2,6 +2,16 @@ package clicommand
 
 import "github.com/urfave/cli/v3"
 
+const OptionsHelpTemplate = `{{range .VisibleFlagCategories}}
+{{or .Name "Options"}}:
+
+{{range .Flags}}  {{.}}
+{{end}}{{else}}{{with .VisibleFlags}}
+Options:
+
+{{range .}}  {{.}}
+{{end}}{{end}}{{end}}`
+
 const (
 	categoryJobCommands = "Commands that can be run within a Buildkite job"
 	categoryInternal    = "Internal commands, not intended to be run by users"
