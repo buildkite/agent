@@ -372,10 +372,104 @@ func TestStartTimeout(t *testing.T) {
 		SocketPath:         filepath.Join(t.TempDir(), "bk.sock"),
 		ClientCount:        1,
 		ClientStartTimeout: 10 * time.Millisecond,
+		ClientLostTimeout:  time.Second,
 	})
 	err := runner.Run(t.Context())
 	timeout := new(StartTimeoutError)
 	if !errors.As(err, &timeout) || timeout.Timeout != 10*time.Millisecond || err.Error() != "timed out waiting 10ms for all containers to connect" {
 		t.Errorf("runner.Run() = %v, want a start timeout after 10ms", err)
+	}
+
+	select {
+	case <-runner.Done():
+	default:
+		t.Errorf("runner.Done() is still open after runner.Run() returned")
+	}
+}
+
+func TestDuplicateClientDoesNotSatisfyStartup(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "bk.sock")
+	runner := NewRunner(logger.Discard, RunnerConfig{
+		SocketPath:         socketPath,
+		ClientCount:        2,
+		ClientStartTimeout: 2 * time.Second,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- runner.Run(ctx) }()
+	waitForSocket(t, socketPath)
+
+	client0 := &Client{ID: 0, SocketPath: socketPath}
+	dupe0 := &Client{ID: 0, SocketPath: socketPath}
+	t.Cleanup(client0.Close)
+	t.Cleanup(dupe0.Close)
+
+	if err := connect(ctx, client0); err != nil {
+		t.Fatalf("connect(ctx, client0) error = %v", err)
+	}
+	if err := connect(ctx, dupe0); err == nil {
+		t.Errorf("connect(ctx, dupe0) error = nil, want an error (connecting a client with a duplicate ID)")
+	}
+
+	// Client 1 never connects, so startup must time out rather than be
+	// satisfied by the duplicate registration of client 0.
+	err := <-runErrCh
+	if timeout := new(StartTimeoutError); !errors.As(err, &timeout) {
+		t.Errorf("runner.Run(ctx) = %v, want a StartTimeoutError", err)
+	}
+}
+
+func TestDuplicateClientWithStartupCheckDisabled(t *testing.T) {
+	socketPath := filepath.Join(t.TempDir(), "bk.sock")
+	runner := NewRunner(logger.Discard, RunnerConfig{
+		SocketPath:  socketPath,
+		ClientCount: 1,
+	})
+
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+
+	runErrCh := make(chan error, 1)
+	go func() { runErrCh <- runner.Run(ctx) }()
+	waitForSocket(t, socketPath)
+	t.Cleanup(func() {
+		cancel()
+		<-runErrCh
+	})
+
+	client0 := &Client{ID: 0, SocketPath: socketPath}
+	dupe0 := &Client{ID: 0, SocketPath: socketPath}
+	t.Cleanup(client0.Close)
+	t.Cleanup(dupe0.Close)
+
+	if err := connect(ctx, client0); err != nil {
+		t.Fatalf("connect(ctx, client0) error = %v", err)
+	}
+
+	dupeErrCh := make(chan error, 1)
+	go func() { dupeErrCh <- connect(ctx, dupe0) }()
+	select {
+	case err := <-dupeErrCh:
+		if err == nil {
+			t.Errorf("connect(ctx, dupe0) error = nil, want an error (connecting a client with a duplicate ID)")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatalf("connect(ctx, dupe0) did not return within 5s; Register is blocked")
+	}
+}
+
+func waitForSocket(t *testing.T, socketPath string) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		if _, err := os.Lstat(socketPath); err == nil {
+			return
+		} else if time.Now().After(deadline) {
+			t.Fatalf("after 5 seconds, os.Lstat(%q) error = %v", socketPath, err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }
