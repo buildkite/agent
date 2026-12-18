@@ -15,12 +15,29 @@ type JobTimingInstructions struct {
 	PluginIndices []int    `json:"plugin_indices"`
 }
 
+// Bounded caps the server's limits at the agent's maximum report size and operation count.
+func (i JobTimingInstructions) Bounded() JobTimingInstructions {
+	i.MaxOperations = min(i.MaxOperations, 128)
+	i.MaxSizeBytes = min(i.MaxSizeBytes, 64*1024)
+	return i
+}
+
 // JobTimingReport describes the operations recorded during one bootstrap run.
 type JobTimingReport struct {
 	StartedAt         time.Time            `json:"started_at"`
 	DurationUS        int64                `json:"duration_us"`
 	DroppedOperations int                  `json:"dropped_operations"`
 	Operations        []JobTimingOperation `json:"operations"`
+}
+
+// Fits checks the size of the outgoing request, which can differ from the file on disk.
+func (r *JobTimingReport) Fits(limits JobTimingInstructions) bool {
+	if len(r.Operations) == 0 || len(r.Operations) > limits.MaxOperations {
+		return false
+	}
+	body, err := json.Marshal(r)
+	// The API client's JSON encoder appends a newline.
+	return err == nil && len(body)+1 <= limits.MaxSizeBytes
 }
 
 // JobTimingOperation contains timing, outcome and any requested diagnostics.

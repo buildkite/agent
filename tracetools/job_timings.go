@@ -2,7 +2,6 @@ package tracetools
 
 import (
 	"context"
-	"encoding/json"
 	"maps"
 	"slices"
 	"sync"
@@ -37,9 +36,7 @@ func NewJobTimingRecorder(ctx context.Context, limits api.JobTimingInstructions)
 	if limits.MaxOperations <= 0 || limits.MaxSizeBytes <= 0 {
 		return nil, ctx
 	}
-	limits.MaxOperations = min(limits.MaxOperations, 128)
-	limits.MaxSizeBytes = min(limits.MaxSizeBytes, 64*1024)
-	r := &JobTimingRecorder{startedAt: time.Now(), limits: limits}
+	r := &JobTimingRecorder{startedAt: time.Now(), limits: limits.Bounded()}
 	return r, context.WithValue(ctx, jobTimingKey{}, jobTimingContext{recorder: r})
 }
 
@@ -65,9 +62,7 @@ func (r *JobTimingRecorder) Report() *api.JobTimingReport {
 		return nil
 	}
 	fits := func() bool {
-		body, err := json.Marshal(report)
-		// The API client's JSON encoder also appends a newline.
-		return err == nil && len(body)+1 <= r.limits.MaxSizeBytes
+		return report.Fits(r.limits)
 	}
 	if fits() {
 		return report
