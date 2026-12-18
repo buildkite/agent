@@ -141,7 +141,7 @@ func (a *gitCheckoutAttempt) prepareRepository(ctx context.Context, speculative 
 	// If we can, get a mirror of the git repository to use for reference later
 	if a.GitMirrorsPath != "" && a.Repository != "" {
 		// ctx carries the repo-checkout span.
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
+		tracetools.SpanFromContext(ctx).SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
 
 		mirrorSpan, mirrorCtx := a.traceOpSpan(ctx, "git.mirror.update")
 		mirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(a.Repository)))
