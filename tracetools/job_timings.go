@@ -3,6 +3,7 @@ package tracetools
 import (
 	"context"
 	"encoding/json"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -13,13 +14,14 @@ import (
 )
 
 // JobTimingRecorder collects bounded operation timings independently of OTel sampling.
-// It never retains span attributes, error messages, or customer trace identifiers.
+// It only keeps requested diagnostics from known instrumentation points.
 type JobTimingRecorder struct {
-	mu         sync.Mutex
-	startedAt  time.Time
-	limits     api.JobTimingInstructions
-	operations []api.JobTimingOperation
-	dropped    int
+	mu          sync.Mutex
+	startedAt   time.Time
+	limits      api.JobTimingInstructions
+	operations  []api.JobTimingOperation
+	dropped     int
+	statusOrder []int // Operation indices in event order, including ties within a microsecond.
 }
 
 type jobTimingKey struct{}
@@ -27,6 +29,7 @@ type jobTimingKey struct{}
 type jobTimingContext struct {
 	recorder *JobTimingRecorder
 	parent   *int
+	current  *jobTimingSpan
 }
 
 // NewJobTimingRecorder attaches a recording window to ctx. Invalid limits disable recording.
@@ -52,33 +55,102 @@ func (r *JobTimingRecorder) Report() *api.JobTimingReport {
 	}
 	for i := range report.Operations {
 		operation := &report.Operations[i]
+		operation.Attributes = maps.Clone(operation.Attributes)
+		operation.ProgramStatus = slices.Clone(operation.ProgramStatus)
 		if operation.DurationUS < 0 {
 			operation.DurationUS = report.DurationUS - operation.OffsetUS
 		}
 	}
-	for len(report.Operations) > 0 {
+	if len(report.Operations) == 0 {
+		return nil
+	}
+	fits := func() bool {
 		body, err := json.Marshal(report)
 		// The API client's JSON encoder also appends a newline.
-		if err == nil && len(body)+1 <= r.limits.MaxSizeBytes {
+		return err == nil && len(body)+1 <= r.limits.MaxSizeBytes
+	}
+	if fits() {
+		return report
+	}
+
+	if len(r.statusOrder) > 0 {
+		for _, op := range report.Operations {
+			for i := range op.ProgramStatus {
+				op.ProgramStatus[i].Message = ""
+			}
+		}
+		if fits() {
 			return report
 		}
+	}
+	if len(r.limits.AttributeKeys) > 0 {
+		for _, op := range report.Operations {
+			for key := range op.Attributes {
+				if key != "buildkite.program_status.id" {
+					delete(op.Attributes, key)
+				}
+			}
+		}
+		if fits() {
+			return report
+		}
+		if len(r.statusOrder) > 0 && r.trimBookmarks(report.Operations, fits) {
+			return report
+		}
+		for i := range report.Operations {
+			report.Operations[i].Attributes = nil
+		}
+		if fits() {
+			return report
+		}
+	}
+	for len(report.Operations) > 1 {
 		report.Operations = report.Operations[:len(report.Operations)-1]
 		report.DroppedOperations++
+		if fits() {
+			return report
+		}
 	}
 	return nil
 }
 
+func (r *JobTimingRecorder) trimBookmarks(operations []api.JobTimingOperation, fits func() bool) bool {
+	for _, op := range operations {
+		for i := range op.ProgramStatus {
+			event := &op.ProgramStatus[i]
+			event.App, event.Kind, event.Progress = "", "", nil
+		}
+	}
+	if fits() {
+		return true
+	}
+	for _, index := range slices.Backward(r.statusOrder) {
+		op := &operations[index]
+		op.ProgramStatus = op.ProgramStatus[:len(op.ProgramStatus)-1]
+		if fits() {
+			return true
+		}
+	}
+	return false
+}
+
 func recordJobTiming(ctx context.Context, span trace.Span, name string, hook *api.JobTimingHook) (trace.Span, context.Context) {
 	binding, ok := ctx.Value(jobTimingKey{}).(jobTimingContext)
-	if !ok || !jobTimingOperationAllowed(name) {
+	if !ok {
 		return span, ctx
 	}
 	r := binding.recorder
+	// A skipped child may still have recorded descendants, but its diagnostics
+	// must not be attributed to their nearest recorded ancestor.
+	binding.current = nil
+	if !r.operationAllowed(name) {
+		return span, context.WithValue(ctx, jobTimingKey{}, binding)
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if len(r.operations) >= r.limits.MaxOperations {
 		r.dropped++
-		return span, ctx
+		return span, context.WithValue(ctx, jobTimingKey{}, binding)
 	}
 	if hook != nil && hook.PluginIndex != nil && !slices.Contains(r.limits.PluginIndices, *hook.PluginIndex) {
 		hook.PluginIndex = nil
@@ -92,9 +164,9 @@ func recordJobTiming(ctx context.Context, span trace.Span, name string, hook *ap
 		DurationUS: -1,
 		Outcome:    "failure",
 	})
-	span = &jobTimingSpan{Span: span, recorder: r, index: index}
-	ctx = context.WithValue(ctx, jobTimingKey{}, jobTimingContext{recorder: r, parent: &index})
-	return span, ctx
+	binding.current = &jobTimingSpan{Span: span, recorder: r, index: index}
+	binding.parent = &index
+	return binding.current, context.WithValue(ctx, jobTimingKey{}, binding)
 }
 
 // jobTimingSpan observes completion without changing the wrapped customer span.
@@ -138,8 +210,11 @@ func (s *jobTimingSpan) End(options ...trace.SpanEndOption) {
 	s.Span.End(options...)
 }
 
-func jobTimingOperationAllowed(name string) bool {
+func (r *JobTimingRecorder) operationAllowed(name string) bool {
 	switch name {
+	case "git-accelerator-clonekit":
+		// Older servers reject reports containing unknown operation names.
+		return slices.Contains(r.limits.AttributeKeys, name)
 	case "artifact-upload",
 		"artifacts",
 		"checkout",
