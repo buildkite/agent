@@ -521,11 +521,11 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 	if len(retrieveResp.Blobs) == 0 {
 		return "", "", nil, fmt.Errorf("cache entry has no blobs to download")
 	}
-	storeObjectName := retrieveResp.Blobs[0].Digest.Value
+	digest := retrieveResp.Blobs[0].Digest
 
 	span.SetAttributes(
 		attribute.String("cache.store_type", retrieveResp.Store),
-		attribute.String("cache.object_name", storeObjectName),
+		attribute.String("cache.object_name", digest.Value),
 	)
 
 	// Create blob store
@@ -548,7 +548,13 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 	// for concurrent restores and keeps API-supplied paths out of the destination.
 	archiveFile = filepath.Join(tmpDir, "archive")
 
-	transferInfo, err = c.readThrough(ctx, blobStore, retrieveResp.Blobs[0].Digest, archiveFile)
+	// verifyBlobDigest skips unknown algorithms. Never trust or populate a
+	// shared directory with bytes we can't verify against the registry.
+	if c.localDir == "" || digest.Algorithm != "sha256" {
+		transferInfo, err = c.downloadVerified(ctx, blobStore, digest, archiveFile)
+	} else {
+		transferInfo, err = c.readThrough(ctx, blobStore, digest, archiveFile)
+	}
 	if err != nil {
 		_ = os.RemoveAll(tmpDir)
 		span.RecordError(err)
@@ -572,17 +578,12 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 	)
 
 	// Refresh the remote blob even when the local cache directory served the download.
-	maybeRefreshRetention(ctx, blobStore, retrieveResp.Fallback, storeObjectName, time.Duration(retrieveResp.RetentionDays)*24*time.Hour)
+	maybeRefreshRetention(ctx, blobStore, retrieveResp.Fallback, digest.Value, time.Duration(retrieveResp.RetentionDays)*24*time.Hour)
 	span.SetStatus(codes.Ok, "download completed")
 	return tmpDir, archiveFile, transferInfo, nil
 }
 
 func (c *client) readThrough(ctx context.Context, remote store.Blob, digest api.CacheDigest, dest string) (*store.TransferInfo, error) {
-	// verifyBlobDigest skips unknown algorithms. Never trust or populate a
-	// shared directory with bytes we can't verify against the registry.
-	if c.localDir == "" || digest.Algorithm != "sha256" {
-		return c.downloadVerified(ctx, remote, digest, dest)
-	}
 	local, err := store.NewLocalFileBlobDir(c.localDir)
 	if err != nil {
 		slog.Warn("cannot open local cache, using remote store", "err", err)
