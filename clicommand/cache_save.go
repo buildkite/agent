@@ -37,7 +37,10 @@ You can also save specific caches by providing their names:
 
     $ buildkite-agent cache save --name "node"
 
-The cache is stored at BUILDKITE_AGENT_CACHE_STORE_URL (or --cache-store-url).
+Registries with a storage provider supply signed upload URLs. Agent-managed
+registries use BUILDKITE_AGENT_CACHE_STORE_URL (or --cache-store-url) and the
+agent's ambient credentials.
+
 The registry is selected by BUILDKITE_AGENT_CACHE_REGISTRY (or --registry); '~'
 selects the cluster's default registry. If an entry already exists at the same
 address it is not overwritten unless --force is specified:

@@ -37,7 +37,7 @@ func cacheFlags() []cli.Flag {
 		&cli.StringFlag{
 			Name:    "cache-store-url",
 			Value:   "",
-			Usage:   "The URL of the cache store (e.g., s3://bucket-name); uploads/downloads use ambient credentials",
+			Usage:   "The URL of the agent-managed cache store (e.g., s3://bucket-name); ignored for registries with a storage provider",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_CACHE_STORE_URL"),
 		},
 		&cli.StringFlag{

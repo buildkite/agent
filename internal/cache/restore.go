@@ -528,12 +528,14 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 		attribute.String("cache.object_name", storeObjectName),
 	)
 
-	// Create blob store
-	blobStore, err := store.NewBlobStore(ctx, retrieveResp.Store, bucketURL)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "failed to create blob store")
-		return "", "", nil, fmt.Errorf("failed to create blob store: %w", err)
+	var blobStore store.Blob
+	if retrieveResp.Store != store.StorageProvider {
+		blobStore, err = store.NewBlobStore(ctx, retrieveResp.Store, bucketURL)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "failed to create blob store")
+			return "", "", nil, fmt.Errorf("failed to create blob store: %w", err)
+		}
 	}
 
 	// Create temporary directory
@@ -552,7 +554,11 @@ func (c *client) downloadCache(ctx context.Context, retrieveResp api.CacheEntryR
 	// join their writers before returning, including on cancellation.
 	downloadCtx, release := c.downloadBudget.start(ctx)
 	if err = downloadCtx.Err(); err == nil {
-		transferInfo, err = blobStore.Download(downloadCtx, storeObjectName, archiveFile)
+		if retrieveResp.Store == store.StorageProvider {
+			transferInfo, err = store.DownloadProvider(downloadCtx, archiveFile, retrieveResp)
+		} else {
+			transferInfo, err = blobStore.Download(downloadCtx, storeObjectName, archiveFile)
+		}
 	}
 	// A final filesystem write/close can outlast cancellation yet return nil.
 	// Check before release, which itself cancels this download-only context.
