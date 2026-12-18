@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -15,8 +16,91 @@ import (
 	"github.com/buildkite/agent/v4/agent"
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/process"
+	"github.com/buildkite/agent/v4/internal/self"
 	"github.com/buildkite/shellwords"
 )
+
+func TestJobTimingReplacedBootstrap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX bootstrap script")
+	}
+	t.Parallel()
+	dir := t.TempDir()
+	exe := filepath.Join(dir, "agent")
+	ctx := self.OverridePath(t.Context(), exe)
+	if err := os.Symlink(os.Args[0], exe); err != nil {
+		t.Fatal(err)
+	}
+	endpoint := createTestAgentEndpoint()
+	server := endpoint.server()
+	defer server.Close()
+	job := &api.Job{
+		ID: defaultJobID, Token: "bkaj_job-token", ChunksMaxSizeBytes: 1024,
+		JobTimings: &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536},
+	}
+	jr := newTestJobRunner(t, ctx, testRunJobConfig{
+		job: job, server: server,
+		agentCfg: agent.AgentConfiguration{BootstrapScript: shellwords.Quote(exe) + " bootstrap", JobContextDir: dir},
+	})
+	// Replace the executable after preparing the handoff. Older bootstraps ignore the extra JSON field.
+	script := `#!/bin/sh
+[ "$*" = bootstrap ] || exit 97
+case "$BUILDKITE_JOB_TIMINGS" in *report_path*) ;; *) exit 96;; esac
+if (echo inherited >&3) 2>/dev/null; then exit 98; fi
+`
+	if err := os.WriteFile(exe+".new", []byte(script), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(exe+".new", exe); err != nil {
+		t.Fatal(err)
+	}
+	if err := jr.Run(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if got := endpoint.finishesFor(t, defaultJobID); len(got) != 1 || got[0].ExitStatus != "0" {
+		t.Fatalf("replacement bootstrap failed: %+v", got)
+	}
+	if len(endpoint.calls["/jobs/"+defaultJobID+"/timings"]) != 0 {
+		t.Error("an empty file should not trigger an upload")
+	}
+}
+
+func TestJobTimingCancelledBeforeBootstrap(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("file handoff requires a Unix bootstrap")
+	}
+	t.Parallel()
+	endpoint := createTestAgentEndpoint()
+	runner := make(chan *agent.JobRunner, 1)
+	server := endpoint.server(route{
+		Method: "PUT", Path: "/jobs/{id}/start",
+		HandlerFunc: func(w http.ResponseWriter, _ *http.Request) {
+			if err := (<-runner).Cancel(agent.CancelReasonAgentStopping); err != nil {
+				t.Error(err)
+			}
+			w.WriteHeader(http.StatusOK)
+		},
+	})
+	defer server.Close()
+	ctx := t.Context()
+	jr := newTestJobRunner(t, ctx, testRunJobConfig{
+		job: &api.Job{
+			ID: defaultJobID, Token: "bkaj_job-token", ChunksMaxSizeBytes: 1024,
+			JobTimings: &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536},
+		},
+		server:   server,
+		agentCfg: agent.AgentConfiguration{BootstrapScript: shellwords.Quote(self.Path(ctx)) + " bootstrap", JobContextDir: t.TempDir()},
+	})
+	runner <- jr
+
+	if err := jr.Run(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if got := endpoint.finishesFor(t, defaultJobID); len(got) != 1 || got[0].SignalReason != agent.SignalReasonAgentStop || got[0].ExitStatus != "-1" {
+		t.Fatalf("expected cancellation before bootstrap, got %+v", got)
+	}
+}
 
 func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 	if runtime.GOOS == "windows" {
@@ -36,8 +120,15 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 		wantReport                bool
 		pluginIndices             []int
 		stalled, cancelled, debug bool
+		overlap, cancelUpload     bool
+		invalidLimits             bool
+		missingFile               bool
 	}{
+		{name: "missing file falls back to direct reporting", instructions: true, missingFile: true, status: 202, wantReport: true},
+		{name: "invalid limits", invalidLimits: true},
 		{name: "success includes pre-exit", status: 202, instructions: true, wantReport: true},
+		{name: "flush logs while reporting", status: 202, instructions: true, wantReport: true, overlap: true},
+		{name: "cancel in-flight upload", instructions: true, wantReport: true, overlap: true, cancelUpload: true},
 		{name: "failure preserves exit status", status: 202, exit: 23, instructions: true, wantReport: true},
 		{name: "refused report preserves success", status: 429, instructions: true, wantReport: true},
 		{name: "refused report in debug mode", status: 429, instructions: true, wantReport: true, debug: true},
@@ -54,11 +145,54 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 		{name: "cancelled job skips reporting", instructions: true, cancelled: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
+			// Avoid competing for the upload deadline with other bootstrap processes.
+			if !tc.overlap {
+				t.Parallel()
+			}
 			endpoint := createTestAgentEndpoint()
+			reporting := make(chan struct{})
+			hooks := t.TempDir()
+			finalChunk := make(chan struct{})
+			finished := make(chan struct{})
+			cancelRequested := make(chan struct{})
+			contextDir := t.TempDir()
+			filePattern := filepath.Join(contextDir, "job-timings-*")
 			server := endpoint.server(route{
+				Method: "GET", Path: "/jobs/{id}",
+				HandlerFunc: func(w http.ResponseWriter, r *http.Request) {
+					select {
+					case <-cancelRequested:
+						_, _ = fmt.Fprint(w, `{"state":"canceling"}`)
+					default:
+						endpoint.getJobsHandler()(w, r)
+					}
+				},
+			}, route{
 				Method: "POST", Path: "/jobs/{id}/timings",
 				HandlerFunc: func(w http.ResponseWriter, r *http.Request) {
+					if tc.overlap {
+						close(reporting)
+						select {
+						case <-finalChunk:
+						case <-r.Context().Done():
+							t.Error("timing upload blocked the final log chunk")
+							return
+						}
+						if tc.cancelUpload {
+							close(cancelRequested)
+							select {
+							case <-r.Context().Done():
+							case <-time.After(time.Second):
+								t.Error("Cancel did not stop the upload")
+							}
+							return
+						}
+						select {
+						case <-finished:
+							t.Error("job finished before the timing response")
+						case <-time.After(250 * time.Millisecond):
+						}
+					}
 					if tc.stalled {
 						started := time.Now()
 						select {
@@ -76,9 +210,38 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 						_, _ = fmt.Fprint(w, "private upstream response")
 					}
 				},
+			}, route{
+				Method: "POST", Path: "/jobs/{id}/chunks",
+				HandlerFunc: func(w http.ResponseWriter, r *http.Request) {
+					endpoint.chunksHandler()(w, r)
+					if !tc.overlap {
+						return
+					}
+					seq, _ := strconv.Atoi(r.URL.Query().Get("sequence"))
+					endpoint.mtx.Lock()
+					chunk := endpoint.logChunks[seq]
+					endpoint.mtx.Unlock()
+					if !strings.Contains(chunk, "pre-exit-ran") {
+						return
+					}
+					select {
+					case <-reporting:
+						close(finalChunk)
+					case <-time.After(5 * time.Second):
+						t.Error("log flush blocked timing upload")
+					}
+				},
+			}, route{
+				Method: "PUT", Path: "/jobs/{id}/finish",
+				HandlerFunc: func(w http.ResponseWriter, _ *http.Request) {
+					close(finished)
+					if files, err := filepath.Glob(filePattern); err != nil || len(files) != 0 {
+						t.Errorf("timing files remaining at finish: %v, %v", files, err)
+					}
+					w.WriteHeader(http.StatusOK)
+				},
 			})
 			defer server.Close()
-			hooks := t.TempDir()
 			checkout := t.TempDir()
 			for _, plugin := range []string{"plugin-a", "plugin-b"} {
 				dir := filepath.Join(checkout, plugin, "hooks")
@@ -124,27 +287,57 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 				}
 				job.JobTimings = &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: indices}
 			}
+			if tc.invalidLimits {
+				job.JobTimings = &api.JobTimingInstructions{MaxSizeBytes: 65536}
+			}
 			if tc.jobOptOut != "" {
 				job.Env["BUILDKITE_NO_JOB_TIMINGS"] = tc.jobOptOut
+			}
+			ctx := t.Context()
+			if tc.overlap {
+				job.JobTimings.AttributeKeys = []string{"buildkite.program_status", "buildkite.program_status.message", "buildkite.program_status.id"}
+				command = `printf '\033]7501;state=working:id=build:app=cargo:msg=Q29tcGlsaW5n\007'; ` + command
+				job.Env["BUILDKITE_JOB_TIMINGS"] = `{"report_path":"ignored"}`
+				job.Env["BUILDKITE_COMMAND"] = `case "$BUILDKITE_JOB_TIMINGS" in *report_path*) exit 98;; esac; ` + command
+				job.ChunksIntervalSeconds = 60
 			}
 
 			bootstrap := shellwords.Quote(executable) + " bootstrap"
 			if tc.debug {
 				bootstrap += " --debug"
 			}
-			err := runJob(t, t.Context(), testRunJobConfig{
+			jr := newTestJobRunner(t, ctx, testRunJobConfig{
 				job: job, server: server, cancelSignal: process.SIGTERM,
+				statusInterval: 100 * time.Millisecond,
 				agentCfg: agent.AgentConfiguration{
-					BootstrapScript: bootstrap,
-					BuildPath:       t.TempDir(), HooksPath: hooks, SkipCheckout: true, CommandEval: true,
+					BootstrapScript:      bootstrap,
+					JobContextDir:        contextDir,
+					ProgramStatusEnabled: true,
+					CancelSignalTimeout:  5 * time.Second,
+					BuildPath:            t.TempDir(), HooksPath: hooks, SkipCheckout: true, CommandEval: true,
 					GitMirrorCheckoutMode: "reference",
 					Shell:                 "/bin/sh -e -c", GitCommitVerification: "off", LocalHooksEnabled: true,
 					NoJobTimings:   tc.agentOptOut,
 					PluginsEnabled: true,
 				},
 			})
-			if err != nil {
+			files, err := filepath.Glob(filePattern)
+			wantFile := tc.instructions && !tc.agentOptOut && tc.jobOptOut != "true" && !tc.debug
+			if err != nil || len(files) > 1 || (len(files) == 1) != wantFile {
+				t.Fatalf("timing files = %v, %v; want file: %t", files, err, wantFile)
+			}
+			if tc.missingFile {
+				if err := os.Remove(files[0]); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := jr.Run(ctx, nil); err != nil {
 				t.Fatal(err)
+			}
+			if wantFile {
+				if _, err := os.Stat(files[0]); !os.IsNotExist(err) {
+					t.Errorf("timing file not cleaned up: %v", err)
+				}
 			}
 			finishes := endpoint.finishesFor(t, defaultJobID)
 			wantExit := "0"
@@ -190,6 +383,11 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 			for _, operation := range report.Operations {
 				if operation.Name == "default command hook" {
 					commandSeen = true
+					if tc.overlap && !slices.ContainsFunc(operation.ProgramStatus, func(event api.JobTimingStatus) bool {
+						return event.ID == "build" && event.App == "cargo" && event.State == "working" && event.Message == "Compiling"
+					}) {
+						t.Errorf("missing command marker: %+v", operation.ProgramStatus)
+					}
 					wantOutcome := "success"
 					if tc.exit != 0 {
 						wantOutcome = "failure"
