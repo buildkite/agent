@@ -11,6 +11,7 @@ import (
 	"github.com/buildkite/agent/v4/internal/programstatus"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/replacer"
+	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/osc7501"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -20,15 +21,18 @@ import (
 // span, restoring the enclosing span when a hook or phase returns.
 func (e *Executor) outputSpan(ctx context.Context) func() {
 	restoreLogs := e.otlpLogSpan(ctx)
-	onReport := func(r osc7501.Report) { e.recordProgramStatus(ctx, r) }
 	restoreOutput := func() {}
 	if e.programStatus != nil {
-		restoreOutput = e.programStatus.SetReportHandler(onReport)
+		restoreOutput = e.programStatus.SetReportHandler(func(r osc7501.Report) {
+			e.recordProgramStatus(ctx, r, false)
+		})
 	}
 	var previous func(osc7501.Report)
 	if e.status != nil {
 		previous = e.status.r.OnReport
-		e.status.r.OnReport = onReport
+		e.status.r.OnReport = func(r osc7501.Report) {
+			e.recordProgramStatus(ctx, r, true)
+		}
 	}
 	return func() {
 		restoreOutput()
@@ -39,7 +43,8 @@ func (e *Executor) outputSpan(ctx context.Context) func() {
 	}
 }
 
-func (e *Executor) recordProgramStatus(ctx context.Context, r osc7501.Report) {
+func (e *Executor) recordProgramStatus(ctx context.Context, r osc7501.Report, fromAgent bool) {
+	tracetools.RecordProgramStatus(ctx, r, fromAgent, e.redactText)
 	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
 		return

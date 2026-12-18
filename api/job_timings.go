@@ -9,9 +9,10 @@ import (
 
 // JobTimingInstructions enables bounded timing reports for an accepted job.
 type JobTimingInstructions struct {
-	MaxOperations int   `json:"max_operations"`
-	MaxSizeBytes  int   `json:"max_size_bytes"`
-	PluginIndices []int `json:"plugin_indices"`
+	AttributeKeys []string `json:"attribute_keys,omitempty"`
+	MaxOperations int      `json:"max_operations"`
+	MaxSizeBytes  int      `json:"max_size_bytes"`
+	PluginIndices []int    `json:"plugin_indices"`
 }
 
 // JobTimingReport describes the operations recorded during one bootstrap run.
@@ -22,14 +23,27 @@ type JobTimingReport struct {
 	Operations        []JobTimingOperation `json:"operations"`
 }
 
-// JobTimingOperation contains timing and outcome, without span attributes or errors.
+// JobTimingOperation contains timing, outcome and any requested diagnostics.
 type JobTimingOperation struct {
-	Name       string         `json:"name"`
-	Parent     *int           `json:"parent"`
-	OffsetUS   int64          `json:"offset_us"`
-	DurationUS int64          `json:"duration_us"`
-	Outcome    string         `json:"outcome"`
-	Hook       *JobTimingHook `json:"hook,omitempty"`
+	Name          string            `json:"name"`
+	Parent        *int              `json:"parent"`
+	OffsetUS      int64             `json:"offset_us"`
+	DurationUS    int64             `json:"duration_us"`
+	Outcome       string            `json:"outcome"`
+	Hook          *JobTimingHook    `json:"hook,omitempty"`
+	Attributes    map[string]any    `json:"attributes,omitempty"`
+	ProgramStatus []JobTimingStatus `json:"program_status,omitempty"`
+}
+
+// JobTimingStatus locates a program status change relative to the report start.
+type JobTimingStatus struct {
+	OffsetUS int64  `json:"offset_us"`
+	State    string `json:"state"`
+	ID       string `json:"id,omitempty"`
+	App      string `json:"app,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+	Progress *int   `json:"progress,omitempty"`
+	Message  string `json:"message,omitempty"`
 }
 
 // JobTimingHook identifies a hook and, when known, its configured plugin position.

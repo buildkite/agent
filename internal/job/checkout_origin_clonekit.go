@@ -20,9 +20,9 @@ import (
 	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/shell"
+	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/google/uuid"
 	"go.opentelemetry.io/otel/attribute"
-	"go.opentelemetry.io/otel/trace"
 	"golang.org/x/sync/errgroup"
 )
 
@@ -67,7 +67,7 @@ func (a *gitCheckoutAttempt) originCloneKitSource(ctx context.Context, previousA
 // the last telemetry stage and a URL- and credential-free error, if any. The
 // caller owns staging cleanup and publication under the mirror clone lock.
 func seedOriginCloneKit(ctx context.Context, sh *shell.Shell, source, repository, staging string) (string, error) {
-	span := trace.SpanFromContext(ctx)
+	span := tracetools.SpanFromContext(ctx)
 	stage := "credentials"
 	u, _ := url.Parse(source) // eligibility checked before acquiring the clone lock
 	input := "protocol=https\nhost=" + u.Host + "\npath=" + strings.TrimPrefix(u.Path, "/") + "\n\n"
@@ -125,7 +125,7 @@ func cloneKitGit(ctx context.Context, sh *shell.Shell, args ...string) error {
 // records timings on the span in ctx. The caller owns staging cleanup and
 // decides what to do with the seed.
 func prepareCloneKitSeed(ctx context.Context, sh *shell.Shell, client *http.Client, m *cloneKitManifest, staging string) (string, error) {
-	span := trace.SpanFromContext(ctx)
+	span := tracetools.SpanFromContext(ctx)
 	stage := "prepare"
 	if err := os.Mkdir(staging, 0o777); err != nil {
 		return stage, errors.New("create staging failed")
