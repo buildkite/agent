@@ -81,7 +81,9 @@ variable also applies to cache exec and Git snapshots.
 On restore the agent reads through this directory: it uses a verified copy when
 one exists and otherwise downloads from the cache store and keeps a copy.
 Saves always upload to the cache store. The agent discards corrupt copies but
-never prunes the directory, so prune it yourself.
+never prunes the directory, so prune it yourself. On each local hit, the agent
+updates the modification time (mtime) of the archive and its .attrs.json sidecar
+if present, so you can prune the least recently used files first.
 
 Use a dedicated directory outside restore targets. Jobs sharing the volume can
 read and modify its contents. The agent verifies the digest against the registry

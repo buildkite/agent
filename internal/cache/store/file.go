@@ -390,6 +390,15 @@ func (b *LocalFileBlob) Download(ctx context.Context, key, destPath string) (*Tr
 		}
 	}
 
+	// External pruning uses the stored files' mtimes as their last use.
+	now := time.Now()
+	if err := os.Chtimes(dataPath, time.Time{}, now); err != nil {
+		slog.Warn("failed to refresh cached file mtime", "path", dataPath, "error", err)
+	}
+	if err := os.Chtimes(metaPath, time.Time{}, now); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Warn("failed to refresh cache metadata mtime", "path", metaPath, "error", err)
+	}
+
 	duration := time.Since(start)
 	averageSpeed := calculateTransferSpeedMBps(bytesWritten, duration)
 
