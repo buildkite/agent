@@ -48,6 +48,7 @@ func TestArtifactDownloaderConnectsToEndpoint(t *testing.T) {
 
 	d := NewDownloader(logger.Discard, ac, DownloaderConfig{
 		BuildID: "my-build",
+		Queries: []string{""},
 	})
 
 	if err := d.Download(ctx); err != nil {

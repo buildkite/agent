@@ -23,8 +23,8 @@ type DownloaderConfig struct {
 	// The ID of the Build
 	BuildID string
 
-	// The query used to find the artifacts
-	Query string
+	// The queries used to find the artifacts
+	Queries []string
 
 	// Which step should we look at for the jobs
 	Step string
@@ -75,10 +75,20 @@ func (a *Downloader) Download(ctx context.Context) error {
 		return fmt.Errorf("%s is not a directory", destination)
 	}
 
-	artifacts, err := NewSearcher(a.logger, a.apiClient, a.conf.BuildID).
-		Search(ctx, a.conf.Query, a.conf.Step, a.conf.IncludeRetriedJobs, false)
-	if err != nil {
-		return err
+	searcher := NewSearcher(a.logger, a.apiClient, a.conf.BuildID)
+	seen := make(map[string]bool)
+	var artifacts []*api.Artifact
+	for _, query := range a.conf.Queries {
+		matches, err := searcher.Search(ctx, query, a.conf.Step, a.conf.IncludeRetriedJobs, false)
+		if err != nil {
+			return err
+		}
+		for _, match := range matches {
+			if !seen[match.ID] {
+				seen[match.ID] = true
+				artifacts = append(artifacts, match)
+			}
+		}
 	}
 
 	artifactCount := len(artifacts)
