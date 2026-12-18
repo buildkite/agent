@@ -1,6 +1,9 @@
 package artifact
 
 import (
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +11,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -206,5 +211,88 @@ func TestDownloadChecksumMismatchPreservesTarget(t *testing.T) {
 	}
 	if entries, err := os.ReadDir(destination); err != nil || len(entries) != 1 {
 		t.Errorf("destination contains %d entries, %v; want only original artifact", len(entries), err)
+	}
+}
+
+func TestDownloaderCancelDuringSendDoesNotLeakGoroutines(t *testing.T) {
+	workerCount := 10 * runtime.GOMAXPROCS(0)
+	artifactCount := workerCount + 1
+
+	var started atomic.Int32
+	allWorkersBusy := make(chan struct{})
+	var closeOnce sync.Once
+
+	var server *httptest.Server
+	server = httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		switch req.URL.RequestURI() {
+		case "/builds/my-build/artifacts/search?state=finished":
+			artifacts := make([]map[string]any, artifactCount)
+			for i := range artifacts {
+				artifacts[i] = map[string]any{
+					"id":            fmt.Sprintf("id-%d", i),
+					"file_size":     2,
+					"absolute_path": fmt.Sprintf("artifact-%d.txt", i),
+					"path":          fmt.Sprintf("artifact-%d.txt", i),
+					"url":           server.URL + "/download",
+				}
+			}
+			_ = json.NewEncoder(rw).Encode(artifacts)
+		case "/download":
+			if int(started.Add(1)) == workerCount {
+				closeOnce.Do(func() { close(allWorkersBusy) })
+			}
+			<-req.Context().Done()
+		default:
+			http.Error(rw, "Not found", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	ac := api.NewClient(logger.Discard, api.Config{
+		Endpoint: server.URL,
+		Token:    "llamasforever",
+	})
+	d := NewDownloader(logger.Discard, ac, DownloaderConfig{
+		BuildID:     "my-build",
+		Destination: t.TempDir(),
+	})
+
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- d.Download(ctx)
+	}()
+
+	select {
+	case <-allWorkersBusy:
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for download workers to start")
+	}
+
+	cancel()
+
+	select {
+	case err := <-errCh:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("Download() = %v, want context.Canceled", err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("timed out waiting for Download() to return after cancellation")
+	}
+
+	// Wait briefly for the error-collector goroutine to finish after errorsCh closes.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		buf := make([]byte, 1<<20)
+		n := runtime.Stack(buf, true)
+		if !strings.Contains(string(buf[:n]), "(*Downloader).Download.") {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("leaked Downloader.Download goroutine:\n%s", buf[:n])
+		}
+		time.Sleep(10 * time.Millisecond)
 	}
 }
