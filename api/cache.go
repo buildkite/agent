@@ -66,7 +66,9 @@ type CacheEntryCreateReq struct {
 // object name is not echoed back — the agent derives it from the blob digest.
 type CacheEntryCreateResp struct {
 	UploadID           string   `json:"upload_id"`
+	Store              string   `json:"store"`
 	Multipart          bool     `json:"multipart"`
+	PartSize           int64    `json:"part_size"`
 	UploadInstructions []string `json:"upload_instructions"`
 	Message            string   `json:"message"`
 	// RetentionDays is how long the backing blob should be kept, matching the
@@ -192,7 +194,7 @@ type CacheRegistryResp struct {
 }
 
 // CacheEntryCommitReq is the request body for committing a created cache entry.
-// e_tags is required for non-local store adapters and ignored for local ones.
+// e_tags contains the ordered ETags for a multipart storage provider upload.
 type CacheEntryCommitReq struct {
 	UploadID string   `json:"upload_id"`
 	ETags    []string `json:"e_tags,omitempty"`
@@ -204,7 +206,7 @@ type CacheEntryCommitReq struct {
 // and confirm (restore). The server only logs it:
 // it never rejects a request over its stats.
 type CacheStats struct {
-	// Backend is the blob store the agent transferred with: "s3", "nsc" or "file".
+	// Backend is the blob store the agent transferred with: "s3", "nsc", "file" or "storage_provider".
 	Backend    string `json:"backend,omitempty"`
 	TotalMs    int64  `json:"total_ms"`
 	ArchiveMs  int64  `json:"archive_ms"`
@@ -397,8 +399,14 @@ func cachePath(format string, args ...any) string {
 // treat non-2xx as an error — cache responses use 404 + a message to signal a
 // miss, and callers want to inspect the status themselves.
 func (c *Client) cacheDo(req *http.Request, resp any) (*Response, error) {
+	// Upload and download instructions contain signed URLs. Never dump them.
+	debug := c.conf.DebugHTTP
+	switch resp.(type) {
+	case *CacheEntryCreateResp, *CacheEntryRetrieveResp:
+		debug = false
+	}
 	httpResp, err := agenthttp.Do(c.logger, c.client, req,
-		agenthttp.WithDebugHTTP(c.conf.DebugHTTP),
+		agenthttp.WithDebugHTTP(debug),
 		agenthttp.WithTraceHTTP(c.conf.TraceHTTP),
 	)
 	if err != nil {

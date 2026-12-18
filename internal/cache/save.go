@@ -217,31 +217,42 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 		attribute.String("cache.object_name", storeObjectName),
 	)
 
-	blobStore, err := store.NewBlobStore(ctx, registryResp.Store, c.bucketURL)
-	if err != nil {
-		span.RecordError(err)
-		span.SetStatus(codes.Error, "failed to create blob store")
-		return result, fmt.Errorf("failed to create blob store: %w", err)
+	if createResp.Store != "" && createResp.Store != registryResp.Store {
+		return result, errors.New("cache store changed during save")
 	}
+	var blobStore store.Blob
+	if registryResp.Store != store.StorageProvider {
+		blobStore, err = store.NewBlobStore(ctx, registryResp.Store, c.bucketURL)
+		if err != nil {
+			span.RecordError(err)
+			span.SetStatus(codes.Error, "failed to create blob store")
+			return result, fmt.Errorf("failed to create blob store: %w", err)
+		}
 
-	// Content-addressed storage: a blob already stored under this digest holds
-	// these exact bytes, so don't upload it again. Trusting a blob this save
-	// didn't write is safe because restore verifies the digest before unpacking.
-	// --force always uploads, replacing a suspect blob.
-	//
-	// A skipped blob's retention is deliberately not refreshed: restore refreshes
-	// it only after the digest verifies, so a good blob in use stays alive while
-	// a corrupt one ages out instead of being kept alive by every save.
-	result.UploadSkipped = !c.force && blobAlreadyStored(ctx, blobStore, storeObjectName, archiveInfo.Size)
+		// Content-addressed storage: a blob already stored under this digest holds
+		// these exact bytes, so don't upload it again. Trusting a blob this save
+		// didn't write is safe because restore verifies the digest before unpacking.
+		// --force always uploads, replacing a suspect blob.
+		//
+		// A skipped blob's retention is deliberately not refreshed: restore refreshes
+		// it only after the digest verifies, so a good blob in use stays alive while
+		// a corrupt one ages out instead of being kept alive by every save.
+		result.UploadSkipped = !c.force && blobAlreadyStored(ctx, blobStore, storeObjectName, archiveInfo.Size)
+	}
 	span.SetAttributes(attribute.Bool("cache.upload_skipped", result.UploadSkipped))
 
+	var etags []string
 	transferInfo := &store.TransferInfo{}
 	if result.UploadSkipped {
 		c.callProgress(cacheID, "uploading", "Cache archive already in store, skipping upload", 0, 0)
 	} else {
 		c.callProgress(cacheID, "uploading", "Uploading cache archive", 0, int(archiveInfo.Size))
 
-		transferInfo, err = blobStore.Upload(ctx, archiveInfo.ArchivePath, storeObjectName, time.Duration(createResp.RetentionDays)*24*time.Hour)
+		if registryResp.Store == store.StorageProvider {
+			transferInfo, etags, err = store.UploadProvider(ctx, archiveInfo.ArchivePath, archiveInfo.Size, createResp)
+		} else {
+			transferInfo, err = blobStore.Upload(ctx, archiveInfo.ArchivePath, storeObjectName, time.Duration(createResp.RetentionDays)*24*time.Hour)
+		}
 		if err != nil {
 			span.RecordError(err)
 			span.SetStatus(codes.Error, "failed to upload cache")
@@ -283,11 +294,9 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	// Retry-safe: server-side put_item is an unconditional overwrite with
 	// deterministic content.
 	_, _, err = api.Retry(ctx, newRetrier(), slogWarnf("cache entry commit failed, retrying"), func(ctx context.Context) (api.CacheEntryCommitResp, *api.Response, error) {
-		// ETags is intentionally unset in M1: the agent-managed (local) store
-		// adapter doesn't require multipart e-tags. It's populated only for
-		// backend-managed multipart uploads, which land in a later milestone.
 		return c.api.CacheEntryCommit(ctx, c.registry, api.CacheEntryCommitReq{
 			UploadID: createResp.UploadID,
+			ETags:    etags,
 			Stats:    stats,
 		})
 	})
