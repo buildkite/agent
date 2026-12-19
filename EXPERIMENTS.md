@@ -73,7 +73,35 @@ The executor mounts the local Docker socket by default, giving jobs control of
 the Docker host. Use only with trusted workloads. Pass `--executor-docker-mount-socket=false`
 to omit that bind mount. This does not isolate jobs from shared host paths or any
 access you grant through operator mounts or networking. Keep experimental agents
-in a separate queue; other executors do not consume the Agent API image field.
+in a separate queue.
+
+### `smolvm-executor`
+
+Run each job in a disposable branch of a running [SmolVM](https://github.com/smol-machines/smolvm)
+machine on Linux with KVM. The host agent stays registered across jobs. Install
+`smolvm` on its PATH (tested with 1.42.0). As the same OS user, start a trusted
+machine named `ci` with `smolvm machine start --name ci --branchable`, then run:
+
+```bash
+buildkite-agent start --experiment smolvm-executor --executor smolvm \
+  --executor-smolvm-parent ci --tags queue=smolvm
+```
+
+Install the matching agent at `/usr/local/bin/buildkite-agent` inside the parent.
+Provide `/bin/sh`, `cat`, `head`, the configured shell, Git, CA certificates and
+any tools the job needs. Build, plugin, socket and job hook paths refer to paths
+inside the guest. The agent copies the job environment files into the branch,
+streams bootstrap output without a PTY and deletes the child on cleanup.
+Jobs need a job-scoped token. Job images and custom bootstrap scripts aren't supported.
+
+Use a dedicated queue and parent per trust boundary. Children inherit the parent's
+memory, disks, network access and mounts. Keep credentials, host directories and
+control sockets out of the parent. Restrict network access and bound the worker's
+resources on the host. After a host crash or forced agent exit, check for leftover
+`bk-` children with `smolvm machine ls` before restarting the worker.
+
+To test without registration, set `BUILDKITE_TEST_SMOLVM_PARENT` to a disposable
+Linux amd64 parent with the agent installed and run `go test ./agent -run '^TestSmolVMLive$' -count=1 -v`.
 
 ### `pre-bootstrap-hook-timeout`
 
