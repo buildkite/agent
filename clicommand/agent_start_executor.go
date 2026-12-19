@@ -18,9 +18,9 @@ func resolveExecutor(executor string, kubernetesExec bool) (string, error) {
 			return agent.ExecutorKubernetes, nil
 		}
 		return agent.ExecutorExec, nil
-	case agent.ExecutorExec, agent.ExecutorDocker:
+	case agent.ExecutorExec, agent.ExecutorDocker, agent.ExecutorSmolVM:
 	default:
-		return "", fmt.Errorf("unknown executor %q, must be exec or docker", executor)
+		return "", fmt.Errorf("unknown executor %q, must be exec, docker or smolvm", executor)
 	}
 	if kubernetesExec {
 		return "", fmt.Errorf("kubernetes-exec cannot be combined with executor %q", executor)

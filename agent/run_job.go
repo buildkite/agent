@@ -483,7 +483,7 @@ func (r *JobRunner) runJob(ctx context.Context) core.ProcessExit {
 			Status:       -1,
 			SignalReason: SignalReasonProcessRunError,
 		}
-		if r.conf.Executor != ExecutorDocker {
+		if r.conf.Executor != ExecutorDocker && r.conf.Executor != ExecutorSmolVM {
 			return exit
 		}
 		switch {

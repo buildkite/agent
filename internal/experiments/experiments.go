@@ -25,6 +25,7 @@ const (
 	// Available experiments
 	AgentAPI                       = "agent-api"
 	DockerExecutor                 = "docker-executor"
+	SmolVMExecutor                 = "smolvm-executor"
 	GitAcceleratorCloneKit         = "git-accelerator-clonekit"
 	GitAcceleratorMirror           = "git-accelerator-mirror"
 	InterpolationPrefersRuntimeEnv = "interpolation-prefers-runtime-env"
@@ -61,6 +62,7 @@ var (
 	Available = map[string]struct{}{
 		AgentAPI:                       {},
 		DockerExecutor:                 {},
+		SmolVMExecutor:                 {},
 		GitAcceleratorCloneKit:         {},
 		GitAcceleratorMirror:           {},
 		InterpolationPrefersRuntimeEnv: {},
