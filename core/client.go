@@ -233,6 +233,8 @@ func (c *Client) FinishJob(ctx context.Context, job *api.Job, finishedAt time.Ti
 		resp, err := c.APIClient.FinishJob(ctx, job, ignoreAgentInDispatches)
 		return struct{}{}, resp, err
 	})
+	// The measurements belong only to this finish attempt and its retries.
+	job.CompletionTimings = nil
 	return err
 }
 

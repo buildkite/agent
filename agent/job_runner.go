@@ -127,6 +127,7 @@ type JobRunner struct {
 	timingFile    *os.File
 	cancelTimings context.CancelFunc
 	timings       sync.WaitGroup
+	completion    *completionTimings
 
 	// The internal buffer of the process output
 	output *process.Buffer
@@ -562,6 +563,9 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	}
 	setEnv("BUILDKITE_NO_JOB_TIMINGS", strconv.FormatBool(noJobTimings))
 	if timingInstructions != nil && !noJobTimings {
+		if timingInstructions.CompletionTimings && r.conf.Job.Token != "" {
+			r.completion = &completionTimings{}
+		}
 		instructions, err := json.Marshal(timingInstructions)
 		if err == nil {
 			env["BUILDKITE_JOB_TIMINGS"] = string(instructions)

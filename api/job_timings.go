@@ -9,10 +9,28 @@ import (
 
 // JobTimingInstructions enables bounded timing reports for an accepted job.
 type JobTimingInstructions struct {
-	AttributeKeys []string `json:"attribute_keys,omitempty"`
-	MaxOperations int      `json:"max_operations"`
-	MaxSizeBytes  int      `json:"max_size_bytes"`
-	PluginIndices []int    `json:"plugin_indices"`
+	AttributeKeys     []string             `json:"attribute_keys,omitempty"`
+	MaxOperations     int                  `json:"max_operations"`
+	MaxSizeBytes      int                  `json:"max_size_bytes"`
+	PluginIndices     []int                `json:"plugin_indices"`
+	CompletionTimings CompletionTimingFlag `json:"completion_timings,omitempty"`
+}
+
+// CompletionTimingFlag ignores unexpected values without rejecting the job.
+type CompletionTimingFlag bool
+
+func (f *CompletionTimingFlag) UnmarshalJSON(data []byte) error {
+	*f = string(data) == "true"
+	return nil
+}
+
+// JobCompletionTimings measures cleanup before the first finish request.
+type JobCompletionTimings struct {
+	StartedAt      time.Time `json:"started_at"`
+	DurationUS     int64     `json:"duration_us"`
+	LogFlushUS     int64     `json:"log_flush_us"`
+	TimingWaitUS   *int64    `json:"timing_wait_us,omitempty"`
+	TimingUploadUS *int64    `json:"timing_upload_us,omitempty"`
 }
 
 // Bounded caps the server's limits at the agent's maximum report size and operation count.

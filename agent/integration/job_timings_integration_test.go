@@ -60,6 +60,7 @@ if (echo inherited >&3) 2>/dev/null; then exit 98; fi
 	if got := endpoint.finishesFor(t, defaultJobID); len(got) != 1 || got[0].ExitStatus != "0" {
 		t.Fatalf("replacement bootstrap failed: %+v", got)
 	}
+	checkCompletionTimings(t, endpoint, false, false, false, false)
 	if len(endpoint.calls["/jobs/"+defaultJobID+"/timings"]) != 0 {
 		t.Error("an empty file should not trigger an upload")
 	}
@@ -86,7 +87,7 @@ func TestJobTimingCancelledBeforeBootstrap(t *testing.T) {
 	jr := newTestJobRunner(t, ctx, testRunJobConfig{
 		job: &api.Job{
 			ID: defaultJobID, Token: "bkaj_job-token", ChunksMaxSizeBytes: 1024,
-			JobTimings: &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536},
+			JobTimings: &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, CompletionTimings: true},
 		},
 		server:   server,
 		agentCfg: agent.AgentConfiguration{BootstrapScript: shellwords.Quote(self.Path(ctx)) + " bootstrap", JobContextDir: t.TempDir()},
@@ -99,6 +100,47 @@ func TestJobTimingCancelledBeforeBootstrap(t *testing.T) {
 
 	if got := endpoint.finishesFor(t, defaultJobID); len(got) != 1 || got[0].SignalReason != agent.SignalReasonAgentStop || got[0].ExitStatus != "-1" {
 		t.Fatalf("expected cancellation before bootstrap, got %+v", got)
+	}
+	checkCompletionTimings(t, endpoint, false, false, false, false)
+}
+
+func checkCompletionTimings(t *testing.T, endpoint *testAgentEndpoint, enabled, wait, upload, overlap bool) {
+	t.Helper()
+	endpoint.mtx.Lock()
+	defer endpoint.mtx.Unlock()
+	var finish map[string]json.RawMessage
+	if err := json.Unmarshal(endpoint.calls["/jobs/"+defaultJobID+"/finish"][0], &finish); err != nil {
+		t.Fatal(err)
+	}
+	raw, ok := finish["completion_timings"]
+	if ok != enabled {
+		t.Fatalf("completion_timings = %s, want present: %t", raw, enabled)
+	}
+	if !enabled {
+		return
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(raw, &fields); err != nil {
+		t.Fatal(err)
+	}
+	var start time.Time
+	if err := json.Unmarshal(fields["started_at"], &start); err != nil || start.IsZero() || start.Location() != time.UTC {
+		t.Errorf("invalid started_at: %s", fields["started_at"])
+	}
+	delete(fields, "started_at")
+	for key, want := range map[string]bool{"duration_us": true, "log_flush_us": true, "timing_wait_us": wait, "timing_upload_us": upload} {
+		value, present := fields[key]
+		us, err := strconv.ParseInt(string(value), 10, 64)
+		if present != want || (present && (err != nil || us < 0 || us > time.Hour.Microseconds())) {
+			t.Errorf("%s = %s, want present: %t", key, value, want)
+		}
+		if overlap && (key == "duration_us" || key == "timing_upload_us") && us < 250000 {
+			t.Errorf("%s = %d, missing delayed response", key, us)
+		}
+		delete(fields, key)
+	}
+	if len(fields) != 0 {
+		t.Errorf("unexpected completion fields: %v", fields)
 	}
 }
 
@@ -285,7 +327,7 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 				if indices == nil {
 					indices = []int{0, 1}
 				}
-				job.JobTimings = &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: indices}
+				job.JobTimings = &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: indices, CompletionTimings: true}
 			}
 			if tc.invalidLimits {
 				job.JobTimings = &api.JobTimingInstructions{MaxSizeBytes: 65536}
@@ -348,6 +390,7 @@ func TestJobTimingReportingPreservesJobResult(t *testing.T) {
 			if len(finishes) != 1 || finishes[0].ExitStatus != wantExit || !strings.Contains(logs, "pre-exit-ran") {
 				t.Fatalf("finishes = %+v, want exit %s; logs:\n%s", finishes, wantExit, logs)
 			}
+			checkCompletionTimings(t, endpoint, wantFile || tc.debug, wantFile, wantFile && tc.wantReport && !tc.missingFile, tc.overlap && !tc.cancelUpload)
 			if strings.Contains(logs, "Ignored BUILDKITE_JOB_TIMINGS") {
 				t.Error("server timing instructions produced a protected-environment warning")
 			}
