@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/process"
@@ -13,6 +14,40 @@ import (
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/shellwords"
 )
+
+func TestCompletionTimingsRequireJobToken(t *testing.T) {
+	t.Parallel()
+	r := controlPlaneTestRunner(t, map[string]string{}, AgentConfiguration{})
+	r.conf.Job.JobTimings = &api.JobTimingInstructions{CompletionTimings: true}
+	if _, err := r.createEnvironment(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if r.completion != nil {
+		t.Error("agent token enabled completion timings without a job token")
+	}
+}
+
+func TestCompletionTimings(t *testing.T) {
+	t.Parallel()
+	start := time.Now()
+	for _, invalid := range []time.Duration{-1, time.Hour + 1} {
+		c := completionTimings{startedAt: start, logFlush: invalid}
+		if c.report(start) != nil {
+			t.Error("reported invalid log flush")
+		}
+		c.logFlush = 0
+		if c.report(start.Add(invalid)) != nil {
+			t.Error("reported invalid duration")
+		}
+		c.upload = &invalid
+		wait := time.Duration(0)
+		c.wait = &wait
+		got := c.report(start.Add(time.Hour))
+		if got == nil || got.DurationUS != 3600000000 || got.TimingUploadUS != nil || got.TimingWaitUS == nil || *got.TimingWaitUS != 0 {
+			t.Errorf("unexpected boundary measurements: %+v", got)
+		}
+	}
+}
 
 func TestJobTimingCancellationAfterProcessExit(t *testing.T) {
 	t.Parallel()

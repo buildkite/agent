@@ -318,6 +318,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 	if r.timingFile == nil {
 		wg.Go(func() { r.jobCancellationChecker(cctx, r.process.Done()) })
 		exit = r.runJob(cctx)
+		r.completion.start()
 	} else {
 		// Keep polling for cancellation until the upload ends, independently of log cleanup.
 		r.cancelLock.Lock()
@@ -334,6 +335,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 		r.cancelLock.Unlock()
 		r.timings.Go(func() { r.jobCancellationChecker(timingCtx, nil) })
 		exit = r.runJob(cctx)
+		r.completion.start()
 		r.timings.Go(func() {
 			defer cancelTimings()
 			r.uploadTimings(timingCtx)
@@ -583,12 +585,16 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	// Flush the job logs. If the process is never started, then logs from prior to the attempt to
 	// start the process will still be buffered. Also, there may still be logs in the buffer that
 	// were left behind because the uploader goroutine exited before it could flush them.
+	flushStart := time.Now()
 	if err := r.logStreamer.Process(ctx, r.output.ReadAndTruncate()); err != nil {
 		r.agentLogger.Warnf("Log streamer couldn't process final logs: %v", err)
 	}
 
 	// Stop the log streamer. This will block until all the chunks have been uploaded
 	r.logStreamer.Stop()
+	if r.completion != nil {
+		r.completion.logFlush = time.Since(flushStart)
+	}
 
 	// Warn about failed chunks
 	if count := r.logStreamer.FailedChunks(); count > 0 {
@@ -646,11 +652,16 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	jobMetrics.Count("jobs.finished", 1)
 
 	// The job token is only valid while the agent owns this job.
+	waitStart := time.Now()
 	r.timings.Wait()
+	if r.completion != nil && r.timingFile != nil {
+		r.completion.wait = new(time.Since(waitStart))
+	}
 	r.removeTimingFile()
 
 	// Finish the build in the Buildkite Agent API
 	// Once we tell the API we're finished it might assign us new work, so make sure everything else is done first.
+	r.conf.Job.CompletionTimings = r.completion.report(time.Now())
 	if err := r.client.FinishJob(ctx, r.conf.Job, finishedAt, exit, r.logStreamer.FailedChunks(), ignoreAgentInDispatches); err != nil {
 		r.agentLogger.Errorf("Couldn't mark job as finished: %v", err)
 	}

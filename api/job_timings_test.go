@@ -12,6 +12,19 @@ import (
 	"github.com/buildkite/agent/v4/logger"
 )
 
+func TestCompletionTimingInstructions(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{`true`, `false`, `null`, `"true"`, `1`, `{}`, `[true]`} {
+		var job api.Job
+		if err := json.Unmarshal([]byte(`{"job_timings":{"max_operations":42,"completion_timings":`+value+`}}`), &job); err != nil {
+			t.Fatal(err)
+		}
+		if job.JobTimings == nil || job.JobTimings.MaxOperations != 42 || bool(job.JobTimings.CompletionTimings) != (value == "true") {
+			t.Errorf("completion_timings=%s decoded as %+v", value, job.JobTimings)
+		}
+	}
+}
+
 func TestReportJobTimings(t *testing.T) {
 	t.Parallel()
 	for _, status := range []int{202, 400, 429, 503} {

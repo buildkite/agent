@@ -15,6 +15,42 @@ import (
 	"github.com/buildkite/shellwords"
 )
 
+// The upload can overlap log flushing. Only read upload after timings.Wait.
+type completionTimings struct {
+	startedAt    time.Time
+	logFlush     time.Duration
+	wait, upload *time.Duration
+}
+
+func (c *completionTimings) start() {
+	if c != nil {
+		c.startedAt = time.Now()
+	}
+}
+
+func (c *completionTimings) report(now time.Time) *api.JobCompletionTimings {
+	if c == nil || c.startedAt.IsZero() {
+		return nil
+	}
+	duration := now.Sub(c.startedAt)
+	if duration < 0 || duration > time.Hour || c.logFlush < 0 || c.logFlush > time.Hour {
+		return nil
+	}
+	optionalUS := func(d *time.Duration) *int64 {
+		if d == nil || *d < 0 || *d > time.Hour {
+			return nil
+		}
+		return new(d.Microseconds())
+	}
+	return &api.JobCompletionTimings{
+		StartedAt:      c.startedAt.UTC(),
+		DurationUS:     duration.Microseconds(),
+		LogFlushUS:     c.logFlush.Microseconds(),
+		TimingWaitUS:   optionalUS(c.wait),
+		TimingUploadUS: optionalUS(c.upload),
+	}
+}
+
 // Limit the handoff to the default Unix bootstrap. Other executors may run in separate containers.
 func (r *JobRunner) prepareTimingFile(ctx context.Context, env map[string]string, instructions *api.JobTimingInstructions) {
 	if runtime.GOOS == "windows" || (r.conf.Executor != "" && r.conf.Executor != ExecutorExec) {
@@ -71,7 +107,12 @@ func (r *JobRunner) uploadTimings(ctx context.Context) {
 	if report == nil {
 		return
 	}
-	if _, err := r.apiClient.ReportJobTimings(ctx, r.conf.Job.ID, report); err != nil {
+	started := time.Now()
+	_, err := r.apiClient.ReportJobTimings(ctx, r.conf.Job.ID, report)
+	if r.completion != nil {
+		r.completion.upload = new(time.Since(started))
+	}
+	if err != nil {
 		r.agentLogger.Debugf("Could not report job timings")
 	}
 }
