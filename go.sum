@@ -14,8 +14,8 @@ cloud.google.com/go/longrunning v1.3.0 h1:lZ6c8SJJBmILp/Wnr3vGnBLa0q+cYfSHRCcUfV
 cloud.google.com/go/longrunning v1.3.0/go.mod h1:wpgLxCn+UA3/TZ1bj/fW39mfDpwVlMPu1xKJyoMt7V0=
 connectrpc.com/connect v1.21.1 h1:h2kacdlzXpZU2OQFSv98xkjYXNUSr/ptxmGVbS/+CRM=
 connectrpc.com/connect v1.21.1/go.mod h1:fhMcVJ5w6r/yTYhnkEbW6+sIF7OZ5Ay7KYgmfebh2ek=
-drjosh.dev/assertzapper v0.3.2 h1:PFPKNBf606YuP9EDQAps7RvY6B7/0A9b5AjU5VyJViE=
-drjosh.dev/assertzapper v0.3.2/go.mod h1:hVa0H1RyIcDkaI2EhOF2JTSzJe5+TuxYzRTBpVGCw+k=
+drjosh.dev/assertzapper v0.3.3 h1:AmsM+/PvQFAKawMfCBg9en9vldTPoWLGfoXcYDJvC88=
+drjosh.dev/assertzapper v0.3.3/go.mod h1:hVa0H1RyIcDkaI2EhOF2JTSzJe5+TuxYzRTBpVGCw+k=
 drjosh.dev/zzglob v0.4.3 h1:m7kBj5XU4Tl3y2Yn+cP8j4vWfn/fFt11Xlftxwz6NIc=
 drjosh.dev/zzglob v0.4.3/go.mod h1:SbYDdesQC13iyGiEwV8dJfJbyz7/Qiawrd5ODdJQCoo=
 github.com/Azure/azure-sdk-for-go/sdk/azcore v1.23.3 h1:qgnWTiWs1G7AqcKZegFvkJD1bmXJcaDU3uC0ELSgZ5U=
