@@ -9,10 +9,35 @@ import (
 
 // JobTimingInstructions enables bounded timing reports for an accepted job.
 type JobTimingInstructions struct {
-	AttributeKeys []string `json:"attribute_keys,omitempty"`
-	MaxOperations int      `json:"max_operations"`
-	MaxSizeBytes  int      `json:"max_size_bytes"`
-	PluginIndices []int    `json:"plugin_indices"`
+	AttributeKeys     []string             `json:"attribute_keys,omitempty"`
+	MaxOperations     int                  `json:"max_operations"`
+	MaxSizeBytes      int                  `json:"max_size_bytes"`
+	PluginIndices     []int                `json:"plugin_indices"`
+	CompletionTimings CompletionTimingFlag `json:"completion_timings,omitempty"`
+}
+
+// CompletionTimingFlag ignores unexpected values without rejecting the job.
+type CompletionTimingFlag bool
+
+func (f *CompletionTimingFlag) UnmarshalJSON(data []byte) error {
+	*f = string(data) == "true"
+	return nil
+}
+
+// JobCompletionTimings measures cleanup before the first finish request.
+type JobCompletionTimings struct {
+	StartedAt      time.Time `json:"started_at"`
+	DurationUS     int64     `json:"duration_us"`
+	LogFlushUS     int64     `json:"log_flush_us"`
+	TimingWaitUS   *int64    `json:"timing_wait_us,omitempty"`
+	TimingUploadUS *int64    `json:"timing_upload_us,omitempty"`
+}
+
+// Bounded caps the server's limits at the agent's maximum report size and operation count.
+func (i JobTimingInstructions) Bounded() JobTimingInstructions {
+	i.MaxOperations = min(i.MaxOperations, 128)
+	i.MaxSizeBytes = min(i.MaxSizeBytes, 64*1024)
+	return i
 }
 
 // JobTimingReport describes the operations recorded during one bootstrap run.
@@ -21,6 +46,16 @@ type JobTimingReport struct {
 	DurationUS        int64                `json:"duration_us"`
 	DroppedOperations int                  `json:"dropped_operations"`
 	Operations        []JobTimingOperation `json:"operations"`
+}
+
+// Fits checks the size of the outgoing request, which can differ from the file on disk.
+func (r *JobTimingReport) Fits(limits JobTimingInstructions) bool {
+	if len(r.Operations) == 0 || len(r.Operations) > limits.MaxOperations {
+		return false
+	}
+	body, err := json.Marshal(r)
+	// The API client's JSON encoder appends a newline.
+	return err == nil && len(body)+1 <= limits.MaxSizeBytes
 }
 
 // JobTimingOperation contains timing, outcome and any requested diagnostics.

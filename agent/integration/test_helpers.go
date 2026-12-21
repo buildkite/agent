@@ -2,6 +2,7 @@ package integration
 
 import (
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"encoding/json"
@@ -51,9 +52,21 @@ type testRunJobConfig struct {
 	client           *api.Client
 	logger           logger.Logger
 	cancelSignal     process.Signal
+	statusInterval   time.Duration
 }
 
 func runJob(t *testing.T, ctx context.Context, cfg testRunJobConfig) error {
+	t.Helper()
+
+	jr := newTestJobRunner(t, ctx, cfg)
+	var ignoreAgentInDispatches *bool
+	if cfg.agentCfg.DisconnectAfterJob {
+		ignoreAgentInDispatches = ptr.To(true)
+	}
+	return jr.Run(ctx, ignoreAgentInDispatches)
+}
+
+func newTestJobRunner(t *testing.T, ctx context.Context, cfg testRunJobConfig) *agent.JobRunner {
 	t.Helper()
 
 	l := cfg.logger
@@ -85,18 +98,13 @@ func runJob(t *testing.T, ctx context.Context, cfg testRunJobConfig) error {
 		JobContextDir:      cfg.agentCfg.JobContextDir,
 		CancelSignal:       cfg.cancelSignal,
 		MetricsScope:       scope,
-		JobStatusInterval:  1 * time.Second,
+		JobStatusInterval:  cmp.Or(cfg.statusInterval, time.Second),
 	})
 	if err != nil {
 		t.Fatalf("agent.NewJobRunner() error = %v", err)
 	}
 
-	var ignoreAgentInDispatches *bool
-	if cfg.agentCfg.DisconnectAfterJob {
-		ignoreAgentInDispatches = ptr.To(true)
-	}
-
-	return jr.Run(ctx, ignoreAgentInDispatches)
+	return jr
 }
 
 type testAgentEndpoint struct {

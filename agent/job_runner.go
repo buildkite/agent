@@ -124,6 +124,11 @@ type JobRunner struct {
 	// The execution running the job's bootstrap
 	process JobExecution
 
+	timingFile    *os.File
+	cancelTimings context.CancelFunc
+	timings       sync.WaitGroup
+	completion    *completionTimings
+
 	// The internal buffer of the process output
 	output *process.Buffer
 
@@ -281,6 +286,11 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if r.process == nil {
+			r.removeTimingFile()
+		}
+	}()
 
 	// Our log streamer works off a buffer of output
 	r.output = &process.Buffer{}
@@ -553,6 +563,9 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	}
 	setEnv("BUILDKITE_NO_JOB_TIMINGS", strconv.FormatBool(noJobTimings))
 	if timingInstructions != nil && !noJobTimings {
+		if timingInstructions.CompletionTimings && r.conf.Job.Token != "" {
+			r.completion = &completionTimings{}
+		}
 		instructions, err := json.Marshal(timingInstructions)
 		if err == nil {
 			env["BUILDKITE_JOB_TIMINGS"] = string(instructions)
@@ -938,6 +951,11 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		env["BUILDKITE_IGNORED_ENV"] = strings.Join(ignoredEnv, ",")
 	}
 
+	// Keep the local report path out of the job environment files.
+	if env["BUILDKITE_JOB_TIMINGS"] != "" {
+		r.prepareTimingFile(ctx, env, timingInstructions)
+	}
+
 	// Convert the env map into a slice (which is what the script gear
 	// needs)
 	envSlice := []string{}
@@ -1130,7 +1148,7 @@ func (r *JobRunner) bootstrapHookEnvironment() *envutil.Environment {
 // jobCancellationChecker waits for the processes to start, then continuously
 // polls GetJobState to see if the job has been cancelled server-side. If so,
 // it calls r.Cancel.
-func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
+func (r *JobRunner) jobCancellationChecker(ctx context.Context, processDone <-chan struct{}) {
 	ctx, setStat, done := status.AddSimpleItem(ctx, "Job Cancellation Checker")
 	defer done()
 	setStat("Starting...")
@@ -1157,7 +1175,7 @@ func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
 			// continue below
 		case <-ctx.Done():
 			return
-		case <-r.process.Done():
+		case <-processDone:
 			return
 		}
 
@@ -1170,7 +1188,7 @@ func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
 			// continue below
 		case <-ctx.Done():
 			return
-		case <-r.process.Done():
+		case <-processDone:
 			return
 		}
 
