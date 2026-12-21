@@ -75,9 +75,6 @@ Example:
 
     $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
 
-Workload identities are in private preview, and must be enabled for your
-organization by Buildkite support.
-
 To register with an OIDC token instead of an agent token, point
 --workload-identity-source at a file holding a token issued for an agent trust
 policy's audience. The agent rereads the file on every registration attempt, so
@@ -868,12 +865,12 @@ var AgentStartCommand = &cli.Command{
 		AgentRegisterTokenFlag, // != AgentAccessToken
 		&cli.StringFlag{
 			Name:    "workload-identity-source",
-			Usage:   "Register with a workload identity instead of --token. One of file://PATH, to read an OIDC token issued for an agent trust policy's audience from PATH on every registration attempt; aws-sts, to get one from AWS STS GetWebIdentityToken; or gcp-metadata, to get one from the GCP metadata server. aws-sts and gcp-metadata need --trust-policy. This feature is in private preview and must be enabled for your organization by Buildkite support",
+			Usage:   "Register with a workload identity instead of --token. One of file://PATH, to read an OIDC token issued for an agent trust policy's audience from PATH on every registration attempt; aws-sts, to get one from AWS STS GetWebIdentityToken; or gcp-metadata, to get one from the GCP metadata server. aws-sts and gcp-metadata need --trust-policy",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"),
 		},
 		&cli.StringFlag{
 			Name:    "trust-policy",
-			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>. This feature is in private preview and must be enabled for your organization by Buildkite support",
+			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_TRUST_POLICY"),
 		},
 		EndpointFlag,
