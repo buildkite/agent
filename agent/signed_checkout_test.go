@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -297,8 +298,12 @@ func TestCreateEnvironmentCheckoutSecrets(t *testing.T) {
 				t.Fatal(err)
 			}
 			env := envutil.FromSlice(got)
-			if env.Exists("buildkite_secrets_config") {
-				t.Fatal("job injection survived")
+			// Inspect raw names: env.Exists is case-insensitive on Windows and
+			// would also match the legitimate uppercase configuration below.
+			for name := range envutil.SeqSlice(got) {
+				if strings.EqualFold(name, "BUILDKITE_SECRETS_CONFIG") && name != "BUILDKITE_SECRETS_CONFIG" {
+					t.Fatal("job injection alias survived")
+				}
 			}
 			if disabled {
 				if env.Exists("BUILDKITE_SECRETS_CONFIG") {
@@ -534,6 +539,9 @@ func TestSignedCheckoutBackendResponses(t *testing.T) {
 			}
 			raw := maps.Clone(job.Env)
 			r := controlPlaneTestRunner(t, job.Env, AgentConfiguration{CommandEval: true, CheckoutOverrideMode: envutil.CheckoutOverrideNone})
+			// Verification needs no env files. Each execution case creates fresh ones.
+			_ = r.envShellFile.Close()
+			_ = r.envJSONFile.Close()
 			r.signedJobEnv = raw
 			r.conf.Job = &job
 			wantInvalid := strings.Contains(name, "later")
@@ -574,11 +582,14 @@ func TestSignedCheckoutBackendResponses(t *testing.T) {
 					if diff := cmp.Diff(want, secrets); diff != "" {
 						t.Fatal(diff)
 					}
-					// A child process stands in for bootstrap and reads the actual process env.
-					cmd := exec.Command("/bin/sh", "-c", "test \"$BUILDKITE_GIT_CLONE_FLAGS\" = '--quiet --depth=7' && test -n \"$BUILDKITE_SECRETS_CONFIG\"")
-					cmd.Env = got
-					if out, err := cmd.CombinedOutput(); err != nil {
-						t.Fatalf("bootstrap stand-in: %v: %s", err, out)
+					// Only the child-process assertion needs a POSIX shell; the
+					// response and environment checks above run on every platform.
+					if runtime.GOOS != "windows" {
+						cmd := exec.Command("/bin/sh", "-c", "test \"$BUILDKITE_GIT_CLONE_FLAGS\" = '--quiet --depth=7' && test -n \"$BUILDKITE_SECRETS_CONFIG\"")
+						cmd.Env = got
+						if out, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("bootstrap stand-in: %v: %s", err, out)
+						}
 					}
 				}
 				after, err := json.Marshal(r.conf.Job.Step)
