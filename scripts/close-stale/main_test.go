@@ -80,11 +80,18 @@ func TestRun(t *testing.T) {
 						{"number":4,"state":"open","updated_at":"2025-04-19T03:00:00Z"},
 						{"number":7,"state":"open","created_at":"2025-04-19T03:00:00Z","updated_at":"2026-10-06T01:34:55Z"},
 						{"number":8,"state":"open","created_at":"2025-04-19T03:00:00Z","updated_at":"2026-10-06T01:34:55Z","pull_request":{}},
+						{"number":9,"state":"open","created_at":"2025-04-19T03:00:00Z","updated_at":"2026-10-06T01:34:55Z"},
 						{"number":5,"state":"open","created_at":"2025-04-20T03:00:00Z","updated_at":"2025-04-20T03:00:00Z"},
 						{"number":6,"state":"open","created_at":"2025-04-20T03:00:01Z","updated_at":"2025-04-20T03:00:01Z"}
 					]`)
 				case "/issues/1", "/issues/7":
 					_, _ = io.WriteString(w, `{"state":"open","comments":2,"updated_at":"2026-10-06T01:34:55Z"}`)
+				case "/issues/9":
+					_, _ = io.WriteString(w, `{"state":"open","comments":0}`)
+				case "/issues/9/events":
+					_, _ = io.WriteString(w, `[{"event":"pinned"},{"event":"unlabeled"}]`)
+				case "/issues/1/events":
+					_, _ = io.WriteString(w, `[{"event":"pinned"},{"event":"unpinned"}]`)
 				case "/issues/1/comments", "/issues/7/comments":
 					if r.URL.Query().Get("since") != "2025-04-20T03:00:00Z" {
 						t.Errorf("wrong comment cutoff: %s", r.URL)
@@ -141,9 +148,9 @@ func TestRun(t *testing.T) {
 				t.Errorf("comments = %v, want %v", comments, wantComments)
 			}
 
-			wantSummary := "Summary (completed): 2 closed; 2 comments posted; 3 skipped\n"
+			wantSummary := "Summary (completed): 2 closed; 2 comments posted; 4 skipped\n"
 			if dryRun {
-				wantSummary = "Summary (completed, dry run): 2 would close; 3 skipped\n"
+				wantSummary = "Summary (completed, dry run): 2 would close; 4 skipped\n"
 			}
 
 			if !strings.HasSuffix(logs.String(), wantSummary) {
@@ -174,6 +181,11 @@ func TestRunPagination(t *testing.T) {
 				t.Error(err)
 			}
 
+			return
+		}
+
+		if strings.HasSuffix(r.URL.Path, "/events") {
+			_, _ = io.WriteString(w, `[]`)
 			return
 		}
 
@@ -246,6 +258,8 @@ func TestRunSummaryAfterCommentFailure(t *testing.T) {
 		switch {
 		case r.Method == http.MethodPost:
 			http.Error(w, "forbidden", http.StatusForbidden)
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			_, _ = io.WriteString(w, `[]`)
 		case r.URL.Path == "/issues":
 			_, _ = io.WriteString(w, `[{"number":1,"state":"open","updated_at":"2020-01-01T00:00:00Z"}]`)
 		default:
@@ -286,6 +300,8 @@ func TestRunConcurrency(t *testing.T) {
 			if err := json.NewEncoder(w).Encode(items); err != nil {
 				t.Error(err)
 			}
+		case strings.HasSuffix(r.URL.Path, "/events"):
+			_, _ = io.WriteString(w, `[]`)
 		case r.Method == http.MethodGet:
 			n := active.Add(1)
 			for old := peak.Load(); n > old; old = peak.Load() {
@@ -343,7 +359,9 @@ func TestRunMutationPacing(t *testing.T) {
 	var mutations int
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet {
-			if r.URL.Path == "/issues" {
+			if strings.HasSuffix(r.URL.Path, "/events") {
+				_, _ = io.WriteString(w, `[]`)
+			} else if r.URL.Path == "/issues" {
 				_, _ = io.WriteString(w, `[
 					{"number":1,"state":"open","updated_at":"2020-01-01T00:00:00Z"},
 					{"number":2,"state":"open","updated_at":"2020-01-01T00:00:00Z"}

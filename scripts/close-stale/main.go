@@ -108,6 +108,31 @@ type item struct {
 	PullRequest *struct{} `json:"pull_request,omitempty"`
 }
 
+// The REST issue response doesn't include pin status. Events arrive oldest first.
+func (c *githubClient) isPinned(ctx context.Context, path string) (bool, error) {
+	var pinned bool
+	for page := 1; ; page++ {
+		var events []struct{ Event string }
+		eventsPath := fmt.Sprintf("%s/events?per_page=100&page=%d", path, page)
+		if err := c.request(ctx, http.MethodGet, eventsPath, "", &events); err != nil {
+			return false, err
+		}
+
+		for _, e := range events {
+			switch e.Event {
+			case "pinned":
+				pinned = true
+			case "unpinned":
+				pinned = false
+			}
+		}
+
+		if len(events) < 100 {
+			return pinned, nil
+		}
+	}
+}
+
 func run(ctx context.Context, client *githubClient, now time.Time, months int, dryRun bool) (err error) {
 	if months <= 0 {
 		return fmt.Errorf("months must be positive, got %d", months)
@@ -189,8 +214,7 @@ func run(ctx context.Context, client *githubClient, now time.Time, months int, d
 				return nil
 			}
 
-			// Labels also bump an issue's updated_at. Only a comment posted or
-			// edited since the cutoff keeps an old issue open.
+			// Labels also bump an issue's updated_at, so check comments directly.
 			if candidate.PullRequest == nil && current.Comments > 0 {
 				commentsPath := path + "/comments?per_page=1&since=" + cutoff.Format(time.RFC3339)
 				var comments []struct{}
@@ -199,6 +223,19 @@ func run(ctx context.Context, client *githubClient, now time.Time, months int, d
 				}
 
 				if len(comments) > 0 {
+					skipped.Add(1)
+					return nil
+				}
+			}
+
+			if candidate.PullRequest == nil {
+				pinned, err := client.isPinned(ctx, path)
+				if err != nil {
+					return err
+				}
+
+				if pinned {
+					log.Printf("Skipping pinned issue %s", current.URL)
 					skipped.Add(1)
 					return nil
 				}
