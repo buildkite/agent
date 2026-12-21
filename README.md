@@ -141,7 +141,7 @@ necessary.
 The Go module published by this repo (i.e. the one you could use by adding
 `import "github.com/buildkite/agent/v4"` to your code) is **not considered to be
 versioned using semantic versioning**. Breaking changes may be introduced in
-minor releases. Use the agent as a runtime depedency of your Go app at your own
+minor releases. Use the agent as a runtime dependency of your Go app at your own
 risk.
 
 ## Platform Support
