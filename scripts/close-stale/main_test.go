@@ -74,14 +74,29 @@ func TestRun(t *testing.T) {
 				case "/issues":
 					// Items 5 and 6 are exactly at and just after the cutoff.
 					_, _ = io.WriteString(w, `[
-						{"number":1,"state":"open","updated_at":"2025-04-19T03:00:00Z"},
+						{"number":1,"state":"open","created_at":"2021-07-01T00:00:00Z","updated_at":"2026-10-06T01:34:55Z"},
 						{"number":2,"state":"open","updated_at":"2025-04-19T03:00:00Z","pull_request":{}},
 						{"number":3,"state":"open","updated_at":"2025-04-19T03:00:00Z","pull_request":{}},
 						{"number":4,"state":"open","updated_at":"2025-04-19T03:00:00Z"},
-						{"number":5,"state":"open","updated_at":"2025-04-20T03:00:00Z"},
-						{"number":6,"state":"open","updated_at":"2025-04-20T03:00:01Z"}
+						{"number":7,"state":"open","created_at":"2025-04-19T03:00:00Z","updated_at":"2026-10-06T01:34:55Z"},
+						{"number":8,"state":"open","created_at":"2025-04-19T03:00:00Z","updated_at":"2026-10-06T01:34:55Z","pull_request":{}},
+						{"number":5,"state":"open","created_at":"2025-04-20T03:00:00Z","updated_at":"2025-04-20T03:00:00Z"},
+						{"number":6,"state":"open","created_at":"2025-04-20T03:00:01Z","updated_at":"2025-04-20T03:00:01Z"}
 					]`)
-				case "/issues/1", "/pulls/2":
+				case "/issues/1", "/issues/7":
+					_, _ = io.WriteString(w, `{"state":"open","comments":2,"updated_at":"2026-10-06T01:34:55Z"}`)
+				case "/issues/1/comments", "/issues/7/comments":
+					if r.URL.Query().Get("since") != "2025-04-20T03:00:00Z" {
+						t.Errorf("wrong comment cutoff: %s", r.URL)
+					}
+
+					if r.URL.Path == "/issues/1/comments" {
+						// Only the labels changed.
+						_, _ = io.WriteString(w, `[]`)
+					} else {
+						_, _ = io.WriteString(w, `[{"updated_at":"2025-04-20T03:00:00Z"}]`)
+					}
+				case "/pulls/2":
 					_, _ = io.WriteString(w, `{"state":"open","updated_at":"2025-04-19T03:00:00Z","html_url":"https://github.com/buildkite/agent"}`)
 				case "/pulls/3":
 					// A PR updated since the listing must not be closed.
@@ -126,9 +141,9 @@ func TestRun(t *testing.T) {
 				t.Errorf("comments = %v, want %v", comments, wantComments)
 			}
 
-			wantSummary := "Summary (completed): 2 closed; 2 comments posted; 2 skipped\n"
+			wantSummary := "Summary (completed): 2 closed; 2 comments posted; 3 skipped\n"
 			if dryRun {
-				wantSummary = "Summary (completed, dry run): 2 would close; 2 skipped\n"
+				wantSummary = "Summary (completed, dry run): 2 would close; 3 skipped\n"
 			}
 
 			if !strings.HasSuffix(logs.String(), wantSummary) {
@@ -192,7 +207,7 @@ func TestRunCalendarMonths(t *testing.T) {
 					t.Errorf("should leave March activity alone: %s", r.URL)
 				}
 
-				_, _ = fmt.Fprintf(w, `[{"number":1,"state":"open","updated_at":"%d-03-01T00:00:00Z"}]`, year-1)
+				_, _ = fmt.Fprintf(w, `[{"number":1,"state":"open","created_at":"%[1]d-03-01T00:00:00Z","updated_at":"%[1]d-03-01T00:00:00Z"}]`, year-1)
 			}))
 			defer server.Close()
 			client := &githubClient{baseURL: server.URL, http: server.Client()}

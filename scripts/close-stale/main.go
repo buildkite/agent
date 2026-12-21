@@ -101,13 +101,11 @@ func (c *githubClient) request(ctx context.Context, method, path, body string, r
 type item struct {
 	Number      int       `json:"number"`
 	State       string    `json:"state"`
+	Comments    int       `json:"comments"`
+	CreatedAt   time.Time `json:"created_at"`
 	UpdatedAt   time.Time `json:"updated_at"`
 	URL         string    `json:"html_url"`
 	PullRequest *struct{} `json:"pull_request,omitempty"`
-}
-
-func (i item) stale(cutoff time.Time) bool {
-	return i.State == "open" && i.UpdatedAt.Before(cutoff)
 }
 
 func run(ctx context.Context, client *githubClient, now time.Time, months int, dryRun bool) (err error) {
@@ -140,18 +138,18 @@ func run(ctx context.Context, client *githubClient, now time.Time, months int, d
 	var candidates []item
 	for page := 1; ; page++ {
 		var items []item
-		path := fmt.Sprintf("/issues?state=open&sort=updated&direction=asc&per_page=100&page=%d", page)
+		path := fmt.Sprintf("/issues?state=open&sort=created&direction=asc&per_page=100&page=%d", page)
 		if err := client.request(ctx, http.MethodGet, path, "", &items); err != nil {
 			return err
 		}
 
 		for _, i := range items {
-			if i.stale(cutoff) {
+			if i.CreatedAt.Before(cutoff) && (i.PullRequest == nil || i.UpdatedAt.Before(cutoff)) {
 				candidates = append(candidates, i)
 			}
 		}
 
-		if len(items) < 100 || !items[len(items)-1].stale(cutoff) {
+		if len(items) < 100 || !items[len(items)-1].CreatedAt.Before(cutoff) {
 			break
 		}
 	}
@@ -186,9 +184,24 @@ func run(ctx context.Context, client *githubClient, now time.Time, months int, d
 				return err
 			}
 
-			if !current.stale(cutoff) {
+			if current.State != "open" || (candidate.PullRequest != nil && !current.UpdatedAt.Before(cutoff)) {
 				skipped.Add(1)
 				return nil
+			}
+
+			// Labels also bump an issue's updated_at. Only a comment posted or
+			// edited since the cutoff keeps an old issue open.
+			if candidate.PullRequest == nil && current.Comments > 0 {
+				commentsPath := path + "/comments?per_page=1&since=" + cutoff.Format(time.RFC3339)
+				var comments []struct{}
+				if err := client.request(ctx, http.MethodGet, commentsPath, "", &comments); err != nil {
+					return err
+				}
+
+				if len(comments) > 0 {
+					skipped.Add(1)
+					return nil
+				}
 			}
 
 			if dryRun {
