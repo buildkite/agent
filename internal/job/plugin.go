@@ -473,6 +473,10 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 		return checkout, e.checkoutZipPlugin(ctx, p, checkout, pluginDirectory)
 	}
 
+	if strings.HasPrefix(p.Version, "-") {
+		return nil, errors.New("plugin version must not start with '-'")
+	}
+
 	// If there is already a clone, the user may want to ensure it's fresh (e.g., by setting
 	// BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH=true).
 	//
@@ -590,7 +594,8 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 	// Switch to the version if we need to
 	if p.Version != "" {
 		e.shell.Commentf("Checking out `%s`", p.Version)
-		if err = e.shell.Command("git", "-c", "advice.detachedHead=false", "checkout", "-f", pluginCheckoutRevision(p.Version)).Run(ctx, e.teeRecentOutput()); err != nil {
+		// A trailing -- prevents Git from treating an unknown revision as a path.
+		if err = e.shell.Command("git", "-c", "advice.detachedHead=false", "checkout", "-f", pluginCheckoutRevision(p.Version), "--").Run(ctx, e.teeRecentOutput()); err != nil {
 			return nil, err
 		}
 	}
