@@ -408,6 +408,10 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 }
 
 func (e *Executor) useRepositoryProviderGitCredentials() bool {
+	// A separate command container may not even have Git installed.
+	if !e.includePhase("checkout") {
+		return false
+	}
 	return e.shell.Env.GetString("BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS", "") == "true" ||
 		e.shell.Env.GetString("BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS", "") == "true"
 }
