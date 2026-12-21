@@ -17,7 +17,7 @@ import (
 	"github.com/buildkite/go-pipeline"
 	"github.com/buildkite/go-pipeline/signature"
 	"github.com/google/go-cmp/cmp"
-	"github.com/lestrrat-go/jwx/v3/jwk"
+	"github.com/lestrrat-go/jwx/v4/jwk"
 )
 
 const checkoutTestRepo = "https://example.test/repo.git"
@@ -32,7 +32,7 @@ func checkoutTestKey(t *testing.T, algorithm string) (jwk.Key, jwk.Set) {
 		}
 		raw = private
 	}
-	key, err := jwk.Import(raw)
+	key, err := jwk.Import[jwk.Key](raw)
 	if err != nil {
 		t.Fatal(err)
 	}
