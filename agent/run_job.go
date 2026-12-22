@@ -240,7 +240,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 func (r *JobRunner) validateConfigAllowlists(job *api.Job) error {
 	validations := map[string]func() error{
 		"repo": func() error {
-			return validateJobValue(r.conf.AgentConfiguration.AllowedRepositories, job.Env["BUILDKITE_REPO"])
+			return validateRepository(r.conf.AgentConfiguration.AllowedRepositories, job.Env["BUILDKITE_REPO"])
 		},
 		"environment variables": func() error {
 			return validateEnv(r.signedJobEnv, r.conf.AgentConfiguration.AllowedEnvironmentVariables)

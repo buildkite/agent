@@ -67,6 +67,17 @@ func TestConfigAllowlisting(t *testing.T) {
 			wantSignalReason:         agent.SignalReasonAgentRefused,
 		},
 		{
+			name:     "refuse traversal even when the SSH repository matches the allowed prefix",
+			extraEnv: map[string]string{"BUILDKITE_REPO": "git@host:team/../outside.git"},
+			agentConfig: agent.AgentConfiguration{
+				AllowedRepositories: []*regexp.Regexp{regexp.MustCompile(`^git@host:team/`)},
+			},
+			mockBootstrapExpectation: func(bm *bintest.Mock) { bm.Expect().NotCalled() },
+			wantExitStatus:           "-1",
+			wantLogsContain:          []string{"failed to validate repo: invalid repository path"},
+			wantSignalReason:         agent.SignalReasonAgentRefused,
+		},
+		{
 			name:     "when allowlisting repos, the job is accepted if the repo matches the configured allowlist",
 			extraEnv: map[string]string{"BUILDKITE_REPO": "https://github.com/buildkite/agent"},
 			agentConfig: agent.AgentConfiguration{
@@ -212,6 +223,7 @@ func TestRemoteMirrorAllowlistMasksAmbientEnvironment(t *testing.T) {
 	}{
 		{name: "backend mirror absent"},
 		{name: "backend mirror disallowed", jobMirrorURL: "https://disallowed.example/buildkite/agent"},
+		{name: "backend mirror escapes allowed prefix", jobMirrorURL: "https://github.com/buildkite/%252e%252e/outside.git"},
 	}
 
 	for _, tc := range tests {

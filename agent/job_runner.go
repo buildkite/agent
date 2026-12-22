@@ -490,7 +490,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	mirrorURL := env["BUILDKITE_GIT_REMOTE_MIRROR_URL"]
 	env["BUILDKITE_GIT_REMOTE_MIRROR_URL"] = ""
 	if mirrorURL != "" {
-		if err := validateJobValue(r.conf.AgentConfiguration.AllowedRepositories, mirrorURL); err != nil {
+		if err := validateRepository(r.conf.AgentConfiguration.AllowedRepositories, mirrorURL); err != nil {
 			r.droppedRemoteMirrorURL = mirrorURL
 		} else {
 			env["BUILDKITE_GIT_REMOTE_MIRROR_URL"] = mirrorURL
