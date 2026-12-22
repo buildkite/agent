@@ -380,13 +380,20 @@ func (e *Executor) executePluginHook(ctx context.Context, name string, checkouts
 			e.shell.Warningf("Error configuring plugin environment: %s", err)
 		}
 
+		var pluginIndex *int
+		if len(e.jobTimingPluginIndices) > 0 {
+			if index := slices.Index(e.plugins, p.Plugin); index >= 0 && index < len(e.jobTimingPluginIndices) {
+				pluginIndex = &e.jobTimingPluginIndices[index]
+			}
+		}
 		if err := e.executeHook(ctx, HookConfig{
-			Scope:      HookScopePlugin,
-			Name:       name,
-			Path:       hookPath,
-			Env:        envMap,
-			PluginName: p.DisplayName(),
-			PluginID:   p.Plugin.Name(),
+			Scope:       HookScopePlugin,
+			Name:        name,
+			Path:        hookPath,
+			Env:         envMap,
+			PluginName:  p.DisplayName(),
+			PluginID:    p.Plugin.Name(),
+			PluginIndex: pluginIndex,
 			SpanAttributes: map[string]string{
 				"plugin.name":        p.Plugin.Name(),
 				"plugin.version":     p.Version,
@@ -464,6 +471,10 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 		}
 		e.shell.Commentf("Plugin %q will be downloaded as zip archive", p.DisplayName())
 		return checkout, e.checkoutZipPlugin(ctx, p, checkout, pluginDirectory)
+	}
+
+	if strings.HasPrefix(p.Version, "-") {
+		return nil, errors.New("plugin version must not start with '-'")
 	}
 
 	// If there is already a clone, the user may want to ensure it's fresh (e.g., by setting
@@ -583,7 +594,8 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 	// Switch to the version if we need to
 	if p.Version != "" {
 		e.shell.Commentf("Checking out `%s`", p.Version)
-		if err = e.shell.Command("git", "-c", "advice.detachedHead=false", "checkout", "-f", pluginCheckoutRevision(p.Version)).Run(ctx, e.teeRecentOutput()); err != nil {
+		// A trailing -- prevents Git from treating an unknown revision as a path.
+		if err = e.shell.Command("git", "-c", "advice.detachedHead=false", "checkout", "-f", pluginCheckoutRevision(p.Version), "--").Run(ctx, e.teeRecentOutput()); err != nil {
 			return nil, err
 		}
 	}

@@ -16,6 +16,9 @@ type File struct {
 	// The path to the file
 	Path string
 
+	// The absolute path used to open the file.
+	LoadedPath string
+
 	// A map of key/values that was loaded from the file
 	Config map[string]string
 
@@ -68,6 +71,7 @@ func (f *File) Load() error {
 		}
 	}
 
+	f.LoadedPath = absolutePath
 	return nil
 }
 

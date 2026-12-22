@@ -38,9 +38,9 @@ func isIndirectToken(token string) bool {
 	return strings.HasPrefix(token, "file://") || strings.HasPrefix(token, "fd://")
 }
 
-// resolveRegistrationToken resolves fd:// and file:// token references into
+// resolveToken resolves fd:// and file:// token references into
 // the actual token. Plain token values are returned unchanged.
-func resolveRegistrationToken(token string) (string, error) {
+func resolveToken(token string) (string, error) {
 	switch {
 	case strings.HasPrefix(token, "fd://"):
 		fd, err := strconv.ParseUint(strings.TrimPrefix(token, "fd://"), 10, 31)

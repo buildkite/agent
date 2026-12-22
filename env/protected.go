@@ -93,6 +93,7 @@ var protectedEnv = map[string]protection{
 	"BUILDKITE_HOOKS_PATH":                                  {},
 	"BUILDKITE_HOOKS_SHELL":                                 {},
 	"BUILDKITE_JOB_CONTEXT_DIR":                             {},
+	"BUILDKITE_JOB_TIMINGS":                                 {},
 	"BUILDKITE_KUBERNETES_EXEC":                             {},
 	"BUILDKITE_LOCAL_HOOKS_ENABLED":                         {},
 	"BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH":                  {mutableFromWithinJob: true},
@@ -105,8 +106,8 @@ var protectedEnv = map[string]protection{
 }
 
 // checkoutOverrideScope contains checkout-related vars whose write-protection
-// depends on the checkout-override mode (see CheckoutOverrideMode). Under the
-// default (from-job) the job may set them from within-job sources (hooks, plugins,
+// depends on the checkout-override mode (see CheckoutOverrideMode). Under
+// from-job the job may set them from within-job sources (hooks, plugins,
 // and the Job API), overriding agent config, but the backend job env (pipeline/
 // step env) and secrets may not; strict locks them against every source; none
 // leaves them fully open, including the backend job env and secrets.
@@ -240,7 +241,12 @@ func IsCheckoutOverrideScoped(name string) bool {
 type CheckoutOverrideMode string
 
 const (
-	// CheckoutOverrideFromJob is the default and matches the agent's historical
+	// CheckoutOverrideLimited is the default. It keeps the from-job locks on raw
+	// values, but the runner can add validated depth and filter arguments to
+	// the agent's clone and fetch flags.
+	CheckoutOverrideLimited CheckoutOverrideMode = "limited"
+
+	// CheckoutOverrideFromJob matches the agent's historical
 	// behaviour: the job may configure its own checkout from within-job sources
 	// (hooks, plugins, and the Job API), overriding agent config. The backend job
 	// env (pipeline/step env) and secrets may not override the checkout flags,
@@ -268,6 +274,7 @@ const (
 var CheckoutOverrideModeNames = []string{
 	string(CheckoutOverrideStrict),
 	string(CheckoutOverrideFromJob),
+	string(CheckoutOverrideLimited),
 	string(CheckoutOverrideNone),
 }
 
@@ -275,11 +282,16 @@ func (m CheckoutOverrideMode) String() string {
 	return string(m)
 }
 
+// IsCloneOrFetchFlags identifies the variables that share the limited Git flag rules.
+func IsCloneOrFetchFlags(name string) bool {
+	return name == "BUILDKITE_GIT_CLONE_FLAGS" || name == "BUILDKITE_GIT_FETCH_FLAGS"
+}
+
 // ParseCheckoutOverrideMode maps a flag/env value to a mode. An empty string
-// selects the default (from-job).
+// selects the default (limited).
 func ParseCheckoutOverrideMode(s string) (CheckoutOverrideMode, error) {
 	if s == "" {
-		return CheckoutOverrideFromJob, nil
+		return CheckoutOverrideLimited, nil
 	}
 	if !slices.Contains(CheckoutOverrideModeNames, s) {
 		return CheckoutOverrideFromJob, fmt.Errorf("invalid checkout-override mode %q, must be one of %v", s, CheckoutOverrideModeNames)
@@ -301,7 +313,7 @@ func (m CheckoutOverrideMode) RestrictedForCommandEval(commandEvalEnabled bool) 
 
 // IsCheckoutLocked reports whether a checkout-scoped var is locked against the
 // job's within-job configuration sources (hooks, plugins, and the Job API) under
-// the given mode. Only strict locks these; from-job and none let the job
+// the given mode. Only strict locks these; all other modes let the job
 // configure its own checkout. The backend job env (pipeline/step env) and secrets
 // are external sources locked in every mode except none, governed separately (see
 // IsCheckoutLockedForSecrets and createEnvironment in agent/job_runner.go); vars
@@ -315,7 +327,7 @@ func IsCheckoutLocked(name string, mode CheckoutOverrideMode) bool {
 
 // IsCheckoutLockedForSecrets reports whether a checkout-scoped var is locked
 // against secret-to-env mappings under the given mode. Secrets are an external
-// source, so both strict and from-job block them; only none lets a secret set
+// source, so strict, from-job and limited block them; only none lets a secret set
 // checkout config. The backend job env is mostly the same (enforced in
 // createEnvironment, agent/job_runner.go), except that under from-job it still
 // lets pipeline/step env set the submodules/skip-checkout/skip-fetch/timeout

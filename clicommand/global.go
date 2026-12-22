@@ -28,14 +28,18 @@ import (
 const (
 	DefaultEndpoint                 = "https://agent-edge.buildkite.com/v3"
 	ArtifactUploadConcurrencyEnvVar = "BUILDKITE_ARTIFACT_UPLOAD_CONCURRENCY"
+
+	categoryAPI    = "API options"
+	categoryGlobal = "Global options"
 )
 
 var (
 	AgentAccessTokenFlag = &cli.StringFlag{
-		Name:    "agent-access-token",
-		Value:   "",
-		Usage:   "The access token used to identify the agent",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_ACCESS_TOKEN"),
+		Name:     "agent-access-token",
+		Category: categoryAPI,
+		Value:    "",
+		Usage:    "The access token used to identify the agent",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_ACCESS_TOKEN"),
 	}
 
 	AgentRegisterTokenFlag = &cli.StringFlag{
@@ -46,53 +50,67 @@ var (
 	}
 
 	EndpointFlag = &cli.StringFlag{
-		Name:    "endpoint",
-		Value:   DefaultEndpoint,
-		Usage:   "The Agent API endpoint",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_ENDPOINT"),
+		Name:     "endpoint",
+		Category: categoryAPI,
+		Value:    DefaultEndpoint,
+		Usage:    "The Agent API endpoint",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_ENDPOINT"),
 	}
 
 	NoHTTP2Flag = &cli.BoolFlag{
-		Name:    "no-http2",
-		Usage:   "Disable HTTP2 when communicating with the Agent API (default: false)",
-		Sources: cli.EnvVars("BUILDKITE_NO_HTTP2"),
+		Name:     "no-http2",
+		Category: categoryAPI,
+		Usage:    "Disable HTTP2 when communicating with the Agent API (default: false)",
+		Sources:  cli.EnvVars("BUILDKITE_NO_HTTP2"),
+	}
+
+	NoJobTimingsFlag = &cli.BoolFlag{
+		Name:    "no-job-timings",
+		Usage:   "Disable job timing reports to Buildkite (default: false)",
+		Sources: cli.EnvVars("BUILDKITE_NO_JOB_TIMINGS"),
 	}
 
 	DebugFlag = &cli.BoolFlag{
-		Name:    "debug",
-		Usage:   "Enable debug mode. Synonym for ′--log-level debug′. Takes precedence over ′--log-level′ (default: false)",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_DEBUG"),
+		Name:     "debug",
+		Category: categoryGlobal,
+		Usage:    "Enable debug mode. Synonym for ′--log-level debug′. Takes precedence over ′--log-level′ (default: false)",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_DEBUG"),
 	}
 
 	LogLevelFlag = &cli.StringFlag{
-		Name:    "log-level",
-		Value:   "notice",
-		Usage:   "Set the log level for the agent, making logging more or less verbose. Defaults to notice. Allowed values are: debug, info, error, warn, fatal",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_LOG_LEVEL"),
+		Name:     "log-level",
+		Category: categoryGlobal,
+		Value:    "notice",
+		Usage:    "Set the log level for the agent, making logging more or less verbose. Defaults to notice. Allowed values are: debug, info, error, warn, fatal",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_LOG_LEVEL"),
 	}
 
 	ProfileFlag = &cli.StringFlag{
-		Name:    "profile",
-		Usage:   "Enable a profiling mode, either cpu, memory, mutex or block",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_PROFILE"),
+		Name:     "profile",
+		Category: categoryGlobal,
+		Usage:    "Enable a profiling mode, either cpu, memory, mutex or block",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_PROFILE"),
 	}
 
 	DebugHTTPFlag = &cli.BoolFlag{
-		Name:    "debug-http",
-		Usage:   "Enable HTTP debug mode, which dumps all request and response bodies to the log (default: false)",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_DEBUG_HTTP"),
+		Name:     "debug-http",
+		Category: categoryAPI,
+		Usage:    "Enable HTTP debug mode, which dumps all request and response bodies to the log (default: false)",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_DEBUG_HTTP"),
 	}
 
 	TraceHTTPFlag = &cli.BoolFlag{
-		Name:    "trace-http",
-		Usage:   "Enable HTTP trace mode, which logs timings for each HTTP request. Timings are logged at the debug level unless a request fails at the network level in which case they are logged at the error level (default: false)",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_TRACE_HTTP"),
+		Name:     "trace-http",
+		Category: categoryAPI,
+		Usage:    "Enable HTTP trace mode, which logs timings for each HTTP request. Timings are logged at the debug level unless a request fails at the network level in which case they are logged at the error level (default: false)",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_TRACE_HTTP"),
 	}
 
 	NoColorFlag = &cli.BoolFlag{
-		Name:    "no-color",
-		Usage:   "Don't show colors in logging (default: false)",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_NO_COLOR"),
+		Name:     "no-color",
+		Category: categoryGlobal,
+		Usage:    "Don't show colors in logging (default: false)",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_NO_COLOR"),
 	}
 
 	StrictSingleHooksFlag = &cli.BoolFlag{
@@ -138,10 +156,11 @@ var (
 	}
 
 	ExperimentsFlag = &cli.StringSliceFlag{
-		Name:    "experiment",
-		Value:   nil,
-		Usage:   "Enable experimental features within the buildkite-agent",
-		Sources: cli.EnvVars("BUILDKITE_AGENT_EXPERIMENT"),
+		Name:     "experiment",
+		Category: categoryGlobal,
+		Value:    nil,
+		Usage:    "Enable experimental features within the buildkite-agent",
+		Sources:  cli.EnvVars("BUILDKITE_AGENT_EXPERIMENT"),
 	}
 
 	RedactedVars = &cli.StringSliceFlag{
@@ -253,8 +272,8 @@ var (
 
 	CheckoutOverrideModeFlag = &cli.StringFlag{
 		Name:    "checkout-override-mode",
-		Value:   "from-job",
-		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′strict′ makes the agent authoritative against pipeline/step env, secrets, hooks, plugins, and the Job API. ′from-job′ (default) lets hooks, plugins, and the Job API set checkout vars, blocks secrets, and keeps the agent's checkout flags authoritative over pipeline/step env; pipeline/step env may still set the checkout timeout, submodules, skip-checkout, and skip-fetch-existing-commits toggles that the agent leaves unset, matching earlier agent behaviour, and may set the sparse-checkout paths and mode outright. ′none′ additionally lets pipeline/step env and secrets set them. All mirror configuration and submodule clone config stay agent-authoritative in every mode. The checkout SSH key and Git LFS toggle are not governed by this flag and stay job-settable in every mode. Disabling command-eval forces this to ′strict′.", env.CheckoutOverrideModeNames),
+		Value:   env.CheckoutOverrideLimited.String(),
+		Usage:   fmt.Sprintf("Controls which sources may override the agent's checkout settings; one of %v. ′limited′ (default) extends ′from-job′ by allowing build and pipeline env to add --depth=N (positive integer), --filter=blob:none and --filter=tree:0 to clone and fetch flags in any combination. The remote must support combined filters to use both. Unsupported or conflicting requests leave the agent's flags unchanged. Set ′from-job′ to retain the previous default: hooks, plugins and the Job API can set checkout vars, secrets cannot, and the agent controls Git flags. Both modes allow sparse checkout and toggles left unset by the agent. ′strict′ locks checkout settings against all these sources. ′none′ also permits pipeline/step env and secrets to override settings. Mirror configuration and submodule clone config stay agent-authoritative. The checkout SSH key and Git LFS toggle remain job-settable. Disabling command-eval forces ′strict′.", env.CheckoutOverrideModeNames),
 		Sources: cli.EnvVars("BUILDKITE_CHECKOUT_OVERRIDE_MODE"),
 	}
 

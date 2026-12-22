@@ -92,9 +92,8 @@ func (a *gitCheckoutAttempt) run(ctx context.Context, previousAttempts int, remo
 	// Adopt the repo-checkout child ctx so git.* spans nest under it.
 	ctx = spanCtx
 
-	// Reject append before any fetch (including the base branch or mirror) can
-	// leave an earlier entry that a HEAD checkout would mistake for this build.
-	if a.Commit == "HEAD" && hasAppendFetchFlags(a.flags.fetch) {
+	// Reject append for HEAD checkouts that use FETCH_HEAD rather than a verified pin.
+	if a.usesFetchHead() && hasAppendFetchFlags(a.flags.fetch) {
 		return errAppendFetchHead
 	}
 
@@ -142,7 +141,7 @@ func (a *gitCheckoutAttempt) prepareRepository(ctx context.Context, speculative 
 	// If we can, get a mirror of the git repository to use for reference later
 	if a.GitMirrorsPath != "" && a.Repository != "" {
 		// ctx carries the repo-checkout span.
-		trace.SpanFromContext(ctx).SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
+		tracetools.SpanFromContext(ctx).SetAttributes(attribute.Bool("checkout.is_using_git_mirrors", true))
 
 		mirrorSpan, mirrorCtx := a.traceOpSpan(ctx, "git.mirror.update")
 		mirrorSpan.SetAttributes(attribute.String("git.repo", redact.URLCredentials(a.Repository)))

@@ -36,6 +36,26 @@ func TestAgentStartFeatures_OpenTelemetryTracing(t *testing.T) {
 	}
 }
 
+func TestAgentStartFeatures_JobTimings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		config AgentStartConfig
+		want   bool
+	}{
+		{name: "supported without customer tracing", want: true},
+		{name: "operator opt-out", config: AgentStartConfig{NoJobTimings: true}},
+		{name: "feature reporting disabled", config: AgentStartConfig{NoFeatureReporting: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			features := tc.config.Features(t.Context())
+			if got := slices.Contains(features, "job-timings"); got != tc.want {
+				t.Errorf("Features() = %v, want job-timings = %t", features, tc.want)
+			}
+		})
+	}
+}
+
 func setupHooksPath(t *testing.T) (string, func()) {
 	t.Helper()
 
@@ -354,8 +374,6 @@ func TestAgentShutdownHook(t *testing.T) {
 }
 
 func TestAgentStartObjectAttributes(t *testing.T) {
-	// Prevent token scrubbing from re-executing the test process.
-	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
 	for _, tc := range []struct {
 		name, config, env string
 		args              []string
@@ -386,18 +404,8 @@ func TestAgentStartObjectAttributes(t *testing.T) {
 				_, _ = io.WriteString(w, `{"message":"Invalid token"}`)
 			}))
 			defer server.Close()
-			configPath := filepath.Join(t.TempDir(), "agent.cfg")
-			if err := os.WriteFile(configPath, []byte(tc.config), 0o600); err != nil {
-				t.Fatal(err)
-			}
-			cmd := *AgentStartCommand
-			app := &cli.Command{
-				Name: "buildkite-agent", Commands: []*cli.Command{&cmd},
-				Writer: io.Discard, ErrWriter: io.Discard,
-				ExitErrHandler: func(context.Context, *cli.Command, error) {},
-			}
-			args := []string{"buildkite-agent", "start", "--config", configPath, "--token", "test-token", "--endpoint", server.URL, "--build-path", t.TempDir()}
-			err := app.Run(t.Context(), append(args, tc.args...))
+			args := append([]string{"--token", "test-token"}, tc.args...)
+			err := runAgentStart(t, server, tc.config, nil, args...)
 			if err == nil {
 				t.Fatal("start succeeded, want validation or registration error")
 			}
@@ -416,9 +424,6 @@ func TestAgentStartObjectAttributes(t *testing.T) {
 }
 
 func TestAgentStartRegistrationRejected(t *testing.T) {
-	// Prevent token scrubbing from re-executing the test process.
-	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
-
 	for _, tc := range []struct {
 		name     string
 		status   int
@@ -457,25 +462,7 @@ func TestAgentStartRegistrationRejected(t *testing.T) {
 			}))
 			defer server.Close()
 
-			configPath := filepath.Join(t.TempDir(), "buildkite-agent.cfg")
-			if err := os.WriteFile(configPath, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// Clone the command: Run mutates it.
-			cmd := *AgentStartCommand
-			app := &cli.Command{
-				Name:           "buildkite-agent",
-				Commands:       []*cli.Command{&cmd},
-				ExitErrHandler: func(context.Context, *cli.Command, error) {},
-			}
-			err := app.Run(t.Context(), []string{
-				"buildkite-agent", "start",
-				"--config", configPath,
-				"--token", "test-token",
-				"--endpoint", server.URL,
-				"--build-path", t.TempDir(),
-				"--acquire-job", "job-123",
-			})
+			err := runAgentStart(t, server, "", nil, "--token", "test-token", "--acquire-job", "job-123")
 			if err == nil {
 				t.Fatal("agent start succeeded, want registration failure")
 			}
@@ -781,7 +768,9 @@ func TestAgentStartCheckoutOverrideMode(t *testing.T) {
 		cfg  AgentStartConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: AgentStartConfig{}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: AgentStartConfig{}, want: env.CheckoutOverrideLimited},
+		{name: "explicit_from_job", cfg: AgentStartConfig{CheckoutOverrideMode: "from-job"}, want: env.CheckoutOverrideFromJob},
+		{name: "no_command_eval_floors_limited_to_strict", cfg: AgentStartConfig{NoCommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "strict"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: AgentStartConfig{CheckoutOverrideMode: "none"}, want: env.CheckoutOverrideNone},
 		{name: "no_command_eval_floors_none_to_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "none", NoCommandEval: true}, want: env.CheckoutOverrideStrict},
@@ -849,7 +838,8 @@ func TestBootstrapCheckoutOverrideMode(t *testing.T) {
 		cfg  BootstrapConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideLimited},
+		{name: "command_eval_disabled_floors_limited_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "limited"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "strict", CommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: true}, want: env.CheckoutOverrideNone},
 		{name: "command_eval_disabled_floors_none_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: false}, want: env.CheckoutOverrideStrict},

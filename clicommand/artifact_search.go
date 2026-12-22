@@ -47,11 +47,7 @@ Output formatting can be altered with the --format flag as follows:
 The above will return a list of filenames separated by newline.`
 
 const artifactSearchHelpTemplate = `{{.Description}}
-
-Options:
-
-{{range .VisibleFlags}}  {{.}}
-{{end}}
+` + OptionsHelpTemplate + `
 Format specifiers:
 
   %i    UUID of the artifact

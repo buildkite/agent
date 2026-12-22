@@ -2,6 +2,7 @@ package job
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -12,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/process"
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -112,6 +114,47 @@ func TestProgramStatusSpanIDs(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestJobTimingProgramStatus(t *testing.T) {
+	for _, messages := range []bool{false, true} {
+		t.Run(fmt.Sprintf("messages=%t", messages), func(t *testing.T) {
+			keys := []string{"buildkite.program_status", "buildkite.program_status.id"}
+			if messages {
+				keys = append(keys, "buildkite.program_status.message")
+			}
+			recorder, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 2, MaxSizeBytes: 65536, AttributeKeys: keys})
+			e := New(ExecutorConfig{})
+			out, log := e.setupRedactors(shell.DiscardLogger, env.New(), io.Discard, io.Discard)
+			e.programStatus = process.NewProgramStatusWriter(out, e.redactText)
+			e.status = newJobStatus(&statusTrailer{w: log.Writer}, e.cancelCh)
+			span, ctx := tracetools.StartSpanFromContext(ctx, "command", tracetools.BackendNone)
+			restore := e.outputSpan(ctx)
+			e.redactors.Add("late-secret")
+			marker := osc7501.Report{ID: "build/check", App: "tool", State: "blocked", Kind: "auth", Progress: 0, Title: "private title", Msg: "Need late-secret"}
+
+			e.status.start("command", "Running the command")
+			if _, err := e.programStatus.Write(marker.Encode()); err != nil {
+				t.Fatal(err)
+			}
+			e.status.finish("command", nil, "The command")
+			restore()
+			span.End()
+
+			op := recorder.Report().Operations[0]
+			if op.Attributes["buildkite.program_status.id"] != "command" || len(op.ProgramStatus) != 3 {
+				t.Fatalf("command = %+v", op)
+			}
+			bookmark := op.ProgramStatus[1]
+			if bookmark.ID != "build/check" || bookmark.State != "blocked" || bookmark.Kind != "auth" || bookmark.App != "tool" || bookmark.Progress == nil || *bookmark.Progress != 0 || bookmark.OffsetUS < op.OffsetUS || bookmark.OffsetUS > op.OffsetUS+op.DurationUS {
+				t.Errorf("bookmark = %+v", bookmark)
+			}
+			encoded, err := json.Marshal(op)
+			if err != nil || bytes.Contains(encoded, []byte("late-secret")) || bytes.Contains(encoded, []byte("private title")) || bytes.Contains(encoded, []byte("Need [REDACTED]")) != messages || bytes.Contains(encoded, []byte(`"message"`)) != messages {
+				t.Errorf("unexpected status data: %s, %v", encoded, err)
+			}
+		})
 	}
 }
 
