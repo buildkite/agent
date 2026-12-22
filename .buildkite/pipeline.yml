@@ -17,6 +17,8 @@ steps:
     if_changed:
       - go.{mod,sum}
       - "**.go"
+      - .buildkite/Dockerfile-compile
+      - .buildkite/Dockerfile-e2e
       - .buildkite/Dockerfile-lint
       - .buildkite/steps/check-code-committed.sh
       - .buildkite/pipeline.yml

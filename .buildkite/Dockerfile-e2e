@@ -1,4 +1,5 @@
-FROM public.ecr.aws/docker/library/golang:1.27.5@sha256:3e9fdd830830e9c6005d172aefd8a14aa1fd193c9975c6cb244b7810173f6d1a
+FROM public.ecr.aws/docker/library/golang:1.26.12@sha256:32e4116251cf38ec753a68834050bf4c973d3fd6678ffc02a0d932d1bcd4b0f3
+ENV GOTOOLCHAIN=local
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
