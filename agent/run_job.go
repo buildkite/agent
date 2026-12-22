@@ -594,6 +594,7 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	r.logStreamer.Stop()
 	if r.completion != nil {
 		r.completion.logFlush = time.Since(flushStart)
+		r.completion.logFlushOffset = flushStart.Sub(r.completion.startedAt)
 	}
 
 	// Warn about failed chunks
@@ -656,12 +657,13 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	r.timings.Wait()
 	if r.completion != nil && r.timingFile != nil {
 		r.completion.wait = new(time.Since(waitStart))
+		r.completion.waitOffset = waitStart.Sub(r.completion.startedAt)
 	}
 	r.removeTimingFile()
 
 	// Finish the build in the Buildkite Agent API
 	// Once we tell the API we're finished it might assign us new work, so make sure everything else is done first.
-	r.conf.Job.CompletionTimings = r.completion.report(time.Now())
+	r.conf.Job.CompletionTimings, r.conf.Job.CompletionOffsetsUS = r.completion.report(time.Now())
 	if err := r.client.FinishJob(ctx, r.conf.Job, finishedAt, exit, r.logStreamer.FailedChunks(), ignoreAgentInDispatches); err != nil {
 		r.agentLogger.Errorf("Couldn't mark job as finished: %v", err)
 	}

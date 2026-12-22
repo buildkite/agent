@@ -35,7 +35,8 @@ type Job struct {
 	Warnings              []Warning                  `json:"warnings,omitempty"`
 	JobTimings            *JobTimingInstructions     `json:"job_timings,omitempty"`
 	// Only the runner can supply measurements for the finish request.
-	CompletionTimings *JobCompletionTimings `json:"-"`
+	CompletionTimings   *JobCompletionTimings `json:"-"`
+	CompletionOffsetsUS *JobCompletionOffsets `json:"-"`
 }
 
 // JobURL returns the URL that deep-links to a specific job on its build page,
@@ -65,6 +66,7 @@ type JobFinishRequest struct {
 	ChunksFailedCount       int                   `json:"chunks_failed_count"`
 	IgnoreAgentInDispatches *bool                 `json:"ignore_agent_in_dispatches,omitempty"`
 	CompletionTimings       *JobCompletionTimings `json:"completion_timings,omitempty"`
+	CompletionOffsetsUS     *JobCompletionOffsets `json:"completion_offsets_us,omitempty"`
 }
 
 // GetJobState returns the state of a given job
@@ -149,6 +151,7 @@ func (c *Client) FinishJob(ctx context.Context, job *Job, ignoreAgentInDispatche
 		ChunksFailedCount:       job.ChunksFailedCount,
 		IgnoreAgentInDispatches: ignoreAgentInDispatches,
 		CompletionTimings:       job.CompletionTimings,
+		CompletionOffsetsUS:     job.CompletionOffsetsUS,
 	})
 	if err != nil {
 		return nil, err
