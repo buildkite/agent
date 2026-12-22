@@ -87,6 +87,7 @@ type AgentConfiguration struct {
 	JobLogPath                 string
 	WriteJobLogsToStdout       bool
 	JobLogsOTLP                bool
+	NoJobTimings               bool
 	LogFormat                  string
 	Shell                      string
 	HooksShell                 string

@@ -147,7 +147,7 @@ func TestHooksCanUnsetEnvironmentVariables(t *testing.T) {
 func TestEnvironmentHookCheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
-	// An environment hook is a within-job source: the default (from-job) lets it
+	// An environment hook is a within-job source: the default lets it
 	// set checkout vars; only strict blocks it.
 	tests := []struct {
 		name               string

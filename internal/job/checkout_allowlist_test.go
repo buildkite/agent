@@ -15,6 +15,18 @@ func TestValidateRepositoryAllowedForCheckout(t *testing.T) {
 		wantErr    bool
 	}{
 		{name: "no allowlist", repository: "https://any.example/repo.git"},
+		{name: "no allowlist allows parent", repository: "../repo.git"},
+		{name: "local path", patterns: []string{`^/srv/team/`}, repository: "/srv/team/../outside.git", wantErr: true},
+		{name: "relative path with literal percent", patterns: []string{`^\./team/`}, repository: "./team/100%..ok.git/"},
+		{name: "Windows path", patterns: []string{`^C:\\team\\`}, repository: `C:\team\..\outside.git`, wantErr: true},
+		{name: "file URL", patterns: []string{`^file:///srv/team/`}, repository: "file:///srv/team/../outside.git", wantErr: true},
+		{name: "encoded separator", patterns: []string{`^file:///srv/team/`}, repository: "file:///srv/team/x%2f..%2f../outside.git", wantErr: true},
+		{name: "SSH URL", patterns: []string{`^ssh://git@host/team/`}, repository: "ssh://git@host/team/../outside.git", wantErr: true},
+		{name: "double encoded SSH path", patterns: []string{`^ssh://git@host/team/`}, repository: "ssh://git@host/team/%252e%252e/outside.git", wantErr: true},
+		{name: "SSH with port", patterns: []string{`^ssh://git@host:2222/team/`}, repository: "ssh://git@host:2222/team/foo..bar.git"},
+		{name: "scp path", patterns: []string{`^git@host:team/`}, repository: "git@host:team/../outside.git", wantErr: true},
+		{name: "scp leading parent", patterns: []string{`^git@host:`}, repository: "git@host:../outside.git", wantErr: true},
+		{name: "scp relative path", patterns: []string{`^git@host:team/`}, repository: "git@host:team/repo.git"},
 		{name: "empty repository without allowlist"},
 		{name: "matches second pattern", patterns: []string{`^git@github\.com:org/`, `^https://github\.com/org/`}, repository: "https://github.com/org/repo.git"},
 		{name: "managed SSH URL remains allowed", patterns: []string{`^git@github\.com:org/`}, repository: "git@github.com:org/repo.git"},

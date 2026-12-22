@@ -124,6 +124,11 @@ type JobRunner struct {
 	// The execution running the job's bootstrap
 	process JobExecution
 
+	timingFile    *os.File
+	cancelTimings context.CancelFunc
+	timings       sync.WaitGroup
+	completion    *completionTimings
+
 	// The internal buffer of the process output
 	output *process.Buffer
 
@@ -281,6 +286,11 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if r.process == nil {
+			r.removeTimingFile()
+		}
+	}()
 
 	// Our log streamer works off a buffer of output
 	r.output = &process.Buffer{}
@@ -415,7 +425,7 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// only strict locks them (see IsCheckoutLockedForJobEnv). Within-job sources
 	// (hooks, plugins, the Job API) are governed separately and only strict locks
 	// them.
-	checkoutMode := r.conf.AgentConfiguration.CheckoutOverrideMode
+	checkoutMode := cmp.Or(r.conf.AgentConfiguration.CheckoutOverrideMode, envutil.CheckoutOverrideLimited)
 
 	const vaultRefEnv = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
 	vaultRef := r.conf.AgentConfiguration.SigningVaultTransitKey
@@ -521,10 +531,18 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 	// since it's not a real plugin. agent-stack-k8s reads it but we have no
 	// need for it. Supplying it when not using agent-stack-k8s is a mistake
 	// but not one worth preventing.
+	timingInstructions := r.conf.Job.JobTimings
 	if pluginsJSON := env["BUILDKITE_PLUGINS"]; pluginsJSON != "" && r.conf.Executor == ExecutorKubernetes {
-		filtered, err := removeKubernetesPlugin([]byte(pluginsJSON))
+		filtered, positions, err := removeKubernetesPlugin([]byte(pluginsJSON))
 		if err != nil {
 			r.agentLogger.Errorf("Invalid BUILDKITE_PLUGINS: %v", err)
+		}
+		if timingInstructions != nil {
+			instructions := *timingInstructions
+			instructions.PluginIndices = slices.DeleteFunc(positions, func(index int) bool {
+				return !slices.Contains(timingInstructions.PluginIndices, index)
+			})
+			timingInstructions = &instructions
 		}
 		if string(filtered) == "" {
 			delete(env, "BUILDKITE_PLUGINS")
@@ -550,16 +568,44 @@ func (r *JobRunner) createEnvironment(ctx context.Context) ([]string, error) {
 		setEnv(vaultRefEnv, vaultRef)
 	}
 
-	// For some checkout env vars, we allow the Job env (if present) to have
-	// higher precedence than the agent configuration, unless the checkout-override
-	// mode locks them. Only checkout-scoped vars are passed here.
-	setCheckoutEnv := func(name, value string) {
-		if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
-			if _, exists := env[name]; exists {
+	// Only accept timing instructions from the API response. An operator's
+	// opt-out cannot be relaxed by job environment variables.
+	maps.DeleteFunc(env, func(name, _ string) bool {
+		return strings.EqualFold(name, "BUILDKITE_JOB_TIMINGS")
+	})
+	setEnv("BUILDKITE_JOB_TIMINGS", "")
+	jobOptOut, valid := normalizedJobEnv.LookupBool("BUILDKITE_NO_JOB_TIMINGS")
+	noJobTimings := r.conf.AgentConfiguration.NoJobTimings || jobOptOut
+	if valid && jobOptOut == noJobTimings {
+		delete(env, "BUILDKITE_NO_JOB_TIMINGS")
+	}
+	setEnv("BUILDKITE_NO_JOB_TIMINGS", strconv.FormatBool(noJobTimings))
+	if timingInstructions != nil && !noJobTimings {
+		if timingInstructions.CompletionTimings && r.conf.Job.Token != "" {
+			r.completion = &completionTimings{}
+		}
+		instructions, err := json.Marshal(timingInstructions)
+		if err == nil {
+			env["BUILDKITE_JOB_TIMINGS"] = string(instructions)
+		}
+	}
+
+	// Apply checkout policy to the initial job environment from the backend.
+	// Hooks, plugins and the Job API can change the environment later under
+	// separate rules.
+	setCheckoutEnv := func(name, agentValue string) {
+		if backendValue, exists := env[name]; exists {
+			if !envutil.IsCheckoutLockedForJobEnv(name, checkoutMode) {
 				return
 			}
+			if checkoutMode == envutil.CheckoutOverrideLimited {
+				if mergedValue, accepted := mergeLimitedOverride(name, agentValue, backendValue); accepted {
+					env[name] = mergedValue
+					return
+				}
+			}
 		}
-		setEnv(name, value)
+		setEnv(name, agentValue)
 	}
 
 	// Write out the job environment to file:
@@ -728,11 +774,7 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 	// silent, side the agent stays quiet and historically let pipeline/step env
 	// decide. Only strict closes that silent side, emitting the agent value
 	// unconditionally so a job can't reintroduce a setting the agent left at its
-	// default. from-job and none keep the historical conditional emit;
-	// setCheckoutEnv then decides precedence against backend job env: from-job keeps
-	// agent config authoritative on the emitted side, none lets job env win. The
-	// checkout flags above are agent-authoritative in both from-job and strict (they
-	// were always emitted), so only these five differ by mode here.
+	// default. On the emitted side, only none lets the job value win.
 	if checkoutMode == envutil.CheckoutOverrideStrict {
 		setEnv("BUILDKITE_GIT_SUBMODULES", fmt.Sprint(r.conf.AgentConfiguration.GitSubmodules))
 		setEnv("BUILDKITE_SKIP_CHECKOUT", fmt.Sprint(r.conf.AgentConfiguration.SkipCheckout))
@@ -928,6 +970,11 @@ BUILDKITE_AGENT_JWKS_KEY_ID`
 		env["BUILDKITE_IGNORED_ENV"] = strings.Join(ignoredEnv, ",")
 	}
 
+	// Keep the local report path out of the job environment files.
+	if env["BUILDKITE_JOB_TIMINGS"] != "" {
+		r.prepareTimingFile(ctx, env, timingInstructions)
+	}
+
 	// Convert the env map into a slice (which is what the script gear
 	// needs)
 	envSlice := []string{}
@@ -988,19 +1035,26 @@ func truncateEnv(l logger.Logger, env map[string]string, key string, max int) er
 // removeKubernetesPlugin removes the Kubernetes plugin from a BUILDKITE_PLUGINS
 // JSON value. It returns nil if no plugins remain, so callers can unset the
 // variable rather than leave an empty list that still counts as having plugins.
-func removeKubernetesPlugin(pluginsJSON []byte) ([]byte, error) {
+// The returned positions identify the remaining plugins in the original list.
+func removeKubernetesPlugin(pluginsJSON []byte) ([]byte, []int, error) {
 	var plugins []map[string]json.RawMessage
 	if err := json.Unmarshal(pluginsJSON, &plugins); err != nil {
-		return pluginsJSON, err
+		return pluginsJSON, nil, err
 	}
-	plugins = slices.DeleteFunc(plugins, func(plugin map[string]json.RawMessage) bool {
-		_, isK8sPlugin := plugin["github.com/buildkite-plugins/kubernetes-buildkite-plugin"]
-		return isK8sPlugin
-	})
-	if len(plugins) == 0 {
-		return nil, nil
+	filtered := plugins[:0]
+	var positions []int
+	for index, plugin := range plugins {
+		if _, isK8sPlugin := plugin["github.com/buildkite-plugins/kubernetes-buildkite-plugin"]; isK8sPlugin {
+			continue
+		}
+		filtered = append(filtered, plugin)
+		positions = append(positions, index)
 	}
-	return json.Marshal(plugins)
+	if len(filtered) == 0 {
+		return nil, positions, nil
+	}
+	encoded, err := json.Marshal(filtered)
+	return encoded, positions, err
 }
 
 type LogWriter struct {
@@ -1119,7 +1173,7 @@ func (r *JobRunner) bootstrapHookEnvironment() *envutil.Environment {
 // jobCancellationChecker waits for the processes to start, then continuously
 // polls GetJobState to see if the job has been cancelled server-side. If so,
 // it calls r.Cancel.
-func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
+func (r *JobRunner) jobCancellationChecker(ctx context.Context, processDone <-chan struct{}) {
 	ctx, setStat, done := status.AddSimpleItem(ctx, "Job Cancellation Checker")
 	defer done()
 	setStat("Starting...")
@@ -1146,7 +1200,7 @@ func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
 			// continue below
 		case <-ctx.Done():
 			return
-		case <-r.process.Done():
+		case <-processDone:
 			return
 		}
 
@@ -1159,7 +1213,7 @@ func (r *JobRunner) jobCancellationChecker(ctx context.Context) {
 			// continue below
 		case <-ctx.Done():
 			return
-		case <-r.process.Done():
+		case <-processDone:
 			return
 		}
 

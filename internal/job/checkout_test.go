@@ -1040,6 +1040,11 @@ func TestCheckoutRetryDecision(t *testing.T) {
 		{name: "append fetch head", err: errAppendFetchHead, stop: true},
 		{name: "timeout beats unavailable verification and signal", err: errors.Join(errCheckoutAttemptTimedOut, ErrCommitVerificationUnavailable, signal), clean: true},
 		{name: "verification unavailable", err: ErrCommitVerificationUnavailable, stop: true},
+		{
+			name:  "HEAD verification source fetch retries cleanly",
+			err:   errors.Join(ErrCommitVerificationUnavailable, &gitError{error: failure, Type: gitErrorFetchRetryClean}),
+			clean: true,
+		},
 		{name: "signal", err: signal, stop: true, warning: "Checkout was interrupted by a signal"},
 		{
 			name: "lock timeout", err: fmt.Errorf("mirror setup: %w", ErrTimedOutAcquiringLock{Name: "mirror", Err: failure}),

@@ -75,6 +75,19 @@ work is done.
 Example:
 
     $ buildkite-agent start --token xxx --tags "queue=linux,docker=true"
+
+To register with an OIDC token instead of an agent token, point
+--workload-identity-source at a file holding a token issued for an agent trust
+policy's audience. The agent rereads the file on every registration attempt, so
+the token can rotate:
+
+    $ buildkite-agent start --workload-identity-source file:///var/run/secrets/buildkite/token
+
+On AWS or GCP, the agent can get the token itself, using the AWS credentials or
+GCP service account available to it. Pass the trust policy's URN as the
+audience:
+
+    $ buildkite-agent start --workload-identity-source aws-sts --trust-policy urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>
 `
 
 const pingModePingOnly = "ping-only"
@@ -147,6 +160,7 @@ type AgentStartConfig struct {
 	LogFormat            string   `cli:"log-format"`
 	WriteJobLogsToStdout bool     `cli:"write-job-logs-to-stdout"`
 	JobLogsOTLP          bool     `cli:"job-logs-otlp"`
+	NoJobTimings         bool     `cli:"no-job-timings"`
 	DisableWarningsFor   []string `cli:"disable-warnings-for" normalize:"list"`
 
 	BuildPath            string   `cli:"build-path" normalize:"filepath" validate:"required"`
@@ -244,11 +258,13 @@ type AgentStartConfig struct {
 	PingMode string `cli:"ping-mode"`
 
 	// API config
-	DebugHTTP bool   `cli:"debug-http"`
-	TraceHTTP bool   `cli:"trace-http"`
-	Token     string `cli:"token" validate:"required"`
-	Endpoint  string `cli:"endpoint" validate:"required"`
-	NoHTTP2   bool   `cli:"no-http2"`
+	DebugHTTP              bool   `cli:"debug-http"`
+	TraceHTTP              bool   `cli:"trace-http"`
+	Token                  string `cli:"token"`
+	WorkloadIdentitySource string `cli:"workload-identity-source"`
+	TrustPolicy            string `cli:"trust-policy"`
+	Endpoint               string `cli:"endpoint" validate:"required"`
+	NoHTTP2                bool   `cli:"no-http2"`
 }
 
 // checkoutOverrideMode resolves the configured mode, forcing strict when command-eval is off.
@@ -297,6 +313,10 @@ func (asc AgentStartConfig) Features(ctx context.Context) []string {
 	// the registration response (design:
 	// https://linear.app/buildkite/issue/A-1641).
 	features = append(features, "control-plane-otlp-tracing", "control-plane-otlp-job-logs")
+
+	if !asc.NoJobTimings {
+		features = append(features, "job-timings")
+	}
 
 	if asc.DisconnectAfterJob {
 		features = append(features, "disconnect-after-job")
@@ -496,6 +516,7 @@ var AgentStartCommand = &cli.Command{
 			Usage:   "Export job logs directly as OpenTelemetry log records using the OTEL_EXPORTER_OTLP_LOGS_* / OTEL_EXPORTER_OTLP_* environment configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_JOB_LOGS_OTLP"),
 		},
+		NoJobTimingsFlag,
 		&cli.StringFlag{
 			Name:    "shell",
 			Value:   DefaultShell(),
@@ -845,6 +866,16 @@ var AgentStartCommand = &cli.Command{
 
 		// API Flags
 		AgentRegisterTokenFlag, // != AgentAccessToken
+		&cli.StringFlag{
+			Name:    "workload-identity-source",
+			Usage:   "Register with a workload identity instead of --token. One of file://PATH, to read an OIDC token issued for an agent trust policy's audience from PATH on every registration attempt; aws-sts, to get one from AWS STS GetWebIdentityToken; or gcp-metadata, to get one from the GCP metadata server. aws-sts and gcp-metadata need --trust-policy",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_WORKLOAD_IDENTITY_SOURCE"),
+		},
+		&cli.StringFlag{
+			Name:    "trust-policy",
+			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>",
+			Sources: cli.EnvVars("BUILDKITE_AGENT_TRUST_POLICY"),
+		},
 		EndpointFlag,
 		NoHTTP2Flag,
 		DebugHTTPFlag,
@@ -887,6 +918,10 @@ var AgentStartCommand = &cli.Command{
 		))
 		defer done()
 
+		if configFile != nil {
+			l.WithFields(logger.StringField("path", configFile.LoadedPath)).Infof("Configuration loaded")
+		}
+
 		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
 		durationSet := c.IsSet("start-paused-timeout-in-minutes")
 		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
@@ -914,10 +949,15 @@ var AgentStartCommand = &cli.Command{
 			}
 		}
 
+		workloadIdentity, err := workloadIdentitySource(ctx, cfg.Token, cfg.WorkloadIdentitySource, cfg.TrustPolicy)
+		if err != nil {
+			return err
+		}
+
 		// Resolve indirect registration tokens (fd://N from the re-exec
 		// above, or file://PATH) into the real token.
 		if isIndirectToken(cfg.Token) {
-			token, err := resolveRegistrationToken(cfg.Token)
+			token, err := resolveToken(cfg.Token)
 			if err != nil {
 				return fmt.Errorf("failed to resolve registration token %q: %w", cfg.Token, err)
 			}
@@ -1269,6 +1309,7 @@ var AgentStartCommand = &cli.Command{
 			JobLogPath:                              cfg.JobLogPath,
 			WriteJobLogsToStdout:                    cfg.WriteJobLogsToStdout,
 			JobLogsOTLP:                             cfg.JobLogsOTLP,
+			NoJobTimings:                            cfg.NoJobTimings,
 			LogFormat:                               cfg.LogFormat,
 			Shell:                                   cfg.Shell,
 			HooksShell:                              cfg.HooksShell,
@@ -1324,10 +1365,6 @@ var AgentStartCommand = &cli.Command{
 		l.Noticef("Starting buildkite-agent v%s with PID: %s", version.Version(), strconv.Itoa(os.Getpid()))
 		l.Noticef("The agent source code can be found here: https://github.com/buildkite/agent")
 		l.Noticef("For questions and support, email us at: hello@buildkite.com")
-
-		if agentConf.ConfigPath != "" {
-			l.WithFields(logger.StringField(`path`, agentConf.ConfigPath)).Infof("Configuration loaded")
-		}
 
 		l.Debugf("Bootstrap command: %s", agentConf.BootstrapScript)
 		l.Debugf("Build path: %s", agentConf.BuildPath)
@@ -1456,7 +1493,11 @@ var AgentStartCommand = &cli.Command{
 
 		// Create the API apiClient
 		apiClient := api.NewClient(l, loadAPIClientConfig(cfg, "Token"))
-		client := &core.Client{APIClient: apiClient, Logger: l}
+		var registerClient core.APIClient = apiClient
+		if workloadIdentity != nil {
+			registerClient = workloadIdentityRegisterClient{Client: apiClient, source: workloadIdentity}
+		}
+		client := &core.Client{APIClient: registerClient, Logger: l}
 
 		// The registration request for all agents
 		registerReq := api.AgentRegisterRequest{

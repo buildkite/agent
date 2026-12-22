@@ -102,10 +102,21 @@ func newOTLPJobLogger(ctx context.Context, e *Executor) (*otlpJobLogger, error) 
 		}
 		otel.Handle(err)
 	}
+	return newOTLPJobLoggerWithExporter(ctx, exporter, resources, otlpJobAttributes(e)), nil
+}
+
+// newOTLPJobLoggerWithExporter exports records in the background with the
+// SDK's batch processor, so a slow collector never blocks job output. Close
+// exports the records still queued when the job ends. The OTEL_BLRP_*
+// environment variables tune the batch processor.
+func newOTLPJobLoggerWithExporter(
+	ctx context.Context,
+	exporter sdklog.Exporter,
+	resources *resource.Resource,
+	baseAttrs []attribute.KeyValue,
+) *otlpJobLogger {
 	provider := sdklog.NewLoggerProvider(
-		// Job logs must not be silently dropped when the SDK batch queue fills.
-		// Back-pressure the command output on the exporter instead.
-		sdklog.WithProcessor(sdklog.NewSimpleProcessor(exporter)),
+		sdklog.WithProcessor(sdklog.NewBatchProcessor(exporter)),
 		sdklog.WithResource(resources),
 	)
 
@@ -113,7 +124,7 @@ func newOTLPJobLogger(ctx context.Context, e *Executor) (*otlpJobLogger, error) 
 		"buildkite-agent",
 		otellog.WithInstrumentationVersion(version.Version()),
 		otellog.WithSchemaURL(semconv.SchemaURL),
-	), provider, otlpJobAttributes(e)), nil
+	), provider, baseAttrs)
 }
 
 // newOTLPJobLoggerWithLogger assembles an otlpJobLogger from already-built
@@ -167,6 +178,9 @@ func (l *otlpJobLogger) outputWriter() io.Writer { return l.output }
 // controlWriter accepts already-redacted bootstrap control output.
 func (l *otlpJobLogger) controlWriter() io.Writer { return l.control }
 
+// Close emits any buffered partial lines, then shuts down the provider, which
+// exports every record still in the batch queue before it returns. It ignores
+// cancellation of ctx so a cancelled job still exports its final records.
 func (l *otlpJobLogger) Close(ctx context.Context) error {
 	l.output.flush()
 	l.control.flush()
@@ -176,12 +190,7 @@ func (l *otlpJobLogger) Close(ctx context.Context) error {
 
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	flushErr := l.provider.ForceFlush(ctx)
-	shutdownErr := l.provider.Shutdown(ctx)
-	if flushErr != nil {
-		return flushErr
-	}
-	return shutdownErr
+	return l.provider.Shutdown(ctx)
 }
 
 // otlpLineEmitter line-buffers (already redacted) output and emits each line as

@@ -82,6 +82,9 @@ type Executor struct {
 	// Plugins to use
 	plugins []*plugin.Plugin
 
+	// Original configured positions, retained when Kubernetes filters a plugin out.
+	jobTimingPluginIndices []int
+
 	// Plugin checkouts from the plugin phases
 	pluginCheckouts         []*pluginCheckout
 	pluginCheckoutsReversed []*pluginCheckout
@@ -215,6 +218,9 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	span, ctx, stopper := e.startTracing(ctx)
 	defer stopper()
 	defer func() { tracetools.FinishWithError(span, retErr) }()
+
+	finishTimings, ctx := e.startJobTimings(ctx)
+	defer finishTimings()
 
 	// Listen for cancellation. Once ctx is cancelled, some tasks can run
 	// afterwards during the signal grace period. These use graceCtx.
@@ -402,6 +408,10 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 }
 
 func (e *Executor) useRepositoryProviderGitCredentials() bool {
+	// A separate command container may not even have Git installed.
+	if !e.includePhase("checkout") {
+		return false
+	}
 	return e.shell.Env.GetString("BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS", "") == "true" ||
 		e.shell.Env.GetString("BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS", "") == "true"
 }
@@ -493,6 +503,7 @@ type HookConfig struct {
 	Env            *env.Environment
 	SpanAttributes map[string]string
 	PluginName     string
+	PluginIndex    *int
 
 	// PluginID is the plugin's short name, such as docker-compose, for
 	// program status record ids.
@@ -503,7 +514,8 @@ type HookConfig struct {
 func (e *Executor) executeHook(ctx context.Context, hookCfg HookConfig) (retErr error) {
 	id := hookStatusID(hookCfg)
 	spanName := fmt.Sprintf("%s %s hook", hookCfg.Scope, hookCfg.Name)
-	span, ctx := tracetools.StartSpanFromContext(ctx, spanName, e.TracingBackend)
+	timingHook := api.JobTimingHook{Name: hookCfg.Name, Scope: hookCfg.Scope, PluginIndex: hookCfg.PluginIndex}
+	span, ctx := tracetools.StartHookSpanFromContext(ctx, spanName, e.TracingBackend, timingHook)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 	if e.status != nil {
 		span.SetAttributes(attribute.String("buildkite.program_status.id", id))
@@ -1109,8 +1121,12 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 		e.shell.Commentf("Your pipeline environment has protected environment variables set. " +
 			"These can only be set via hooks, plugins or the agent configuration.")
 
-		for env := range strings.SplitSeq(ignored, ",") {
-			e.shell.Warningf("Ignored %s", env)
+		for name := range strings.SplitSeq(ignored, ",") {
+			if e.CheckoutOverrideMode == env.CheckoutOverrideLimited && env.IsCloneOrFetchFlags(name) {
+				e.shell.Warningf("Ignored %s: limited mode accepts --depth=N (N > 0), --filter=blob:none and --filter=tree:0 in any combination. Agent settings take precedence.", name)
+				continue
+			}
+			e.shell.Warningf("Ignored %s", name)
 		}
 
 		e.shell.Printf("^^^ +++")

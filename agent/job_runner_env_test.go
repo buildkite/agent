@@ -17,6 +17,64 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+func TestCreateEnvironmentJobTimings(t *testing.T) {
+	t.Parallel()
+	limits := &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: []int{0, 1, 2}}
+	for _, tc := range []struct {
+		name                         string
+		instructions                 *api.JobTimingInstructions
+		agentOptOut, jobOptOut, want bool
+		kubernetes                   bool
+	}{
+		{name: "server instructions", instructions: limits, want: true},
+		{name: "job env cannot enable collection"},
+		{name: "agent opt-out", instructions: limits, agentOptOut: true},
+		{name: "job opt-out", instructions: limits, jobOptOut: true},
+		{name: "filtered Kubernetes plugin retains original positions", instructions: limits, kubernetes: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobEnv := map[string]string{"BUILDKITE_JOB_TIMINGS": `{"max_operations":128,"max_size_bytes":65536}`}
+			if tc.jobOptOut {
+				jobEnv["BUILDKITE_NO_JOB_TIMINGS"] = "true"
+			}
+			r := controlPlaneTestRunner(t, jobEnv, AgentConfiguration{NoJobTimings: tc.agentOptOut})
+			r.conf.Job.JobTimings = tc.instructions
+			r.conf.Job.TraceParent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
+			if tc.kubernetes {
+				r.conf.Executor = ExecutorKubernetes
+				jobEnv["BUILDKITE_PLUGINS"] = `[{"github.com/buildkite-plugins/kubernetes-buildkite-plugin":{}},{"./plugin-a":{}},{"./plugin-b":{}}]`
+			}
+
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapEnv := envutil.FromSlice(got)
+			raw := bootstrapEnv.GetString("BUILDKITE_JOB_TIMINGS", "")
+			if tc.want {
+				var instructions api.JobTimingInstructions
+				if err := json.Unmarshal([]byte(raw), &instructions); err != nil {
+					t.Fatal(err)
+				}
+				want := *limits
+				if tc.kubernetes {
+					want.PluginIndices = []int{1, 2}
+				}
+				if diff := cmp.Diff(&want, &instructions); diff != "" {
+					t.Errorf("instructions (-want +got):\n%s", diff)
+				}
+			} else if raw != "" {
+				t.Errorf("disabled job received timing instructions: %s", raw)
+			}
+			for _, name := range []string{"TRACEPARENT", "BUILDKITE_TRACING_TRACEPARENT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+				if bootstrapEnv.Exists(name) {
+					t.Errorf("timing-only job received %s", name)
+				}
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	t.Parallel()
 

@@ -69,6 +69,30 @@ func TestCheckoutRepositoryAllowlistRejectsHTTPPathResolution(t *testing.T) {
 	blocked.CheckMocks(t)
 }
 
+func TestCheckoutRepositoryAllowlistRejectsLocalTraversal(t *testing.T) {
+	t.Parallel()
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	allowed := filepath.Join(tester.Repo.Path, "allowed")
+	if err := os.Mkdir(allowed, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Keep the parent segment intact so the path matches the policy but resolves to tester.Repo.
+	prefix := allowed + string(filepath.Separator)
+	policy := repositoryAllowlistEnv("^" + regexp.QuoteMeta(prefix))
+	tester.MustMock(t, "git").Expect().NotCalled()
+	if err := tester.Run(t, policy, "BUILDKITE_REPO="+prefix+".."); err == nil || !strings.Contains(tester.Output, "is not permitted by --allowed-repositories") {
+		t.Fatalf("expected allowlist rejection, got %v: %s", err, tester.Output)
+	}
+
+	tester.CheckMocks(t)
+}
+
 func TestCheckoutRepositoryAllowlistAfterHooks(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" {
@@ -211,24 +235,28 @@ func TestCheckoutRepositoryAllowlistInvalidPolicy(t *testing.T) {
 
 func TestCheckoutRepositoryAllowlistRemoteMirror(t *testing.T) {
 	t.Parallel()
-	for _, permitted := range []bool{false, true} {
-		t.Run(fmt.Sprint(permitted), func(t *testing.T) {
+	for _, tc := range []struct {
+		name, mirror string
+		permitted    bool
+	}{
+		{"disallowed", "https://other.example/repo.git", false},
+		{"allowed", "https://mirror.example/team/repo.git", true},
+		{"traversal", "https://mirror.example/team/%252e%252e/outside.git", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			tester, err := NewExecutorTester(mainCtx)
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer tester.Close()
-			patterns := []string{"^" + regexp.QuoteMeta(tester.Repo.Path) + "$"}
-			if permitted {
-				patterns = append(patterns, `^https://mirror\.example/`)
-			}
+
 			tester.RunAndCheck(t,
-				repositoryAllowlistEnv(patterns...),
-				"BUILDKITE_GIT_REMOTE_MIRROR_URL=https://mirror.example/repo.git",
+				repositoryAllowlistEnv("^"+regexp.QuoteMeta(tester.Repo.Path)+"$", `^https://mirror\.example/team/`),
+				"BUILDKITE_GIT_REMOTE_MIRROR_URL="+tc.mirror,
 			)
-			if dropped := strings.Contains(tester.Output, "Remote Git mirror is not permitted by --allowed-repositories"); dropped == permitted {
-				t.Errorf("mirror dropped = %t, permitted = %t\n%s", dropped, permitted, tester.Output)
+			if dropped := strings.Contains(tester.Output, "Remote Git mirror is not permitted by --allowed-repositories"); dropped == tc.permitted {
+				t.Errorf("mirror dropped = %t, permitted = %t\n%s", dropped, tc.permitted, tester.Output)
 			}
 		})
 	}
