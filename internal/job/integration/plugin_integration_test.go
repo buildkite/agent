@@ -594,6 +594,34 @@ func TestModifiedPluginWithForcePull(t *testing.T) {
 	tester2.RunAndCheck(t, env...)
 }
 
+func TestPluginVersionMustBeARevision(t *testing.T) {
+	t.Parallel()
+
+	for _, version := range []string{"-q", "--quiet", "hooks"} {
+		t.Run(version, func(t *testing.T) {
+			t.Parallel()
+
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
+
+			// The tracked hooks directory is a valid path, but not a revision.
+			p := createTestPlugin(t, map[string][]string{"README": {"plugin hooks"}})
+			defer p.Close()
+			p.versionTag = version
+			json, err := p.ToJSON()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := tester.Run(t, "BUILDKITE_PLUGINS="+json); err == nil || !strings.Contains(tester.Output, "failed to checkout plugin") {
+				t.Fatalf("expected plugin checkout to fail for %q, got %v\n%s", version, err, tester.Output)
+			}
+		})
+	}
+}
+
 func TestPluginPinnedToFullSHAOlderThanDefaultBranch(t *testing.T) {
 	t.Parallel()
 

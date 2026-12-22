@@ -28,28 +28,49 @@ func RepositoryAllowed(patterns []*regexp.Regexp, repository string) bool {
 	if len(patterns) == 0 {
 		return true
 	}
-	urlToCheck := repository
-	if strings.HasPrefix(repository, "git@github.com:") {
+
+	return validRepositoryPath(repository) && MatchesAllowedPatterns(patterns, repository)
+}
+
+func validRepositoryPath(repository string) bool {
+	prefix, rest, hasColon := strings.Cut(repository, ":")
+	switch {
+	case !hasColon || strings.ContainsAny(prefix, `/\`):
+		// Local path: a colon after a slash is part of the filename.
+		return !containsPathTraversal(repository)
+	case prefix == "git@github.com":
 		// Managed Git credentials rewrite this SSH form to HTTPS before fetch.
-		urlToCheck = "https://github.com/" + strings.TrimPrefix(repository, "git@github.com:")
+		return validHTTPRepository("https://github.com/" + rest)
+	case strings.EqualFold(prefix, "http"), strings.EqualFold(prefix, "https"):
+		return validHTTPRepository(repository)
+	case strings.HasPrefix(rest, "//"):
+		// Other URLs, including ssh:// and file://.
+		return validEscapedPath(rest)
+	default:
+		// Git treats percent signs literally after an scp-style host or drive letter.
+		return !containsPathTraversal(rest)
 	}
-	scheme, _, hasScheme := strings.Cut(urlToCheck, ":")
-	if hasScheme && (strings.EqualFold(scheme, "http") || strings.EqualFold(scheme, "https")) {
-		u, err := url.Parse(urlToCheck)
-		if err != nil {
-			return false
-		}
-		// Path is percent-decoded, so this also catches encoded dot segments
-		// and separators. A trailing slash on a repository URL is harmless.
-		p := u.Path
-		if len(p) > 1 && p[len(p)-2] != '/' {
-			p = strings.TrimSuffix(p, "/")
-		}
-		if u.Host == "" || (p != "" && path.Clean(p) != p) {
-			return false
-		}
+}
+
+func validHTTPRepository(repository string) bool {
+	u, err := url.Parse(repository)
+	if err != nil || u.Host == "" {
+		return false
 	}
-	return MatchesAllowedPatterns(patterns, repository)
+
+	// A single trailing slash is harmless. Reject other changes Git's HTTP
+	// transport could make to the path after the allowlist check.
+	p := u.Path
+	if len(p) > 1 && p[len(p)-2] != '/' {
+		p = strings.TrimSuffix(p, "/")
+	}
+
+	return (p == "" || path.Clean(p) == p) && validEscapedPath(p)
+}
+
+func validEscapedPath(p string) bool {
+	decoded, err := decodePath(p)
+	return err == nil && !containsPathTraversal(decoded)
 }
 
 // PluginAllowed refuses plugin sources with a ".." path segment before
@@ -64,24 +85,36 @@ func PluginAllowed(patterns []*regexp.Regexp, source string) bool {
 	}
 	// Check only the path: the agent drops a query and the "#version" suffix
 	// before fetching, so "trusted/..#v1" would otherwise hide its "..".
-	decoded, _, _ := strings.Cut(source, "#")
-	decoded, _, _ = strings.Cut(decoded, "?")
-	for {
-		next, err := url.PathUnescape(decoded)
-		if err != nil {
-			return false
-		}
-		if next == decoded {
-			break
-		}
-		decoded = next
-	}
-	// The agent drops a final ".git" from a plugin's subdirectory, which
-	// turns "trusted/...git" into "trusted/..".
-	decoded = strings.TrimSuffix(decoded, ".git")
-	segments := strings.FieldsFunc(decoded, func(r rune) bool { return r == '/' || r == '\\' })
-	if slices.Contains(segments, "..") {
+	p, _, _ := strings.Cut(source, "#")
+	p, _, _ = strings.Cut(p, "?")
+	decoded, err := decodePath(p)
+	if err != nil {
 		return false
 	}
+
+	// The agent drops a final ".git" from a plugin's subdirectory, which
+	// turns "trusted/...git" into "trusted/..".
+	if containsPathTraversal(strings.TrimSuffix(decoded, ".git")) {
+		return false
+	}
+
 	return MatchesAllowedPatterns(patterns, source)
+}
+
+func decodePath(p string) (string, error) {
+	for {
+		next, err := url.PathUnescape(p)
+		if err != nil || next == p {
+			return next, err
+		}
+
+		p = next
+	}
+}
+
+// containsPathTraversal reports whether a path contains a ".." segment.
+// Callers must percent-decode URL paths before checking.
+func containsPathTraversal(p string) bool {
+	segments := strings.FieldsFunc(p, func(r rune) bool { return r == '/' || r == '\\' })
+	return slices.Contains(segments, "..")
 }

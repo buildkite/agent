@@ -251,10 +251,13 @@ func TestCancelDoesNotSetTimedOutWhenMarkerMissing(t *testing.T) {
 
 func TestUseRepositoryProviderGitCredentials(t *testing.T) {
 	tests := []struct {
-		name string
-		env  map[string]string
-		want bool
+		name   string
+		phases []string
+		env    map[string]string
+		want   bool
 	}{
+		{name: "command container", phases: []string{"plugin", "command"}, env: map[string]string{"BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS": "true"}},
+		{name: "checkout container", phases: []string{"plugin", "checkout"}, env: map[string]string{"BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS": "true"}, want: true},
 		{name: "generic flag", env: map[string]string{"BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS": "true"}, want: true},
 		{name: "legacy flag", env: map[string]string{"BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS": "true"}, want: true},
 		{name: "both flags", env: map[string]string{
@@ -266,7 +269,7 @@ func TestUseRepositoryProviderGitCredentials(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			e := New(ExecutorConfig{})
+			e := New(ExecutorConfig{Phases: test.phases})
 			sh, err := shell.New(shell.WithEnv(env.New()))
 			if err != nil {
 				t.Fatal(err)
