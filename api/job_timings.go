@@ -33,6 +33,13 @@ type JobCompletionTimings struct {
 	TimingUploadUS *int64    `json:"timing_upload_us,omitempty"`
 }
 
+// JobCompletionOffsets records operation starts in microseconds from the start of cleanup.
+type JobCompletionOffsets struct {
+	LogFlush     int64  `json:"log_flush"`
+	TimingUpload *int64 `json:"timing_upload,omitempty"`
+	TimingWait   *int64 `json:"timing_wait,omitempty"`
+}
+
 // Bounded caps the server's limits at the agent's maximum report size and operation count.
 func (i JobTimingInstructions) Bounded() JobTimingInstructions {
 	i.MaxOperations = min(i.MaxOperations, 128)

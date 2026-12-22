@@ -30,19 +30,31 @@ func TestCompletionTimingsRequireJobToken(t *testing.T) {
 func TestCompletionTimings(t *testing.T) {
 	t.Parallel()
 	start := time.Now()
+	c := completionTimings{
+		startedAt: start, logFlushOffset: 1500 * time.Nanosecond,
+		upload: new(time.Duration(0)), uploadOffset: 2 * time.Microsecond,
+		wait: new(time.Duration(0)), waitOffset: 3 * time.Microsecond,
+	}
+	_, offsets := c.report(start.Add(time.Millisecond))
+	if offsets == nil || offsets.LogFlush != 1 || offsets.TimingUpload == nil || *offsets.TimingUpload != 2 || offsets.TimingWait == nil || *offsets.TimingWait != 3 {
+		t.Fatalf("unexpected start offsets: %+v", offsets)
+	}
 	for _, invalid := range []time.Duration{-1, time.Hour + 1} {
 		c := completionTimings{startedAt: start, logFlush: invalid}
-		if c.report(start) != nil {
+		if got, offsets := c.report(start); got != nil || offsets != nil {
 			t.Error("reported invalid log flush")
 		}
 		c.logFlush = 0
-		if c.report(start.Add(invalid)) != nil {
+		if got, offsets := c.report(start.Add(invalid)); got != nil || offsets != nil {
 			t.Error("reported invalid duration")
 		}
 		c.upload = &invalid
 		wait := time.Duration(0)
 		c.wait = &wait
-		got := c.report(start.Add(time.Hour))
+		got, offsets := c.report(start.Add(time.Hour))
+		if offsets == nil || offsets.TimingUpload != nil || offsets.TimingWait == nil || *offsets.TimingWait != 0 {
+			t.Errorf("unexpected boundary offsets: %+v", offsets)
+		}
 		if got == nil || got.DurationUS != 3600000000 || got.TimingUploadUS != nil || got.TimingWaitUS == nil || *got.TimingWaitUS != 0 {
 			t.Errorf("unexpected boundary measurements: %+v", got)
 		}

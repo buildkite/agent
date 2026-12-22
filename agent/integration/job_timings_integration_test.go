@@ -116,8 +116,16 @@ func checkCompletionTimings(t *testing.T, endpoint *testAgentEndpoint, enabled, 
 	if ok != enabled {
 		t.Fatalf("completion_timings = %s, want present: %t", raw, enabled)
 	}
+	rawOffsets, ok := finish["completion_offsets_us"]
+	if ok != enabled {
+		t.Fatalf("completion_offsets_us = %s, want present: %t", rawOffsets, enabled)
+	}
 	if !enabled {
 		return
+	}
+	var offsets map[string]json.RawMessage
+	if err := json.Unmarshal(rawOffsets, &offsets); err != nil {
+		t.Fatal(err)
 	}
 	var fields map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &fields); err != nil {
@@ -128,6 +136,9 @@ func checkCompletionTimings(t *testing.T, endpoint *testAgentEndpoint, enabled, 
 		t.Errorf("invalid started_at: %s", fields["started_at"])
 	}
 	delete(fields, "started_at")
+	duration, _ := strconv.ParseInt(string(fields["duration_us"]), 10, 64)
+	type interval struct{ start, end int64 }
+	intervals := make(map[string]interval)
 	for key, want := range map[string]bool{"duration_us": true, "log_flush_us": true, "timing_wait_us": wait, "timing_upload_us": upload} {
 		value, present := fields[key]
 		us, err := strconv.ParseInt(string(value), 10, 64)
@@ -137,7 +148,32 @@ func checkCompletionTimings(t *testing.T, endpoint *testAgentEndpoint, enabled, 
 		if overlap && (key == "duration_us" || key == "timing_upload_us") && us < 250000 {
 			t.Errorf("%s = %d, missing delayed response", key, us)
 		}
+		if key != "duration_us" {
+			name := strings.TrimSuffix(key, "_us")
+			rawOffset, ok := offsets[name]
+			offset, err := strconv.ParseInt(string(rawOffset), 10, 64)
+			if ok != present || (ok && (err != nil || offset < 0 || offset > duration-us)) {
+				t.Errorf("%s offset = %s, duration = %s, total = %d", name, rawOffset, value, duration)
+			}
+			if ok {
+				intervals[name] = interval{start: offset, end: offset + us}
+			}
+			delete(offsets, name)
+		}
 		delete(fields, key)
+	}
+	flush := intervals["log_flush"]
+	if wait && intervals["timing_wait"].start < flush.end {
+		t.Errorf("timing wait starts at %d µs before log flush ends at %d µs", intervals["timing_wait"].start, flush.end)
+	}
+	if overlap {
+		report := intervals["timing_upload"]
+		if max(flush.start, report.start) >= min(flush.end, report.end) {
+			t.Errorf("log flush %+v and timing upload %+v do not overlap", flush, report)
+		}
+	}
+	if len(offsets) != 0 {
+		t.Errorf("unexpected completion offsets: %v", offsets)
 	}
 	if len(fields) != 0 {
 		t.Errorf("unexpected completion fields: %v", fields)
