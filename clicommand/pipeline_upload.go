@@ -97,11 +97,12 @@ type PipelineUploadConfig struct {
 	ChangedFilesPath string `cli:"changed-files-path"`
 
 	// Used for signing
-	JWKSFile         string `cli:"jwks-file"`
-	JWKSKeyID        string `cli:"jwks-key-id"`
-	SigningAWSKMSKey string `cli:"signing-aws-kms-key"`
-	SigningGCPKMSKey string `cli:"signing-gcp-kms-key"`
-	DebugSigning     bool   `cli:"debug-signing"`
+	JWKSFile           string   `cli:"jwks-file"`
+	JWKSKeyID          string   `cli:"jwks-key-id"`
+	SigningAWSKMSKey   string   `cli:"signing-aws-kms-key"`
+	SigningGCPKMSKey   string   `cli:"signing-gcp-kms-key"`
+	DebugSigning       bool     `cli:"debug-signing"`
+	DisableWarningsFor []string `cli:"disable-warnings-for" normalize:"list"`
 }
 
 var PipelineUploadCommand = cli.Command{
@@ -145,6 +146,11 @@ var PipelineUploadCommand = cli.Command{
 			Name:   "reject-parse-warnings",
 			Usage:  "When true, fail the pipeline upload if any warnings are encountered while parsing or interpolating the pipeline, rather than logging them and continuing with the upload (default: false)",
 			EnvVar: "BUILDKITE_AGENT_PIPELINE_UPLOAD_REJECT_PARSE_WARNINGS",
+		},
+		cli.StringSliceFlag{
+			Name:   "disable-warnings-for",
+			Usage:  "A list of warning IDs to disable. Use weakened-signing-key to suppress signing key warnings",
+			EnvVar: "BUILDKITE_AGENT_DISABLE_WARNINGS_FOR",
 		},
 		cli.BoolTFlag{
 			Name:   "apply-if-changed",
@@ -385,6 +391,10 @@ var PipelineUploadCommand = cli.Command{
 				}
 
 				if key != nil {
+					if warning := signingKeyWarning(key); warning != "" && !slices.Contains(cfg.DisableWarningsFor, "weakened-signing-key") {
+						l.Warnf("%s To disable this warning, pass --disable-warnings-for weakened-signing-key.", warning)
+					}
+
 					err := signature.SignSteps(
 						ctx,
 						result.Steps,

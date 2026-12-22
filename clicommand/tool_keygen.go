@@ -2,6 +2,8 @@ package clicommand
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/rsa"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -10,6 +12,7 @@ import (
 	"github.com/buildkite/go-pipeline/jwkutil"
 	petname "github.com/dustinkirkland/golang-petname"
 	"github.com/lestrrat-go/jwx/v3/jwa"
+	"github.com/lestrrat-go/jwx/v3/jwk"
 	"github.com/urfave/cli"
 )
 
@@ -86,7 +89,11 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 			l.Fatalf("Invalid signing algorithm: %s. Valid signing algorithms are: %s", cfg.Alg, jwkutil.ValidSigningAlgorithms)
 		}
 
-		priv, pub, err := jwkutil.NewKeyPair(cfg.KeyID, sigAlg)
+		if sigAlg == jwa.EdDSA() {
+			l.Warnf("EdDSA uses a 256-bit elliptic curve. We recommend --alg ES512 (P-521) for new keys.")
+		}
+
+		priv, pub, err := newSigningKeyPair(cfg.KeyID, sigAlg)
 		if err != nil {
 			l.Fatalf("Failed to generate key pair: %v", err)
 		}
@@ -123,6 +130,37 @@ for information about JWKS, see https://tools.ietf.org/html/rfc7517`,
 
 		l.Infof("Done! Enjoy your new keys ^_^")
 	},
+}
+
+// The Go 1.26-compatible go-pipeline release generates 2048-bit RSA keys.
+func newSigningKeyPair(id string, alg jwa.SignatureAlgorithm) (jwk.Set, jwk.Set, error) {
+	if alg != jwa.PS512() {
+		return jwkutil.NewKeyPair(id, alg)
+	}
+
+	priv, err := rsa.GenerateKey(rand.Reader, 4096)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	key, err := jwk.Import(priv)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	for name, value := range map[string]any{jwk.KeyIDKey: id, jwk.AlgorithmKey: alg, jwk.KeyUsageKey: jwk.ForSignature} {
+		if err := key.Set(name, value); err != nil {
+			return nil, nil, err
+		}
+	}
+
+	set := jwk.NewSet()
+	if err := set.AddKey(key); err != nil {
+		return nil, nil, err
+	}
+
+	pub, err := jwk.PublicSetOf(set)
+	return set, pub, err
 }
 
 func writeIfNotExists(filename string, data []byte) error {
