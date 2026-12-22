@@ -65,6 +65,42 @@ func TestValidateJobValue(t *testing.T) {
 	}
 }
 
+func TestValidateRepository(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		pattern    string
+		repository string
+		wantErr    bool
+	}{
+		{name: "no allowlist", repository: "../outside.git"},
+		{name: "local parent", pattern: `^/srv/team/`, repository: "/srv/team/../outside.git", wantErr: true},
+		{name: "local literal percent", pattern: `^\./team/`, repository: "./team/100%ok.git"},
+		{name: "Windows parent", pattern: `^C:\\team\\`, repository: `C:\team\..\outside.git`, wantErr: true},
+		{name: "file URL with encoded separator", pattern: `^file:///srv/team/`, repository: "file:///srv/team/x%2f..%2foutside.git", wantErr: true},
+		{name: "SSH URL with double encoding", pattern: `^ssh://git@host/team/`, repository: "ssh://git@host/team/%252e%252e/outside.git", wantErr: true},
+		{name: "SSH URL with port", pattern: `^ssh://git@host:2222/team/`, repository: "ssh://git@host:2222/team/repo.git"},
+		{name: "scp parent", pattern: `^git@host:team/`, repository: "git@host:team/../outside.git", wantErr: true},
+		{name: "scp relative path", pattern: `^git@host:team/`, repository: "git@host:team/repo.git"},
+		{name: "managed GitHub SSH rewrite", pattern: `^git@github\.com:team/`, repository: "git@github.com:team/%2e%2e/outside.git", wantErr: true},
+		{name: "managed GitHub SSH path", pattern: `^git@github\.com:team/`, repository: "git@github.com:team/repo.git"},
+		{name: "HTTP encoded parent", pattern: `^https://github\.com/team/`, repository: "https://github.com/team/%252e%252e/outside.git", wantErr: true},
+		{name: "HTTP repeated separator", pattern: `^https://github\.com/team/`, repository: "https://github.com/team//outside.git", wantErr: true},
+		{name: "HTTP trailing slash", pattern: `^https://github\.com/team/`, repository: "https://github.com/team/repo.git/"},
+		{name: "pattern still required", pattern: `^https://github\.com/team/`, repository: "https://other.example/repo.git", wantErr: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var patterns []*regexp.Regexp
+			if tc.pattern != "" {
+				patterns = []*regexp.Regexp{regexp.MustCompile(tc.pattern)}
+			}
+
+			if err := validateRepository(patterns, tc.repository); (err != nil) != tc.wantErr {
+				t.Errorf("validateRepository(%q) = %v, wantErr %t", tc.repository, err, tc.wantErr)
+			}
+		})
+	}
+}
+
 func TestJobTimeoutFilePath(t *testing.T) {
 	t.Parallel()
 
