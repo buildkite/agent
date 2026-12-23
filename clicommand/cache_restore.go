@@ -65,10 +65,10 @@ You can also restore specific caches by providing their names:
 
     $ buildkite-agent cache restore --name "node"
 
-The cache is retrieved from BUILDKITE_AGENT_CACHE_STORE_URL (or --cache-store-url),
-downloaded directly using the agent's ambient credentials. The registry is
-selected by BUILDKITE_AGENT_CACHE_REGISTRY (or --registry); '~' selects the
-cluster default.
+Select the registry with BUILDKITE_AGENT_CACHE_REGISTRY (or --registry); '~'
+selects the cluster default. Registries with a storage provider supply signed
+download URLs. Agent-managed registries use BUILDKITE_AGENT_CACHE_STORE_URL
+(or --cache-store-url) and the agent's ambient credentials.
 
 Configuration File Format:
 

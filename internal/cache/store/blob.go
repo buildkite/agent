@@ -36,9 +36,11 @@ type RetentionRefresher interface {
 	RefreshRetention(ctx context.Context, key string, retention time.Duration)
 }
 
-// BackendName names the blob store NewBlobStore selects for store and
-// bucketURL: "nsc", "file" or "s3".
+// BackendName identifies the transfer backend for cache statistics.
 func BackendName(store, bucketURL string) string {
+	if store == StorageProvider {
+		return StorageProvider
+	}
 	if store == LocalFileStore {
 		return "file"
 	}

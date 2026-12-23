@@ -10,6 +10,8 @@ const (
 	// agent-managed store type (cache v2): the agent manages the blob store
 	// itself via BUILDKITE_AGENT_CACHE_STORE_URL
 	AgentManaged = "agent_managed"
+	// StorageProvider uses signed URLs supplied by the registry.
+	StorageProvider = "storage_provider"
 )
 
 type TransferInfo struct {
@@ -23,7 +25,7 @@ type TransferInfo struct {
 
 func IsValidStore(storeType string) bool {
 	switch storeType {
-	case LocalFileStore, AgentManaged:
+	case LocalFileStore, AgentManaged, StorageProvider:
 		return true
 	default:
 		return false
