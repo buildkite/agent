@@ -1,7 +1,9 @@
 package jobapi_test
 
 import (
+	"errors"
 	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -9,13 +11,14 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/replacer"
+	"github.com/buildkite/agent/v4/internal/socket"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/osc7501"
 )
 
 func TestPhaseReporting(t *testing.T) {
-	r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 5, MaxSizeBytes: 65536, AttributeKeys: []string{"command.phase"}})
+	r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 3, MaxSizeBytes: 65536, AttributeKeys: []string{"command.phase"}})
 	span, ctx := tracetools.StartSpanFromContext(ctx, "default command hook", tracetools.BackendNone)
 	defer span.End()
 	srv, token, err := testServer(t, testEnviron(), replacer.NewMux(redact.New(io.Discard, nil)), jobapi.WithPhaseReporter(tracetools.PhaseReporter(ctx)))
@@ -30,16 +33,20 @@ func TestPhaseReporting(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p := jobapi.Phase{Name: "tests", StartedAt: time.Now(), DurationUS: 1, BookmarkID: "phase/deploy/0123456789abcdef"}
-	if client.ReportPhase(ctx, p) == nil {
-		t.Error("accepted an unrelated bookmark")
+	checkRejected := func(p jobapi.Phase, status int) {
+		t.Helper()
+		err := client.ReportPhase(ctx, p)
+		var apiErr socket.APIErr
+		if !errors.As(err, &apiErr) || apiErr.StatusCode != status || apiErr.Msg == "" || strings.Contains(apiErr.Msg, p.Name) {
+			t.Errorf("expected a static API error with status %d, got %v", status, err)
+		}
 	}
+	p := jobapi.Phase{Name: "tests", StartedAt: time.Now(), DurationUS: 1, BookmarkID: "phase/deploy/0123456789abcdef"}
+	checkRejected(p, http.StatusBadRequest)
 	name := "bkua_" + strings.Repeat("a", 24)
 	for _, id := range []string{"", "phase/" + name + "/0123456789abcdef"} {
 		secret := jobapi.Phase{Name: name, StartedAt: p.StartedAt, DurationUS: 1, BookmarkID: id}
-		if client.ReportPhase(ctx, secret) == nil {
-			t.Errorf("accepted a token-shaped phase name with bookmark %q", id)
-		}
+		checkRejected(secret, http.StatusUnprocessableEntity)
 	}
 
 	p.BookmarkID = "phase/tests/0123456789abcdef"
@@ -54,6 +61,8 @@ func TestPhaseReporting(t *testing.T) {
 	if err := client.ReportPhase(ctx, p); err != nil {
 		t.Errorf("redacting the bookmark lost the phase: %v", err)
 	}
+	// The command hook and two phases fill the operation budget.
+	checkRejected(p, http.StatusUnprocessableEntity)
 	phases := r.Report().Operations[0].Phases
 	if len(phases) != 2 || phases[0].BookmarkID != p.BookmarkID || phases[1].BookmarkID != "" || phases[1].Name != "tests" {
 		t.Fatalf("expected two safe phases, only the first with a bookmark: %+v", phases)
