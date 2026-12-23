@@ -5,12 +5,10 @@ import (
 	"context"
 	"io"
 	"slices"
-	"strings"
 	"sync"
 
 	"github.com/buildkite/agent/v4/internal/programstatus"
 	"github.com/buildkite/agent/v4/internal/redact"
-	"github.com/buildkite/agent/v4/internal/replacer"
 	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/osc7501"
 	"go.opentelemetry.io/otel/attribute"
@@ -65,12 +63,7 @@ func (e *Executor) redactText(text string) string {
 	if text == "" {
 		return ""
 	}
-	var out strings.Builder
-	redactor := replacer.New(&out, e.redactors.Needles(), redact.Redacted)
-	redactor.AddPrefixes(redact.TokenPrefixes()...)
-	_, _ = io.WriteString(redactor, text)
-	_ = redactor.Flush() // strings.Builder cannot fail
-	return out.String()
+	return redact.StringWithTokens(text, e.redactors.Needles())
 }
 
 // commandStatusID is the record for the step's command. It's left behind

@@ -8,6 +8,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/buildkite/agent/v4/api"
+	"github.com/buildkite/agent/v4/internal/programstatus"
 	"github.com/buildkite/osc7501"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -103,6 +104,14 @@ func RecordProgramStatus(ctx context.Context, report osc7501.Report, fromAgent b
 	defer r.mu.Unlock()
 	op := &r.operations[binding.current.index]
 	if op.DurationUS >= 0 {
+		return
+	}
+	// Phase markers live in the log. Only their verified start ID belongs in
+	// the timing report, so they cannot crowd out other program statuses.
+	if report.App == programstatus.App && programstatus.PhaseName(report.ID) != "" {
+		if report.State == osc7501.StateWorking && slices.Contains(keys, "command.phase") && redact(report.ID) == report.ID {
+			r.observePhaseStart(binding.current.index, report.ID)
+		}
 		return
 	}
 	recordID := fromAgent && report.State == osc7501.StateWorking && slices.Contains(keys, "buildkite.program_status.id")

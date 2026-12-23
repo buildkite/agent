@@ -12,6 +12,7 @@ import (
 	"github.com/buildkite/agent/v4/internal/socket"
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/agent/v4/logger"
+	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/agent/v4/version"
 )
 
@@ -37,6 +38,7 @@ We'll continue to run your job, but you won't be able to use the Job API`)
 
 	jobAPIOpts := []jobapi.ServerOpts{
 		jobapi.WithPromiseFailureDeclarer(e.declarePromiseFailure),
+		jobapi.WithPhaseReporter(tracetools.PhaseReporter(ctx)),
 	}
 	// Each report is its own API request. Once the API has refused a report
 	// for good, later ones would be refused too, so stop sending them; a
