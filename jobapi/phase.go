@@ -10,6 +10,7 @@ import (
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/programstatus"
 	"github.com/buildkite/agent/v4/internal/redact"
+	"github.com/buildkite/agent/v4/internal/socket"
 )
 
 type PhaseReporter func(time.Time, api.CommandPhase) bool
@@ -35,16 +36,21 @@ func (p Phase) validBookmark() bool {
 }
 
 func (s *Server) handlePhase(w http.ResponseWriter, r *http.Request) {
+	reject := func(status int, message string) {
+		if err := socket.WriteError(w, message, status); err != nil {
+			s.Logger.Errorf("Job API: couldn't write phase error response: %v", err)
+		}
+	}
 	dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 512))
 	dec.DisallowUnknownFields()
 	var p Phase
 	if dec.Decode(&p) != nil || requireJSONEOF(dec) != nil || !p.ValidName() || !p.validBookmark() {
-		w.WriteHeader(http.StatusBadRequest)
+		reject(http.StatusBadRequest, "invalid phase report")
 		return
 	}
 	needles := s.redactors.Needles()
 	if redact.StringWithTokens(p.Name, needles) != p.Name {
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		reject(http.StatusUnprocessableEntity, "phase name requires redaction")
 		return
 	}
 	if p.BookmarkID != "" && redact.StringWithTokens(p.BookmarkID, needles) != p.BookmarkID {
@@ -55,7 +61,7 @@ func (s *Server) handlePhase(w http.ResponseWriter, r *http.Request) {
 		outcome = "failure"
 	}
 	if !s.recordPhase(p.StartedAt, api.CommandPhase{Name: p.Name, DurationUS: p.DurationUS, Outcome: outcome, BookmarkID: p.BookmarkID}) {
-		w.WriteHeader(http.StatusUnprocessableEntity)
+		reject(http.StatusUnprocessableEntity, "phase could not be recorded")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
