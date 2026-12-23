@@ -72,7 +72,16 @@ exit $BUILDKITE_HOOK_EXIT_STATUS`
 var (
 	batchWrapperTmpl      = template.Must(template.New("batch").Parse(batchWrapper))
 	powershellWrapperTmpl = template.Must(template.New("pwsh").Funcs(template.FuncMap{
-		"quotePowerShell": func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" },
+		"quotePowerShell": func(s string) string {
+			// PowerShell also treats these four Unicode characters as single quotes.
+			return "'" + strings.NewReplacer(
+				"'", "''",
+				"\u2018", "\u2018\u2018",
+				"\u2019", "\u2019\u2019",
+				"\u201a", "\u201a\u201a",
+				"\u201b", "\u201b\u201b",
+			).Replace(s) + "'"
+		},
 	}).Parse(powershellWrapper))
 	posixShellWrapperTmpl = template.Must(template.New("bash").Funcs(template.FuncMap{
 		"quotePosix": func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" },

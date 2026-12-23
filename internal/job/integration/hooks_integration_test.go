@@ -65,42 +65,64 @@ func TestPowershellHookWithSpecialCharactersInTempDir(t *testing.T) {
 		t.Skip("Windows PowerShell test")
 	}
 
-	root := t.TempDir()
-	marker := filepath.Join(root, "unexpected-command")
-	tempDir := filepath.Join(root, `$(Set-Content unexpected-command yes)'s [temp] $data`)
-	if err := os.MkdirAll(tempDir, 0o700); err != nil {
-		t.Fatal(err)
-	}
+	for _, tc := range []struct {
+		name, shell, tempPath string
+	}{
+		{name: "Windows_PowerShell", tempPath: `$(Set-Content unexpected-command yes)'s [temp] $data`},
+		{name: "PowerShell_7_left_quote", shell: "pwsh.exe", tempPath: `‘$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_right_quote", shell: "pwsh.exe", tempPath: `’$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_low_quote", shell: "pwsh.exe", tempPath: `‚$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_reversed_quote", shell: "pwsh.exe", tempPath: `‛$(Set-Content unexpected-command yes) [temp] $data`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.shell != "" {
+				if _, err := exec.LookPath(tc.shell); err != nil {
+					t.Fatalf("PowerShell 7 required for quote regression: %v", err)
+				}
+			}
 
-	tester, err := NewExecutorTester(mainCtx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer tester.Close()
+			root := t.TempDir()
+			marker := filepath.Join(root, "unexpected-command")
+			tempDir := filepath.Join(root, tc.tempPath)
+			if err := os.MkdirAll(tempDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
 
-	hookPath := filepath.Join(tester.HooksDir, "environment.ps1")
-	if err := os.WriteFile(hookPath, []byte("$env:WRAPPED_HOOK_RAN = 'yes'\n"), 0o700); err != nil {
-		t.Fatal(err)
-	}
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
 
-	tester.ExpectGlobalHook("command").Once().AndExitWith(0).AndCallFunc(func(c *bintest.Call) {
-		if err := bintest.ExpectEnv(t, c.Env, "WRAPPED_HOOK_RAN=yes"); err != nil {
-			_, _ = fmt.Fprintln(c.Stderr, err)
-			c.Exit(1)
-			return
-		}
-		c.Exit(0)
-	})
+			hookPath := filepath.Join(tester.HooksDir, "environment.ps1")
+			if err := os.WriteFile(hookPath, []byte("$env:WRAPPED_HOOK_RAN = 'yes'\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 
-	t.Chdir(root)
-	runErr := tester.Run(t, "BUILDKITE_COMMAND_EVAL=false", "TMP="+tempDir, "TEMP="+tempDir)
-	if _, err := os.Stat(marker); !os.IsNotExist(err) {
-		t.Fatalf("wrapper evaluated a command in TMP: marker stat error = %v", err)
+			tester.ExpectGlobalHook("command").Once().AndExitWith(0).AndCallFunc(func(c *bintest.Call) {
+				if err := bintest.ExpectEnv(t, c.Env, "WRAPPED_HOOK_RAN=yes"); err != nil {
+					_, _ = fmt.Fprintln(c.Stderr, err)
+					c.Exit(1)
+					return
+				}
+				c.Exit(0)
+			})
+
+			t.Chdir(root)
+			env := []string{"BUILDKITE_COMMAND_EVAL=false", "TMP=" + tempDir, "TEMP=" + tempDir}
+			if tc.shell != "" {
+				env = append(env, "BUILDKITE_HOOKS_SHELL="+tc.shell)
+			}
+			runErr := tester.Run(t, env...)
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("wrapper evaluated a command in TMP: marker stat error = %v", err)
+			}
+			if runErr != nil {
+				t.Fatalf("bootstrap output:\n%s", tester.Output)
+			}
+			tester.CheckMocks(t)
+		})
 	}
-	if runErr != nil {
-		t.Fatalf("bootstrap output:\n%s", tester.Output)
-	}
-	tester.CheckMocks(t)
 }
 
 func TestBootstrapIgnoresJobEnvironmentSelfOverride(t *testing.T) {
