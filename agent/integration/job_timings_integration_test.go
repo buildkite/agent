@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -177,6 +178,93 @@ func checkCompletionTimings(t *testing.T, endpoint *testAgentEndpoint, enabled, 
 	}
 	if len(fields) != 0 {
 		t.Errorf("unexpected completion fields: %v", fields)
+	}
+}
+
+func TestJobTimingCommandPhases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX shell commands")
+	}
+	exe, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	phase := shellwords.Quote(exe) + " phase tests -- "
+	for _, tc := range []struct {
+		name            string
+		advertised, osc bool
+	}{
+		{"with bookmarks", true, true},
+		{"without bookmarks", true, false},
+		{"without phase support", false, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// The default macOS test directory exceeds the Unix socket path limit.
+			dir, err := os.MkdirTemp("/tmp", "bk-phase")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() {
+				if err := os.RemoveAll(dir); err != nil {
+					t.Error(err)
+				}
+			})
+			path := filepath.Join(dir, "report")
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			keys := []string{"buildkite.program_status"}
+			if tc.advertised {
+				keys = append(keys, "command.phase")
+			}
+			instructions, err := json.Marshal(map[string]any{
+				"attribute_keys": keys, "max_operations": 128, "max_size_bytes": 65536, "report_path": path,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cmd := exec.CommandContext(t.Context(), exe, "bootstrap", "--build-path", dir, "--job", "demo", "--phases", "command",
+				"--repository", ".", "--commit", "HEAD", "--branch", "main", "--pipeline-provider", "custom", "--agent", "a",
+				"--organization", "o", "--pipeline", "p", "--command", phase+"true\n"+phase+"sh -c 'exit 23'")
+			cmd.Env = []string{
+				"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "BUILDKITE_BUILD_CHECKOUT_PATH=" + dir,
+				"BUILDKITE_JOB_TIMINGS=" + string(instructions), "BUILDKITE_PROGRAM_STATUS_ENABLED=true", "BUILDKITE_PROGRAM_STATUS=" + strconv.FormatBool(tc.osc),
+			}
+			out, err := cmd.CombinedOutput()
+			if cmd.ProcessState.ExitCode() != 23 {
+				t.Fatalf("expected child exit 23, got %v: %s", err, out)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var report api.JobTimingReport
+			if err := json.Unmarshal(data, &report); err != nil {
+				t.Fatalf("reading timing report: %v; output: %s", err, out)
+			}
+			i := slices.IndexFunc(report.Operations, func(op api.JobTimingOperation) bool { return op.Name == "default command hook" })
+			if i < 0 {
+				t.Fatal("missing command hook")
+			}
+			phases := report.Operations[i].Phases
+			if !tc.advertised {
+				if len(phases) != 0 {
+					t.Errorf("reported unrequested phases: %+v", phases)
+				}
+				return
+			}
+			if len(phases) != 2 || phases[0].Outcome != "success" || phases[1].Outcome != "failure" {
+				t.Fatalf("unexpected phases: %+v; output: %s", phases, out)
+			}
+			for _, p := range phases {
+				if p.Name != "tests" || p.DurationUS <= 0 || (p.BookmarkID != "") != tc.osc {
+					t.Errorf("unexpected phase: %+v", p)
+				}
+				if tc.osc && strings.Count(string(out), "state=working:id="+p.BookmarkID+":") != 1 {
+					t.Errorf("expected a unique start marker for %q in %q", p.BookmarkID, out)
+				}
+			}
+		})
 	}
 }
 
