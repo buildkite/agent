@@ -2,6 +2,20 @@
 
 set -euf
 
+echo --- :go: Checking v3 toolchain compatibility
+# Go 1.27 drops macOS 12 support. Allow patch updates within 1.26.
+if ! grep -Eq '^go 1\.26(\.[0-9]+)?$' go.mod; then
+  echo 'Keep v3 on Go 1.26 in go.mod. Check whether a dependency requires a newer Go version.'
+  exit 1
+fi
+
+for image in .buildkite/Dockerfile-compile .buildkite/Dockerfile-e2e; do
+  if ! grep -Eq '^FROM .*/golang:1\.26\.[0-9]+@sha256:' "$image"; then
+    echo "Keep $image on Go 1.26 for macOS 12 support."
+    exit 1
+  fi
+done
+
 echo --- :go: Checking go mod tidyness
 go mod tidy
 if ! git diff --no-ext-diff --exit-code; then
