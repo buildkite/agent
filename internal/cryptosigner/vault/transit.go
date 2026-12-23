@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"fmt"
 	"io"
+	"os"
 	"regexp"
 	"strconv"
 	"strings"
@@ -67,7 +68,7 @@ func parseKeyReference(ref string) (string, string, int, error) {
 }
 
 // New reads and caches the public key for a Transit reference of the form
-// <mount>/keys/<name>@<version>. The client uses the standard Vault environment.
+// <mount>/keys/<name>@<version>. VAULT_TOKEN_FILE takes precedence over VAULT_TOKEN.
 func New(ctx context.Context, ref string) (*Signer, error) {
 	keyPath, signPath, version, err := parseKeyReference(ref)
 	if err != nil {
@@ -76,6 +77,17 @@ func New(ctx context.Context, ref string) (*Signer, error) {
 	client, err := vault.NewClient(nil)
 	if err != nil {
 		return nil, fmt.Errorf("creating Vault client: %w", err)
+	}
+	if path := os.Getenv("VAULT_TOKEN_FILE"); path != "" {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return nil, fmt.Errorf("reading VAULT_TOKEN_FILE: %w", err)
+		}
+		token := strings.TrimSpace(string(data))
+		if token == "" {
+			return nil, fmt.Errorf("VAULT_TOKEN_FILE contains an empty token")
+		}
+		client.SetToken(token)
 	}
 	logical := client.Logical()
 	metadata, err := logical.ReadWithContext(ctx, keyPath)
