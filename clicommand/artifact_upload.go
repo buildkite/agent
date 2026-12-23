@@ -26,8 +26,8 @@ You need to ensure that the paths are surrounded by quotes otherwise the
 built-in shell path globbing will provide the files, which is currently not
 supported.
 
-You can specify an alternate destination on Amazon S3, Google Cloud Storage
-or Artifactory as per the examples below. This may be specified in the
+You can specify an alternate destination on Amazon S3, Google Cloud Storage,
+Azure Blob Storage or Artifactory as per the examples below. This may be specified in the
 'destination' argument, or in the 'BUILDKITE_ARTIFACT_UPLOAD_DESTINATION'
 environment variable.  Otherwise, artifacts are uploaded to a
 Buildkite-managed Amazon S3 bucket.
@@ -67,6 +67,26 @@ Or upload directly to Artifactory:
     $ export BUILDKITE_ARTIFACTORY_PASSWORD=xxx
     $ buildkite-agent artifact upload "log/**/*.log" rt://name-of-your-artifactory-repo/$BUILDKITE_JOB_ID
 
+To attach classification attributes to private storage objects, explicitly opt in:
+
+    $ buildkite-agent artifact upload --object-attributes '{"team":"payments"}' "log/**/*.log" s3://my-artifacts
+
+The destination selects S3 object tags, GCS object contexts or Azure blob index
+tags. The JSON string-to-string map is also available on agent start, in the
+agent config file, or through BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES.
+An upload CLI flag overrides job environment, which overrides agent defaults.
+Maps replace rather than merge; use {} to clear inherited attributes.
+Agent config defaults reach uploads through the job environment. Standalone
+uploads use the flag or environment variable and do not load agent config files.
+Agent start rejects malformed JSON defaults. Provider-specific limits are checked
+when uploading to private S3, GCS or Azure storage.
+
+Attributes require additional provider permissions and may incur charges,
+including recurring GCS context charges. They are not cloud billing dimensions.
+Buildkite-managed storage and Artifactory do not support custom attributes.
+Uploads to those destinations warn and ignore attributes, including malformed
+job or command values; unset attributes and {} do not warn.
+
 By default, symlinks to directories will not be explored when resolving the glob, but symlinks to
 files will be uploaded as the linked files. To ignore symlinks to files use:
 
@@ -94,6 +114,7 @@ type ArtifactUploadConfig struct {
 	UploadSkipSymlinks        bool   `cli:"upload-skip-symlinks"`
 	NoMultipartUpload         bool   `cli:"no-multipart-artifact-upload"`
 	UploadConcurrency         int    `cli:"concurrency"`
+	ObjectAttributes          string `cli:"object-attributes"`
 }
 
 var ArtifactUploadCommand = &cli.Command{
@@ -141,7 +162,7 @@ var ArtifactUploadCommand = &cli.Command{
 			Sources: cli.EnvVars(ArtifactUploadConcurrencyEnvVar),
 		},
 		NoMultipartArtifactUploadFlag,
-	}),
+	}, artifactObjectAttributeFlags()),
 	Action: func(ctx context.Context, c *cli.Command) error {
 		ctx, cfg, l, _, done := setupLoggerAndConfig[ArtifactUploadConfig](ctx, c)
 		defer done()
@@ -168,6 +189,7 @@ var ArtifactUploadCommand = &cli.Command{
 			Delimiter:         cfg.Delimiter,
 			UploadConcurrency: cfg.UploadConcurrency,
 			OnProgress:        status.progress,
+			ObjectAttributes:  &cfg.ObjectAttributes,
 
 			GlobResolveFollowSymlinks: cfg.GlobResolveFollowSymlinks,
 			UploadSkipSymlinks:        cfg.UploadSkipSymlinks,

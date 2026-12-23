@@ -373,6 +373,56 @@ func TestAgentShutdownHook(t *testing.T) {
 	})
 }
 
+func TestAgentStartObjectAttributes(t *testing.T) {
+	for _, tc := range []struct {
+		name, config, env string
+		args              []string
+		invalid           bool
+	}{
+		{name: "default"},
+		{name: "invalid config", config: `object-attributes='private-invalid-json'`, invalid: true},
+		{name: "invalid environment", env: "private-invalid-json", invalid: true},
+		{name: "null map", args: []string{"--object-attributes=null"}, invalid: true},
+		{name: "null member", args: []string{`--object-attributes={"private":null}`}, invalid: true},
+		{name: "non-string member", args: []string{`--object-attributes={"private":true}`}, invalid: true},
+		{name: "empty input", args: []string{"--object-attributes="}, invalid: true},
+		{name: "provider limits deferred", config: `object-attributes='{"branch":"feature/payments","empty":""}'`},
+		{name: "CLI replaces invalid defaults", config: `object-attributes='private-invalid-json'`, env: "private-invalid-json", args: []string{"--object-attributes={}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", tc.env)
+			if tc.env == "" {
+				if err := os.Unsetenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"message":"Invalid token"}`)
+			}))
+			defer server.Close()
+			args := append([]string{"--token", "test-token"}, tc.args...)
+			err := runAgentStart(t, server, tc.config, nil, args...)
+			if err == nil {
+				t.Fatal("start succeeded, want validation or registration error")
+			}
+			if tc.invalid {
+				if !strings.Contains(err.Error(), "object-attributes") || strings.Contains(err.Error(), "private") {
+					t.Errorf("expected attribute validation error without customer values, got %v", err)
+				}
+				if got := requests.Load(); got != 0 {
+					t.Errorf("invalid defaults made %d registration requests", got)
+				}
+			} else if got := requests.Load(); got != 1 {
+				t.Errorf("valid defaults made %d registration requests, want 1; error: %v", got, err)
+			}
+		})
+	}
+}
+
 func TestAgentStartRegistrationRejected(t *testing.T) {
 	for _, tc := range []struct {
 		name      string

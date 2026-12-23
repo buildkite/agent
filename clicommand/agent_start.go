@@ -28,6 +28,7 @@ import (
 	"github.com/buildkite/agent/v4/core"
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/agentapi"
+	"github.com/buildkite/agent/v4/internal/artifact"
 	"github.com/buildkite/agent/v4/internal/awslib"
 	"github.com/buildkite/agent/v4/internal/concurrently"
 	awssigner "github.com/buildkite/agent/v4/internal/cryptosigner/aws"
@@ -253,6 +254,7 @@ type AgentStartConfig struct {
 	JobContextDir                   string        `cli:"job-context-dir" normalize:"filepath"`
 	NoMultipartArtifactUpload       bool          `cli:"no-multipart-artifact-upload"`
 	ArtifactUploadConcurrency       int           `cli:"artifact-upload-concurrency"`
+	ObjectAttributes                string        `cli:"object-attributes" config:"literal"`
 
 	// API + agent behaviour
 	PingMode string `cli:"ping-mode"`
@@ -430,7 +432,7 @@ var AgentStartCommand = &cli.Command{
 	Usage:       "Starts a Buildkite agent",
 	Description: startDescription,
 	Flags: append(
-		globalFlags(),
+		slices.Concat(globalFlags(), artifactObjectAttributeFlags()),
 		&cli.StringFlag{
 			Name:    "config",
 			Value:   "",
@@ -922,6 +924,12 @@ var AgentStartCommand = &cli.Command{
 			l.WithFields(logger.StringField("path", configFile.LoadedPath)).Infof("Configuration loaded")
 		}
 
+		// Reject malformed defaults before registering an agent. Provider limits
+		// are checked at upload time, when the destination is known.
+		if _, err := artifact.ParseObjectAttributes(cfg.ObjectAttributes); err != nil {
+			return fmt.Errorf("object-attributes: %w", err)
+		}
+
 		const pauseDurationGuidance = "--start-paused-timeout-in-minutes (BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES, config start-paused-timeout-in-minutes) must be a positive whole number of minutes that fits in a duration, for example 60. See buildkite-agent start --help"
 		durationSet := c.IsSet("start-paused-timeout-in-minutes")
 		if raw, set := os.LookupEnv("BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES"); !durationSet && set && raw == "" {
@@ -1319,6 +1327,7 @@ var AgentStartCommand = &cli.Command{
 			TelemetryServiceName:                    cfg.TelemetryServiceName,
 			AllowMultipartArtifactUpload:            !cfg.NoMultipartArtifactUpload,
 			ArtifactUploadConcurrency:               cfg.ArtifactUploadConcurrency,
+			ObjectAttributes:                        cfg.ObjectAttributes,
 			Executor:                                cfg.Executor,
 			KubernetesContainerStartTimeout:         cfg.KubernetesContainerStartTimeout,
 			JobContextDir:                           cfg.JobContextDir,

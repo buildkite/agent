@@ -111,6 +111,7 @@ type AgentConfiguration struct {
 	DisableWarningsFor           []string
 	AllowMultipartArtifactUpload bool
 	ArtifactUploadConcurrency    int
+	ObjectAttributes             string
 
 	PingMode string
 }
