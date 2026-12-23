@@ -15,11 +15,12 @@ import (
 	"github.com/buildkite/shellwords"
 )
 
-// The upload can overlap log flushing. Only read upload after timings.Wait.
+// The upload can overlap log flushing. Only read upload and uploadOffset after timings.Wait.
 type completionTimings struct {
-	startedAt    time.Time
-	logFlush     time.Duration
-	wait, upload *time.Duration
+	startedAt                                time.Time
+	logFlush                                 time.Duration
+	wait, upload                             *time.Duration
+	logFlushOffset, waitOffset, uploadOffset time.Duration
 }
 
 func (c *completionTimings) start() {
@@ -28,13 +29,13 @@ func (c *completionTimings) start() {
 	}
 }
 
-func (c *completionTimings) report(now time.Time) *api.JobCompletionTimings {
+func (c *completionTimings) report(now time.Time) (*api.JobCompletionTimings, *api.JobCompletionOffsets) {
 	if c == nil || c.startedAt.IsZero() {
-		return nil
+		return nil, nil
 	}
 	duration := now.Sub(c.startedAt)
 	if duration < 0 || duration > time.Hour || c.logFlush < 0 || c.logFlush > time.Hour {
-		return nil
+		return nil, nil
 	}
 	optionalUS := func(d *time.Duration) *int64 {
 		if d == nil || *d < 0 || *d > time.Hour {
@@ -42,13 +43,21 @@ func (c *completionTimings) report(now time.Time) *api.JobCompletionTimings {
 		}
 		return new(d.Microseconds())
 	}
-	return &api.JobCompletionTimings{
+	timings := &api.JobCompletionTimings{
 		StartedAt:      c.startedAt.UTC(),
 		DurationUS:     duration.Microseconds(),
 		LogFlushUS:     c.logFlush.Microseconds(),
 		TimingWaitUS:   optionalUS(c.wait),
 		TimingUploadUS: optionalUS(c.upload),
 	}
+	offsets := &api.JobCompletionOffsets{LogFlush: c.logFlushOffset.Microseconds()}
+	if timings.TimingWaitUS != nil {
+		offsets.TimingWait = new(c.waitOffset.Microseconds())
+	}
+	if timings.TimingUploadUS != nil {
+		offsets.TimingUpload = new(c.uploadOffset.Microseconds())
+	}
+	return timings, offsets
 }
 
 // Limit the handoff to the default Unix bootstrap. Other executors may run in separate containers.
@@ -111,6 +120,7 @@ func (r *JobRunner) uploadTimings(ctx context.Context) {
 	_, err := r.apiClient.ReportJobTimings(ctx, r.conf.Job.ID, report)
 	if r.completion != nil {
 		r.completion.upload = new(time.Since(started))
+		r.completion.uploadOffset = started.Sub(r.completion.startedAt)
 	}
 	if err != nil {
 		r.agentLogger.Debugf("Could not report job timings")

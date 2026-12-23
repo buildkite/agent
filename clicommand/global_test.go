@@ -13,6 +13,26 @@ import (
 	"github.com/urfave/cli/v3"
 )
 
+func TestVaultTransitSigningFlagEnvironment(t *testing.T) {
+	const variable = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
+	for _, want := range []string{"first/keys/pipeline@1", "second/keys/pipeline@2", ""} {
+		t.Setenv(variable, want)
+		cmd := &cli.Command{
+			Name:  "fixture",
+			Flags: []cli.Flag{vaultTransitSigningFlag()},
+			Action: func(_ context.Context, c *cli.Command) error {
+				if got := c.String("signing-vault-transit-key"); got != want {
+					t.Errorf("signing-vault-transit-key = %q, want %q", got, want)
+				}
+				return nil
+			},
+		}
+		if err := cmd.Run(t.Context(), []string{"fixture"}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 func TestProtectedEnvConfigurationSources(t *testing.T) {
 	for _, source := range []string{"default", "flags", "environment", "config"} {
 		t.Run(source, func(t *testing.T) {
@@ -67,6 +87,53 @@ func TestProtectedEnvConfigurationSources(t *testing.T) {
 					if env.MatchesProtectedEnv(name, patterns) {
 						t.Errorf("unexpected protection of %s", name)
 					}
+				}
+				return nil
+			}
+			if err := cmd.Run(t.Context(), args); err != nil {
+				t.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestAgentStartArtifactAttributeConfigurationSources(t *testing.T) {
+	for _, source := range []string{"default", "config", "environment", "CLI"} {
+		t.Run(source, func(t *testing.T) {
+			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", "")
+			if err := os.Unsetenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(t.TempDir(), "agent.cfg")
+			raw := `{"team":"agent","note":"a#b's\\path\n\"quoted\""}`
+			config := "object-attributes='" + raw + "' # retained literally\n"
+			if err := os.WriteFile(path, []byte(config), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			want := "{}"
+			args := []string{"test"}
+			if source != "default" {
+				args = append(args, "--config", path)
+				want = raw
+			}
+			if source == "environment" || source == "CLI" {
+				t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", `{"team":"step"}`)
+				want = `{"team":"step"}`
+			}
+			if source == "CLI" {
+				args = append(args, "--object-attributes={}")
+				want = "{}"
+			}
+			cmd := &cli.Command{Name: "test", Flags: append(artifactObjectAttributeFlags(),
+				&cli.StringFlag{Name: "config"}, &cli.StringFlag{Name: "token", Value: "token"},
+				&cli.StringFlag{Name: "build-path", Value: t.TempDir()}, &cli.StringFlag{Name: "endpoint", Value: "https://agent.invalid"})}
+			cmd.Action = func(_ context.Context, c *cli.Command) error {
+				var cfg AgentStartConfig
+				if _, err := (&cliconfig.Loader{CLI: c, Config: &cfg}).Load(); err != nil {
+					return err
+				}
+				if got := cfg.ObjectAttributes; got != want {
+					t.Errorf("object attributes = %q, want %q", got, want)
 				}
 				return nil
 			}

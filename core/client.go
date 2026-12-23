@@ -235,6 +235,7 @@ func (c *Client) FinishJob(ctx context.Context, job *api.Job, finishedAt time.Ti
 	})
 	// The measurements belong only to this finish attempt and its retries.
 	job.CompletionTimings = nil
+	job.CompletionOffsetsUS = nil
 	return err
 }
 

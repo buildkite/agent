@@ -17,6 +17,70 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+func TestCreateEnvironmentArtifactAttributeDefaults(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"agent", "step", "clear", "empty", "protected"} {
+		t.Run(source, func(t *testing.T) {
+			upstream := map[string]string{}
+			conf := AgentConfiguration{ObjectAttributes: `{"team":"agent","scope":"infra"}`}
+			want := map[string]string{
+				"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": `{"team":"agent","scope":"infra"}`,
+			}
+			if source != "agent" {
+				value := `{"team":"step"}`
+				switch source {
+				case "clear":
+					value = "{}"
+				case "empty":
+					value = ""
+				}
+				upstream = map[string]string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": value}
+				if source != "protected" {
+					want = upstream
+				} else {
+					conf.ProtectedEnvironmentVariables = []string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"}
+				}
+			}
+			r := controlPlaneTestRunner(t, upstream, conf)
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapEnv := envutil.FromSlice(got)
+			for key, value := range want {
+				if got, exists := bootstrapEnv.Get(key); !exists || got != value {
+					t.Errorf("%s=%q, want %q", key, got, value)
+				}
+			}
+			shell, err := os.ReadFile(r.envShellFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(r.envJSONFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]string
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			for key := range want {
+				if !strings.Contains(string(shell), key+"\n") {
+					t.Errorf("container forwarding list missing %s", key)
+				}
+				value, exists := saved[key]
+				if source != "agent" && source != "protected" {
+					if !exists || value != upstream[key] {
+						t.Errorf("upstream JSON %s=%q, want %q", key, value, upstream[key])
+					}
+				} else if exists {
+					t.Errorf("upstream JSON unexpectedly contains %s", key)
+				}
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentJobTimings(t *testing.T) {
 	t.Parallel()
 	limits := &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: []int{0, 1, 2}}
@@ -317,6 +381,65 @@ func TestCreateEnvironmentRepositoryAllowlist(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCreateEnvironmentVaultTransitSigning(t *testing.T) {
+	const name = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
+	const configured = "ci/transit/keys/pipeline@3"
+	const jobSupplied = "job-transit/keys/other@1"
+	const jobSetting = "job-supplied-vault-setting"
+	const ambientToken = "ambient-vault-token"
+	t.Setenv("VAULT_TOKEN", ambientToken)
+
+	for _, ref := range []string{"", configured} {
+		jobEnv := map[string]string{name: jobSupplied, "BASH_ENV": "job-shell-init", "CUSTOM": "keep"}
+		connectionSettings := []string{"VAULT_ADDR", "VAULT_AGENT_ADDR", "VAULT_NAMESPACE", "VAULT_TOKEN", "VAULT_PROXY_ADDR", "VAULT_CACERT", "VAULT_SKIP_VERIFY", "HTTP_PROXY", "https_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+		for _, setting := range connectionSettings {
+			jobEnv[setting] = jobSetting
+		}
+		r := controlPlaneTestRunner(t, jobEnv, AgentConfiguration{
+			SigningVaultTransitKey:        ref,
+			ProtectedEnvironmentVariables: []string{"BASH_ENV"},
+		})
+		got, err := r.createEnvironment(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bootstrap := envutil.FromSlice(got)
+		if got, exists := bootstrap.Get(name); got != ref || exists != (ref != "") {
+			t.Errorf("bootstrap key reference = (%q, %t), want (%q, %t)", got, exists, ref, ref != "")
+		}
+		if bootstrap.Exists("BASH_ENV") || bootstrap.GetString("CUSTOM", "") != "keep" {
+			t.Error("existing job environment policy was not preserved")
+		}
+		// Bootstrap uses this policy to reject pipeline secret mappings too.
+		patterns := strings.Split(bootstrap.GetString("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", ""), ",")
+		if !envutil.MatchesProtectedEnv("BASH_ENV", patterns) || envutil.MatchesProtectedEnv("CUSTOM", patterns) {
+			t.Error("bootstrap did not retain the operator's protection policy")
+		}
+		for _, setting := range connectionSettings {
+			if bootstrap.Exists(setting) != (ref == "") {
+				t.Errorf("key reference %q: bootstrap contains %s = %t", ref, setting, bootstrap.Exists(setting))
+			}
+		}
+		for _, setting := range connectionSettings {
+			if protected := envutil.MatchesProtectedEnv(setting, patterns); protected != (ref != "") {
+				t.Errorf("key reference %q: bootstrap secret policy protects %s = %t", ref, setting, protected)
+			}
+		}
+		for _, path := range []string{r.envShellFile.Name(), r.envJSONFile.Name()} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), configured) != (ref != "") || strings.Contains(string(data), ambientToken) {
+				t.Errorf("env file %s has an unexpected key reference or copied an ambient token", path)
+			}
+			if strings.Contains(string(data), jobSupplied) || strings.Contains(string(data), jobSetting) != (ref == "") {
+				t.Errorf("env file %s contains untrusted Vault configuration", path)
+			}
+		}
 	}
 }
 
