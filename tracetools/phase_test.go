@@ -40,58 +40,64 @@ func TestPhaseBookmarkRequiresUniqueLogAnchor(t *testing.T) {
 }
 
 func TestPhaseStatusNegotiation(t *testing.T) {
-	for _, key := range []string{"command.phase", "buildkite.program_status"} {
-		r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 2, MaxSizeBytes: 65536, AttributeKeys: []string{key}})
-		span, ctx := tracetools.StartSpanFromContext(ctx, "default command hook", tracetools.BackendNone)
-		start := time.Now()
-		emit := func(id string) {
-			tracetools.RecordProgramStatus(ctx, osc7501.Report{App: "buildkite-agent", ID: id, State: "working"}, false, func(s string) string { return s })
-		}
-		const id = "phase/tests/0123456789abcdef"
-		if key == "command.phase" {
-			for i := range 128 {
-				emit(fmt.Sprintf("phase/bad%d", i))
+	synctest.Test(t, func(t *testing.T) {
+		for _, key := range []string{"command.phase", "buildkite.program_status"} {
+			r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 2, MaxSizeBytes: 65536, AttributeKeys: []string{key}})
+			span, ctx := tracetools.StartSpanFromContext(ctx, "default command hook", tracetools.BackendNone)
+			start := time.Now()
+			emit := func(id string) {
+				tracetools.RecordProgramStatus(ctx, osc7501.Report{App: "buildkite-agent", ID: id, State: "working"}, false, func(s string) string { return s })
 			}
-			emit(id)
-			if !tracetools.PhaseReporter(ctx)(start, api.CommandPhase{Name: "tests", DurationUS: 1, BookmarkID: id}) {
-				t.Fatal("phase rejected")
+			const id = "phase/tests/0123456789abcdef"
+			if key == "command.phase" {
+				for i := range 128 {
+					emit(fmt.Sprintf("phase/bad%d", i))
+				}
+				emit(id)
+				time.Sleep(time.Microsecond)
+				if !tracetools.PhaseReporter(ctx)(start, api.CommandPhase{Name: "tests", DurationUS: 1, BookmarkID: id}) {
+					t.Fatal("phase rejected")
+				}
+			} else {
+				emit(id)
+				emit("phase/other")
 			}
-		} else {
-			emit(id)
-			emit("phase/other")
+			span.End()
+			op := r.Report().Operations[0]
+			if key == "command.phase" && op.Phases[0].BookmarkID != id {
+				t.Error("phase link depends on ordinary status export")
+			}
+			if key == "buildkite.program_status" && (len(op.ProgramStatus) != 1 || op.ProgramStatus[0].ID != "phase/other") {
+				t.Error("reserved phase markers consumed ordinary status budget")
+			}
 		}
-		span.End()
-		op := r.Report().Operations[0]
-		if key == "command.phase" && op.Phases[0].BookmarkID != id {
-			t.Error("phase link depends on ordinary status export")
-		}
-		if key == "buildkite.program_status" && (len(op.ProgramStatus) != 1 || op.ProgramStatus[0].ID != "phase/other") {
-			t.Error("reserved phase markers consumed ordinary status budget")
-		}
-	}
+	})
 }
 
 func TestPhaseBookmarkReplayAfterStatusLimit(t *testing.T) {
-	const id = "phase/tests/0123456789abcdef"
-	r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 2, MaxSizeBytes: 65536, AttributeKeys: []string{"command.phase", "buildkite.program_status"}})
-	span, ctx := tracetools.StartSpanFromContext(ctx, "default command hook", tracetools.BackendNone)
-	start := time.Now()
-	status := func(id string) {
-		tracetools.RecordProgramStatus(ctx, osc7501.Report{App: "buildkite-agent", ID: id, State: "working"}, false, func(s string) string { return s })
-	}
-	status(id)
-	for range 128 {
-		status("other")
-	}
-	status(id)
-	if !tracetools.PhaseReporter(ctx)(start, api.CommandPhase{Name: "tests", DurationUS: 1, BookmarkID: id}) {
-		t.Fatal("phase rejected")
-	}
-	span.End()
-	op := r.Report().Operations[0]
-	if op.Phases[0].BookmarkID != "" || len(op.ProgramStatus) != 128 || op.ProgramStatus[0].ID != "other" {
-		t.Fatal("replayed phase retained a link or displaced ordinary events")
-	}
+	synctest.Test(t, func(t *testing.T) {
+		const id = "phase/tests/0123456789abcdef"
+		r, ctx := tracetools.NewJobTimingRecorder(t.Context(), api.JobTimingInstructions{MaxOperations: 2, MaxSizeBytes: 65536, AttributeKeys: []string{"command.phase", "buildkite.program_status"}})
+		span, ctx := tracetools.StartSpanFromContext(ctx, "default command hook", tracetools.BackendNone)
+		start := time.Now()
+		status := func(id string) {
+			tracetools.RecordProgramStatus(ctx, osc7501.Report{App: "buildkite-agent", ID: id, State: "working"}, false, func(s string) string { return s })
+		}
+		status(id)
+		for range 128 {
+			status("other")
+		}
+		status(id)
+		time.Sleep(time.Microsecond)
+		if !tracetools.PhaseReporter(ctx)(start, api.CommandPhase{Name: "tests", DurationUS: 1, BookmarkID: id}) {
+			t.Fatal("phase rejected")
+		}
+		span.End()
+		op := r.Report().Operations[0]
+		if op.Phases[0].BookmarkID != "" || len(op.ProgramStatus) != 128 || op.ProgramStatus[0].ID != "other" {
+			t.Fatal("replayed phase retained a link or displaced ordinary events")
+		}
+	})
 }
 
 func TestPhaseBudget(t *testing.T) {
