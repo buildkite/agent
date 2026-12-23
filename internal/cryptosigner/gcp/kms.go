@@ -108,6 +108,11 @@ func NewKMS(ctx context.Context, keyResourceName string, opts ...option.ClientOp
 	}, nil
 }
 
+// UsesRSA2048 reports the key size from the initial lookup without another KMS request.
+func (k *KMS) UsesRSA2048() bool {
+	return k.alg == kmspb.CryptoKeyVersion_RSA_SIGN_PKCS1_2048_SHA256 || k.alg == kmspb.CryptoKeyVersion_RSA_SIGN_PSS_2048_SHA256
+}
+
 // Sign generates a signature from the given digest using GCP KMS.
 func (k *KMS) Sign(_ io.Reader, digest []byte, opts crypto.SignerOpts) ([]byte, error) {
 	if k.kid == "" {
