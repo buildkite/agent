@@ -60,6 +60,68 @@ func TestEnvironmentVariablesPassBetweenHooks(t *testing.T) {
 	tester.RunAndCheck(t, "MY_CUSTOM_ENV=1")
 }
 
+func TestPowershellHookWithSpecialCharactersInTempDir(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell test")
+	}
+
+	for _, tc := range []struct {
+		name, shell, tempPath string
+	}{
+		{name: "Windows_PowerShell", tempPath: `$(Set-Content unexpected-command yes)'s [temp] $data`},
+		// U+2011's UTF-8 bytes end in a PowerShell quote under Windows code page 1252.
+		{name: "Windows_PowerShell_UTF8_path", tempPath: `‑$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_left_quote", shell: "pwsh.exe", tempPath: `‘$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_right_quote", shell: "pwsh.exe", tempPath: `’$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_low_quote", shell: "pwsh.exe", tempPath: `‚$(Set-Content unexpected-command yes) [temp] $data`},
+		{name: "PowerShell_7_reversed_quote", shell: "pwsh.exe", tempPath: `‛$(Set-Content unexpected-command yes) [temp] $data`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.shell != "" {
+				if _, err := exec.LookPath(tc.shell); err != nil {
+					t.Fatalf("PowerShell 7 required for quote regression: %v", err)
+				}
+			}
+
+			root := t.TempDir()
+			marker := filepath.Join(root, "unexpected-command")
+			tempDir := filepath.Join(root, tc.tempPath)
+			if err := os.MkdirAll(tempDir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tester.Close()
+
+			hookPath := filepath.Join(tester.HooksDir, "environment.ps1")
+			if err := os.WriteFile(hookPath, []byte("$env:WRAPPED_HOOK_RAN = 'yes'\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := os.WriteFile(filepath.Join(tester.HooksDir, "command.ps1"), []byte("if ($env:WRAPPED_HOOK_RAN -ne 'yes') { throw 'environment hook did not run' }\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+
+			t.Chdir(root)
+			env := []string{"BUILDKITE_COMMAND_EVAL=false", "TMP=" + tempDir, "TEMP=" + tempDir}
+			if tc.shell != "" {
+				env = append(env, "BUILDKITE_HOOKS_SHELL="+tc.shell)
+			}
+			runErr := tester.Run(t, env...)
+			if _, err := os.Stat(marker); !os.IsNotExist(err) {
+				t.Fatalf("wrapper evaluated a command in TMP: marker stat error = %v", err)
+			}
+			if runErr != nil {
+				t.Fatalf("bootstrap output:\n%s", tester.Output)
+			}
+			tester.CheckMocks(t)
+		})
+	}
+}
+
 func TestBootstrapIgnoresJobEnvironmentSelfOverride(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell test")
