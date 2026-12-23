@@ -387,7 +387,7 @@ func TestStartTimeout(t *testing.T) {
 	}
 }
 
-func TestDuplicateClientDoesNotSatisfyStartup(t *testing.T) {
+func TestDuplicateStartup(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "bk.sock")
 	runner := NewRunner(logger.Discard, RunnerConfig{
 		SocketPath:         socketPath,
@@ -422,7 +422,7 @@ func TestDuplicateClientDoesNotSatisfyStartup(t *testing.T) {
 	}
 }
 
-func TestDuplicateClientWithStartupCheckDisabled(t *testing.T) {
+func TestDuplicateNoTimeout(t *testing.T) {
 	socketPath := filepath.Join(t.TempDir(), "bk.sock")
 	runner := NewRunner(logger.Discard, RunnerConfig{
 		SocketPath:  socketPath,
@@ -437,7 +437,9 @@ func TestDuplicateClientWithStartupCheckDisabled(t *testing.T) {
 	waitForSocket(t, socketPath)
 	t.Cleanup(func() {
 		cancel()
-		<-runErrCh
+		if err := <-runErrCh; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("runner.Run(ctx) = %v", err)
+		}
 	})
 
 	client0 := &Client{ID: 0, SocketPath: socketPath}
