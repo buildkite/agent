@@ -109,6 +109,114 @@ func TestCacheBindMounts(t *testing.T) {
 	if mounted, err := cleanupMount(configuredTarget); err != nil || !mounted {
 		t.Fatalf("mount was not preserved: mounted=%v err=%v", mounted, err)
 	}
+	assertMountUnchanged := func(t *testing.T) {
+		t.Helper()
+		entries, err := os.ReadDir(source)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "dependency" {
+			t.Fatalf("mounted target entries = %v, %v; want only dependency", entries, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(source, "dependency")); err != nil || string(got) != want {
+			t.Fatalf("mounted target contents = %q, %v; want %q", got, err, want)
+		}
+	}
+	assertMountUnchanged(t)
+
+	t.Run("extraction failure leaves mounted target untouched", func(t *testing.T) {
+		broken := filepath.Join(base, "broken")
+		if err := os.Mkdir(broken, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		c.caches[0].TargetPaths = []string{configuredTarget, filepath.Join(broken, "cache")}
+		c.caches[0].CacheKey[0].Arg = "extract-failure"
+		writeFile(t, filepath.Join(broken, "cache", "file"), "saved")
+		if err := os.WriteFile(filepath.Join(source, "dependency"), []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Save(t.Context(), "mounted"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, "dependency"), []byte(want), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// The mounted target extracts first; the second target's parent is
+		// then a dangling symlink, so its extraction fails.
+		if err := os.RemoveAll(broken); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("missing", broken); err != nil {
+			t.Fatal(err)
+		}
+		_, err := c.Restore(t.Context(), "mounted")
+		if err == nil || errors.Is(err, errRestoreMutatedTargets) {
+			t.Fatalf("Restore should fail without changing targets: %v", err)
+		}
+		assertMountUnchanged(t)
+	})
+
+	t.Run("failed swap into mounted target is undone", func(t *testing.T) {
+		c.caches[0].TargetPaths = []string{configuredTarget}
+		c.caches[0].CacheKey[0].Arg = "swap-failure"
+		if err := os.WriteFile(filepath.Join(source, "dependency"), []byte("other"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Save(t.Context(), "mounted"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(source, "dependency"), []byte(want), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		// Fail moving the new contents in, after the old ones were moved aside.
+		t.Cleanup(func() { rename = os.Rename })
+		rename = func(from, to string) error {
+			if to == filepath.Join(configuredTarget, "dependency") && strings.Contains(from, stagingPrefix+"new-") {
+				return &os.LinkError{Op: "rename", Old: from, New: to, Err: unix.EIO}
+			}
+			return os.Rename(from, to)
+		}
+		_, err := c.Restore(t.Context(), "mounted")
+		if err == nil || errors.Is(err, errRestoreMutatedTargets) || !strings.Contains(err.Error(), "left unchanged") {
+			t.Fatalf("Restore should undo the failed swap: %v", err)
+		}
+		assertMountUnchanged(t)
+	})
+	t.Run("symlink saved where a mount point is restored", func(t *testing.T) {
+		linkTarget := filepath.Join(base, "link-then-mount")
+		referent := filepath.Join(base, "referent")
+		if err := os.WriteFile(referent, []byte("keep"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(referent, linkTarget); err != nil {
+			t.Fatal(err)
+		}
+		c.caches[0].TargetPaths = []string{linkTarget}
+		c.caches[0].CacheKey[0].Arg = "symlink-then-mount"
+		if _, err := c.Save(t.Context(), "mounted"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(linkTarget); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Mkdir(linkTarget, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := unix.Mount(source, linkTarget, "", unix.MS_BIND, ""); err != nil {
+			t.Fatal(err)
+		}
+		defer func() {
+			if err := unix.Unmount(linkTarget, 0); err != nil {
+				t.Error(err)
+			}
+		}()
+		_, err := c.Restore(t.Context(), "mounted")
+		if err == nil || errors.Is(err, errRestoreMutatedTargets) || !strings.Contains(err.Error(), "not a directory") {
+			t.Fatalf("Restore should refuse a symlink for a mount point without changing it: %v", err)
+		}
+		if info, err := os.Stat(referent); err != nil || info.Mode().Perm() != 0o644 {
+			t.Fatalf("symlink referent outside the target changed: %v, %v", info, err)
+		}
+		assertMountUnchanged(t)
+	})
+	c.caches[0].TargetPaths = []string{configuredTarget}
 
 	t.Run("protected mount remains protected", func(t *testing.T) {
 		t.Chdir(target)
