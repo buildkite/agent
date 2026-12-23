@@ -11,6 +11,7 @@ and uploading the job's artifacts.
 
 Full documentation is available at
 [buildkite.com/docs/agent](https://buildkite.com/docs/agent).
+For Vault Transit pipeline signing, see the [setup and rotation guide](./docs/vault-transit-pipeline-signing.md).
 
 ```text
 $ buildkite-agent --help
@@ -49,6 +50,17 @@ personalised instructions, or you can refer to
 [the Buildkite docs](https://buildkite.com/docs/agent/self-hosted/install). Both
 cover installing the agent with Ubuntu (via apt), Debian (via apt), macOS (via
 homebrew), Windows and Linux.
+
+### Nix
+
+With Nix flakes enabled, install the agent on Linux (amd64 or arm64) or macOS (Apple silicon):
+
+```sh
+nix profile add github:buildkite/nix#buildkite-agent
+buildkite-agent --version
+```
+
+The [Buildkite Nix flake](https://github.com/buildkite/nix) installs the checksum-pinned release binary, not a service. Use the [`services.buildkite-agents` module in nixpkgs](https://github.com/NixOS/nixpkgs/blob/nixos-26.05/nixos/modules/services/continuous-integration/buildkite-agents.nix) configured to [use the Buildkite Nix flake](https://github.com/buildkite/nix#use-with-the-nixos-service) to run the latest release as a service.
 
 ### Docker
 
@@ -130,7 +142,7 @@ necessary.
 The Go module published by this repo (i.e. the one you could use by adding
 `import "github.com/buildkite/agent/v4"` to your code) is **not considered to be
 versioned using semantic versioning**. Breaking changes may be introduced in
-minor releases. Use the agent as a runtime depedency of your Go app at your own
+minor releases. Use the agent as a runtime dependency of your Go app at your own
 risk.
 
 ## Platform Support

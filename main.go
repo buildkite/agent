@@ -34,21 +34,11 @@ const subcommandHelpTemplate = `Usage:
 Available commands are:
 
   {{range .VisibleCommands}}{{.Name}}{{range .Aliases}}, {{.}}{{end}}{{ "\t" }}{{.Usage}}
-  {{end}}{{if .VisibleFlags}}
-
-Options:
-
-{{range .VisibleFlags}}  {{.}}
-{{end}}{{ end -}}
-`
+  {{end}}
+` + clicommand.OptionsHelpTemplate
 
 const commandHelpTemplate = `{{.Description}}
-
-Options:
-
-{{range .VisibleFlags}}  {{.}}
-{{ end -}}
-`
+` + clicommand.OptionsHelpTemplate
 
 func printVersion(c *cli.Command) {
 	_, _ = fmt.Fprintf(c.Root().Writer, "%s version %s\n", c.Root().Name, version.FullVersion())

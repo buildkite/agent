@@ -2,16 +2,21 @@ package clicommand
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/buildkite/agent/v4/agent"
 	"github.com/buildkite/agent/v4/api"
@@ -28,6 +33,26 @@ func TestAgentStartFeatures_OpenTelemetryTracing(t *testing.T) {
 	features := AgentStartConfig{OpenTelemetryTracing: true}.Features(t.Context())
 	if !slices.Contains(features, "opentelemetry-tracing") {
 		t.Fatalf("Features() = %v, want opentelemetry-tracing", features)
+	}
+}
+
+func TestAgentStartFeatures_JobTimings(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		config AgentStartConfig
+		want   bool
+	}{
+		{name: "supported without customer tracing", want: true},
+		{name: "operator opt-out", config: AgentStartConfig{NoJobTimings: true}},
+		{name: "feature reporting disabled", config: AgentStartConfig{NoFeatureReporting: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			features := tc.config.Features(t.Context())
+			if got := slices.Contains(features, "job-timings"); got != tc.want {
+				t.Errorf("Features() = %v, want job-timings = %t", features, tc.want)
+			}
+		})
 	}
 }
 
@@ -348,15 +373,64 @@ func TestAgentShutdownHook(t *testing.T) {
 	})
 }
 
-func TestAgentStartRegistrationRejected(t *testing.T) {
-	// Prevent token scrubbing from re-executing the test process.
-	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
-
+func TestAgentStartObjectAttributes(t *testing.T) {
 	for _, tc := range []struct {
-		name     string
-		status   int
-		message  string
-		wantExit int
+		name, config, env string
+		args              []string
+		invalid           bool
+	}{
+		{name: "default"},
+		{name: "invalid config", config: `object-attributes='private-invalid-json'`, invalid: true},
+		{name: "invalid environment", env: "private-invalid-json", invalid: true},
+		{name: "null map", args: []string{"--object-attributes=null"}, invalid: true},
+		{name: "null member", args: []string{`--object-attributes={"private":null}`}, invalid: true},
+		{name: "non-string member", args: []string{`--object-attributes={"private":true}`}, invalid: true},
+		{name: "empty input", args: []string{"--object-attributes="}, invalid: true},
+		{name: "provider limits deferred", config: `object-attributes='{"branch":"feature/payments","empty":""}'`},
+		{name: "CLI replaces invalid defaults", config: `object-attributes='private-invalid-json'`, env: "private-invalid-json", args: []string{"--object-attributes={}"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES", tc.env)
+			if tc.env == "" {
+				if err := os.Unsetenv("BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusUnauthorized)
+				_, _ = io.WriteString(w, `{"message":"Invalid token"}`)
+			}))
+			defer server.Close()
+			args := append([]string{"--token", "test-token"}, tc.args...)
+			err := runAgentStart(t, server, tc.config, nil, args...)
+			if err == nil {
+				t.Fatal("start succeeded, want validation or registration error")
+			}
+			if tc.invalid {
+				if !strings.Contains(err.Error(), "object-attributes") || strings.Contains(err.Error(), "private") {
+					t.Errorf("expected attribute validation error without customer values, got %v", err)
+				}
+				if got := requests.Load(); got != 0 {
+					t.Errorf("invalid defaults made %d registration requests", got)
+				}
+			} else if got := requests.Load(); got != 1 {
+				t.Errorf("valid defaults made %d registration requests, want 1; error: %v", got, err)
+			}
+		})
+	}
+}
+
+func TestAgentStartRegistrationRejected(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		message   string
+		wantExit  int
+		config    string
+		wantError string
 	}{
 		{
 			name:     "job unacquirable",
@@ -376,6 +450,26 @@ func TestAgentStartRegistrationRejected(t *testing.T) {
 			message:  "Invalid job acquisition token",
 			wantExit: 1,
 		},
+		{
+			name:     "Vault signing reaches registration without Vault access",
+			status:   http.StatusUnauthorized,
+			message:  "Invalid job acquisition token",
+			wantExit: 1,
+			config:   `signing-vault-transit-key="ci/transit/keys/pipeline@3"`,
+		},
+		{
+			name:      "Vault signing requires a pinned version",
+			wantExit:  1,
+			config:    `signing-vault-transit-key="ci/transit/keys/pipeline@latest"`,
+			wantError: "invalid signing-vault-transit-key",
+		},
+		{
+			name:     "Vault and JWKS signing conflict",
+			wantExit: 1,
+			config: `signing-vault-transit-key="ci/transit/keys/pipeline@3"
+signing-jwks-file="unused.jwks"`,
+			wantError: "cannot be combined with another signing provider",
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var requests atomic.Int32
@@ -389,26 +483,11 @@ func TestAgentStartRegistrationRejected(t *testing.T) {
 				_, _ = fmt.Fprintf(w, `{"message":%q}`, tc.message)
 			}))
 			defer server.Close()
+			t.Setenv("VAULT_ADDR", server.URL)
+			t.Setenv("VAULT_AGENT_ADDR", "")
+			t.Setenv("VAULT_MAX_RETRIES", "0")
 
-			configPath := filepath.Join(t.TempDir(), "buildkite-agent.cfg")
-			if err := os.WriteFile(configPath, nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			// Clone the command: Run mutates it.
-			cmd := *AgentStartCommand
-			app := &cli.Command{
-				Name:           "buildkite-agent",
-				Commands:       []*cli.Command{&cmd},
-				ExitErrHandler: func(context.Context, *cli.Command, error) {},
-			}
-			err := app.Run(t.Context(), []string{
-				"buildkite-agent", "start",
-				"--config", configPath,
-				"--token", "test-token",
-				"--endpoint", server.URL,
-				"--build-path", t.TempDir(),
-				"--acquire-job", "job-123",
-			})
+			err := runAgentStart(t, server, tc.config, nil, "--token", "test-token", "--acquire-job", "job-123")
 			if err == nil {
 				t.Fatal("agent start succeeded, want registration failure")
 			}
@@ -420,10 +499,250 @@ func TestAgentStartRegistrationRejected(t *testing.T) {
 			if gotExit != tc.wantExit {
 				t.Errorf("exit code = %d, want %d (error: %v)", gotExit, tc.wantExit, err)
 			}
-			if got := requests.Load(); got != 1 {
-				t.Errorf("requests = %d, want 1 (no retries or job acquisition)", got)
+			wantRequests := int32(1)
+			if tc.wantError != "" {
+				wantRequests = 0
+				if !strings.Contains(err.Error(), tc.wantError) {
+					t.Errorf("error = %v, want %q", err, tc.wantError)
+				}
+			}
+			if got := requests.Load(); got != wantRequests {
+				t.Errorf("requests = %d, want %d (no retries, job acquisition, or Vault calls)", got, wantRequests)
 			}
 		})
+	}
+}
+
+func TestAgentStartPausedConfiguration(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		env    map[string]string
+		config string
+		want   string
+	}{
+		{name: "missing value", args: []string{"--start-paused-timeout-in-minutes"}, want: "needs an argument"},
+		{name: "zero", args: []string{"--start-paused-timeout-in-minutes=0"}, want: "positive whole number of minutes"},
+		{name: "negative", args: []string{"--start-paused-timeout-in-minutes=-1"}, want: "positive whole number of minutes"},
+		{name: "duration overflow", args: []string{"--start-paused-timeout-in-minutes=153722868"}, want: "fits in a duration"},
+		{name: "CLI malformed", args: []string{"--start-paused-timeout-in-minutes=1h"}, want: "1h"},
+		{name: "CLI empty", args: []string{"--start-paused-timeout-in-minutes="}, want: "invalid syntax"},
+		{name: "CLI overflow", args: []string{"--start-paused-timeout-in-minutes=999999999999999999999"}, want: "999999999999999999999"},
+		{name: "env malformed minutes", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "1.5"}, want: "1.5"},
+		{name: "env zero", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "0"}, want: "positive whole number of minutes"},
+		{name: "env empty", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, want: "positive whole number of minutes"},
+		{name: "acquire", args: []string{"--start-paused-timeout-in-minutes=60", "--acquire-job=job-123"}, want: "cannot be used with --acquire-job"},
+		{name: "file minutes", config: "start-paused-timeout-in-minutes=1h", want: "1h"},
+		{name: "file fractional", config: "start-paused-timeout-in-minutes=1.5", want: "1.5"},
+		{name: "file zero", config: "start-paused-timeout-in-minutes=0", want: "positive whole number of minutes"},
+		{name: "file empty", config: "start-paused-timeout-in-minutes=", want: "positive whole number of minutes"},
+		{name: "file overflow", config: "start-paused-timeout-in-minutes=999999999999999999999", want: "positive whole number of minutes"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+				_, _ = io.WriteString(w, `{"message":"unexpected registration"}`)
+			})
+			err := runPausedAgentStart(t, handler, tc.config, tc.env, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Errorf("requests = %d, want zero", got)
+			}
+		})
+	}
+}
+
+func TestAgentStartPausedRequiresExperiment(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		args   []string
+		env    map[string]string
+		config string
+	}{
+		{name: "CLI", args: []string{"--start-paused-timeout-in-minutes=60"}},
+		{name: "env", env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "60"}},
+		{name: "file", config: "start-paused-timeout-in-minutes=60"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var requests atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				w.WriteHeader(http.StatusUnprocessableEntity)
+			})
+			err := runPausedAgentStart(t, handler, tc.config, tc.env, tc.args...)
+			if err == nil || !strings.Contains(err.Error(), "--experiment=start-paused") {
+				t.Fatalf("error = %v, want experiment guidance", err)
+			}
+			if got := requests.Load(); got != 0 {
+				t.Errorf("requests = %d, want zero", got)
+			}
+		})
+	}
+}
+
+func TestAgentStartPausedAcknowledgement(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		spawn int
+		body  string
+		code  int
+		want  string
+	}{
+		{name: "server maximum exceeded", spawn: 1, code: 422, body: `{"message":"pause exceeds server maximum"}`, want: "pause exceeds server maximum"},
+		{name: "unsupported server", spawn: 1, code: 201, body: `{}`, want: "did not acknowledge"},
+		{name: "missing deadline", spawn: 1, code: 201, body: `{"start_paused_at":"2026-11-08T01:00:00Z"}`, want: "did not acknowledge"},
+		{name: "zero start", spawn: 1, code: 201, body: `{"start_paused_at":"0001-01-01T00:00:00Z","start_paused_until":"0001-01-01T01:00:00Z"}`, want: "did not acknowledge"},
+		{name: "mismatched minutes", spawn: 1, code: 201, body: `{"start_paused_at":"2026-11-08T01:00:00Z","start_paused_until":"2026-11-08T01:01:00Z"}`, want: "did not acknowledge"},
+		{name: "negative interval", spawn: 1, code: 201, body: `{"start_paused_at":"2026-11-08T01:00:00Z","start_paused_until":"2026-11-08T00:00:00Z"}`, want: "did not acknowledge"},
+		{name: "second worker unsupported", spawn: 2, code: 201, body: `{}`, want: "did not acknowledge"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "startup-ran")
+			writePausedStartupHook(t, hooks, marker)
+			var requests atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				n := requests.Add(1)
+				if r.Method != http.MethodPost || r.URL.Path != "/register" {
+					t.Errorf("unexpected session request: %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(tc.code)
+				if tc.spawn == 2 && n == 1 {
+					_, _ = io.WriteString(w, `{"start_paused_at":"2026-11-08T01:00:00Z","start_paused_until":"2026-12-08T01:00:00Z"}`)
+					return
+				}
+				_, _ = io.WriteString(w, tc.body)
+			})
+			err := runPausedAgentStart(t, handler, "", nil, "--experiment=start-paused", "--start-paused-timeout-in-minutes=43200", fmt.Sprintf("--spawn=%d", tc.spawn), "--hooks-path", hooks)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("error = %v, want %q", err, tc.want)
+			}
+			if got := requests.Load(); got != int32(tc.spawn) {
+				t.Errorf("requests = %d, want %d registrations only, without retry", got, tc.spawn)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Errorf("startup hook marker exists or could not be checked: %v", err)
+			}
+		})
+	}
+}
+
+func TestAgentStartPausedPayload(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		args    []string
+		env     map[string]string
+		config  string
+		minutes int
+	}{
+		{name: "default off"},
+		{name: "experiment alone", args: []string{"--experiment=start-paused"}},
+		{name: "CLI minimum", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=1"}, minutes: 1},
+		{name: "file large duration", config: "experiment=start-paused\nstart-paused-timeout-in-minutes=43200", minutes: 43200},
+		{name: "CLI overrides malformed file", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=60"}, config: "start-paused-timeout-in-minutes=1h", minutes: 60},
+		{name: "env overrides file", env: map[string]string{"BUILDKITE_AGENT_EXPERIMENT": "start-paused", "BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, config: "start-paused-timeout-in-minutes=1h", minutes: 7},
+		{name: "CLI overrides env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": "7"}, minutes: 3},
+		{name: "CLI overrides empty env", args: []string{"--experiment=start-paused", "--start-paused-timeout-in-minutes=3"}, env: map[string]string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES": ""}, minutes: 3},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			hooks := t.TempDir()
+			marker := filepath.Join(t.TempDir(), "startup-ran")
+			writePausedStartupHook(t, hooks, marker)
+			var requests atomic.Int32
+			handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				requests.Add(1)
+				if r.URL.Path != "/register" {
+					t.Errorf("unexpected session request %s", r.URL.Path)
+				}
+				var payload map[string]any
+				if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					t.Error(err)
+				}
+				if tc.minutes == 0 {
+					for _, key := range []string{"start_paused", "start_paused_timeout_in_minutes"} {
+						if _, ok := payload[key]; ok {
+							t.Errorf("default-off payload contains %s", key)
+						}
+					}
+				} else if payload["start_paused_timeout_in_minutes"] != float64(tc.minutes) {
+					t.Errorf("startup pause payload = %v, want %d minutes", payload, tc.minutes)
+				}
+				if _, ok := payload["start_paused"]; ok {
+					t.Error("payload contains removed start_paused boolean")
+				}
+				start := time.Date(2026, 11, 8, 1, 0, 0, 123456000, time.UTC)
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusCreated)
+				_ = json.NewEncoder(w).Encode(map[string]any{
+					"id": "agent-123", "name": "test-agent", "access_token": "session-token",
+					"start_paused_at": start, "start_paused_until": start.Add(time.Duration(tc.minutes) * time.Minute),
+				})
+			})
+			err := runPausedAgentStart(t, handler, tc.config, tc.env, append(tc.args, "--hooks-path", hooks)...)
+			if err == nil || !strings.Contains(err.Error(), "failed to run startup hook") {
+				t.Fatalf("error = %v, want deliberate hook failure after accepted registration", err)
+			}
+			if _, err := os.Stat(marker); err != nil {
+				t.Errorf("accepted registration did not reach startup hook: %v", err)
+			}
+			if got := requests.Load(); got != 1 {
+				t.Errorf("requests = %d, want one registration", got)
+			}
+		})
+	}
+}
+
+func runPausedAgentStart(t *testing.T, handler http.Handler, config string, env map[string]string, args ...string) error {
+	t.Helper()
+	t.Setenv("BUILDKITE_AGENT_TOKEN", "")
+	for _, key := range []string{"BUILDKITE_AGENT_START_PAUSED_TIMEOUT_MINUTES", "BUILDKITE_AGENT_EXPERIMENT"} {
+		t.Setenv(key, "")
+		if err := os.Unsetenv(key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for key, value := range env {
+		t.Setenv(key, value)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	configPath := filepath.Join(t.TempDir(), "buildkite-agent.cfg")
+	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := *AgentStartCommand
+	cmd.Flags = make([]cli.Flag, len(AgentStartCommand.Flags))
+	for i, flag := range AgentStartCommand.Flags {
+		copy := reflect.New(reflect.TypeOf(flag).Elem())
+		copy.Elem().Set(reflect.ValueOf(flag).Elem())
+		cmd.Flags[i] = copy.Interface().(cli.Flag)
+	}
+	app := &cli.Command{
+		Name: "buildkite-agent", Commands: []*cli.Command{&cmd},
+		Writer: io.Discard, ErrWriter: io.Discard,
+		ExitErrHandler: func(context.Context, *cli.Command, error) {},
+	}
+	return app.Run(t.Context(), append([]string{
+		"buildkite-agent", "start", "--config", configPath, "--token", "test-token",
+		"--endpoint", server.URL, "--build-path", t.TempDir(),
+	}, args...))
+}
+
+func writePausedStartupHook(t *testing.T, hooks, marker string) {
+	t.Helper()
+	name := "agent-startup"
+	script := fmt.Sprintf("#!/bin/sh\ntouch %q\nexit 1\n", marker)
+	if runtime.GOOS == "windows" {
+		name += ".bat"
+		script = fmt.Sprintf("@echo off\ntype nul > %q\nexit /b 1\n", marker)
+	}
+	if err := os.WriteFile(filepath.Join(hooks, name), []byte(script), 0o700); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -481,7 +800,9 @@ func TestAgentStartCheckoutOverrideMode(t *testing.T) {
 		cfg  AgentStartConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: AgentStartConfig{}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: AgentStartConfig{}, want: env.CheckoutOverrideLimited},
+		{name: "explicit_from_job", cfg: AgentStartConfig{CheckoutOverrideMode: "from-job"}, want: env.CheckoutOverrideFromJob},
+		{name: "no_command_eval_floors_limited_to_strict", cfg: AgentStartConfig{NoCommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "strict"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: AgentStartConfig{CheckoutOverrideMode: "none"}, want: env.CheckoutOverrideNone},
 		{name: "no_command_eval_floors_none_to_strict", cfg: AgentStartConfig{CheckoutOverrideMode: "none", NoCommandEval: true}, want: env.CheckoutOverrideStrict},
@@ -498,6 +819,33 @@ func TestAgentStartCheckoutOverrideMode(t *testing.T) {
 			}
 			if got != tc.want {
 				t.Errorf("checkoutOverrideMode() = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestAgentStartProgramStatusEnabled(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		cfg           AgentStartConfig
+		explicitlySet bool
+		want          bool
+	}{
+		{name: "exec_default", cfg: AgentStartConfig{Executor: agent.ExecutorExec}, want: true},
+		{name: "kubernetes_default", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes}, want: false},
+		{name: "docker_default", cfg: AgentStartConfig{Executor: agent.ExecutorDocker}, want: false},
+		{name: "exec_turned_off", cfg: AgentStartConfig{Executor: agent.ExecutorExec, NoProgramStatus: true}, explicitlySet: true, want: false},
+		{name: "kubernetes_turned_on", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes}, explicitlySet: true, want: true},
+		{name: "kubernetes_turned_off", cfg: AgentStartConfig{Executor: agent.ExecutorKubernetes, NoProgramStatus: true}, explicitlySet: true, want: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := tc.cfg.programStatusEnabled(tc.explicitlySet); got != tc.want {
+				t.Errorf("programStatusEnabled(%t) = %t, want %t", tc.explicitlySet, got, tc.want)
 			}
 		})
 	}
@@ -522,7 +870,8 @@ func TestBootstrapCheckoutOverrideMode(t *testing.T) {
 		cfg  BootstrapConfig
 		want env.CheckoutOverrideMode
 	}{
-		{name: "default_from_job", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideFromJob},
+		{name: "default_limited", cfg: BootstrapConfig{CommandEval: true}, want: env.CheckoutOverrideLimited},
+		{name: "command_eval_disabled_floors_limited_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "limited"}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "strict", CommandEval: true}, want: env.CheckoutOverrideStrict},
 		{name: "explicit_none", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: true}, want: env.CheckoutOverrideNone},
 		{name: "command_eval_disabled_floors_none_to_strict", cfg: BootstrapConfig{CheckoutOverrideMode: "none", CommandEval: false}, want: env.CheckoutOverrideStrict},

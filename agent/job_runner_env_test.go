@@ -17,6 +17,128 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
+func TestCreateEnvironmentArtifactAttributeDefaults(t *testing.T) {
+	t.Parallel()
+	for _, source := range []string{"agent", "step", "clear", "empty", "protected"} {
+		t.Run(source, func(t *testing.T) {
+			upstream := map[string]string{}
+			conf := AgentConfiguration{ObjectAttributes: `{"team":"agent","scope":"infra"}`}
+			want := map[string]string{
+				"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": `{"team":"agent","scope":"infra"}`,
+			}
+			if source != "agent" {
+				value := `{"team":"step"}`
+				switch source {
+				case "clear":
+					value = "{}"
+				case "empty":
+					value = ""
+				}
+				upstream = map[string]string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES": value}
+				if source != "protected" {
+					want = upstream
+				} else {
+					conf.ProtectedEnvironmentVariables = []string{"BUILDKITE_ARTIFACT_UPLOAD_OBJECT_ATTRIBUTES"}
+				}
+			}
+			r := controlPlaneTestRunner(t, upstream, conf)
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapEnv := envutil.FromSlice(got)
+			for key, value := range want {
+				if got, exists := bootstrapEnv.Get(key); !exists || got != value {
+					t.Errorf("%s=%q, want %q", key, got, value)
+				}
+			}
+			shell, err := os.ReadFile(r.envShellFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			data, err := os.ReadFile(r.envJSONFile.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved map[string]string
+			if err := json.Unmarshal(data, &saved); err != nil {
+				t.Fatal(err)
+			}
+			for key := range want {
+				if !strings.Contains(string(shell), key+"\n") {
+					t.Errorf("container forwarding list missing %s", key)
+				}
+				value, exists := saved[key]
+				if source != "agent" && source != "protected" {
+					if !exists || value != upstream[key] {
+						t.Errorf("upstream JSON %s=%q, want %q", key, value, upstream[key])
+					}
+				} else if exists {
+					t.Errorf("upstream JSON unexpectedly contains %s", key)
+				}
+			}
+		})
+	}
+}
+
+func TestCreateEnvironmentJobTimings(t *testing.T) {
+	t.Parallel()
+	limits := &api.JobTimingInstructions{MaxOperations: 128, MaxSizeBytes: 65536, PluginIndices: []int{0, 1, 2}}
+	for _, tc := range []struct {
+		name                         string
+		instructions                 *api.JobTimingInstructions
+		agentOptOut, jobOptOut, want bool
+		kubernetes                   bool
+	}{
+		{name: "server instructions", instructions: limits, want: true},
+		{name: "job env cannot enable collection"},
+		{name: "agent opt-out", instructions: limits, agentOptOut: true},
+		{name: "job opt-out", instructions: limits, jobOptOut: true},
+		{name: "filtered Kubernetes plugin retains original positions", instructions: limits, kubernetes: true, want: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			jobEnv := map[string]string{"BUILDKITE_JOB_TIMINGS": `{"max_operations":128,"max_size_bytes":65536}`}
+			if tc.jobOptOut {
+				jobEnv["BUILDKITE_NO_JOB_TIMINGS"] = "true"
+			}
+			r := controlPlaneTestRunner(t, jobEnv, AgentConfiguration{NoJobTimings: tc.agentOptOut})
+			r.conf.Job.JobTimings = tc.instructions
+			r.conf.Job.TraceParent = "00-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa-bbbbbbbbbbbbbbbb-01"
+			if tc.kubernetes {
+				r.conf.Executor = ExecutorKubernetes
+				jobEnv["BUILDKITE_PLUGINS"] = `[{"github.com/buildkite-plugins/kubernetes-buildkite-plugin":{}},{"./plugin-a":{}},{"./plugin-b":{}}]`
+			}
+
+			got, err := r.createEnvironment(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			bootstrapEnv := envutil.FromSlice(got)
+			raw := bootstrapEnv.GetString("BUILDKITE_JOB_TIMINGS", "")
+			if tc.want {
+				var instructions api.JobTimingInstructions
+				if err := json.Unmarshal([]byte(raw), &instructions); err != nil {
+					t.Fatal(err)
+				}
+				want := *limits
+				if tc.kubernetes {
+					want.PluginIndices = []int{1, 2}
+				}
+				if diff := cmp.Diff(&want, &instructions); diff != "" {
+					t.Errorf("instructions (-want +got):\n%s", diff)
+				}
+			} else if raw != "" {
+				t.Errorf("disabled job received timing instructions: %s", raw)
+			}
+			for _, name := range []string{"TRACEPARENT", "BUILDKITE_TRACING_TRACEPARENT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"} {
+				if bootstrapEnv.Exists(name) {
+					t.Errorf("timing-only job received %s", name)
+				}
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	t.Parallel()
 
@@ -106,6 +228,110 @@ func TestCreateEnvironmentProtectedEnv(t *testing.T) {
 	}
 }
 
+func TestCreateEnvironmentGitAccelerator(t *testing.T) {
+	// Bootstrap inherits the agent's env, so an unconfigured accelerator must
+	// still override it.
+	t.Setenv("BUILDKITE_GIT_ACCELERATOR_URL", "https://ambient.example")
+
+	jobEnv := map[string]string{
+		"BUILDKITE_GIT_ACCELERATOR_URL":   "https://job.example",
+		"buildkite_git_accelerator_url":   "https://job.example",
+		"BUILDKITE_GIT_ACCELERATOR_HOSTS": "job.example",
+	}
+	configured := AgentConfiguration{GitAcceleratorURL: "https://cache.example.com", GitAcceleratorHosts: []string{"github.com", "git.example.com"}}
+	tests := []struct {
+		name       string
+		experiment bool
+		conf       AgentConfiguration
+		jobEnv     map[string]string
+		want       []string
+	}{
+		{
+			name:       "configured",
+			experiment: true,
+			conf:       configured,
+			want: []string{
+				"BUILDKITE_GIT_ACCELERATOR_HOSTS=github.com,git.example.com",
+				"BUILDKITE_GIT_ACCELERATOR_URL=https://cache.example.com",
+			},
+		},
+		{
+			name:       "unconfigured",
+			experiment: true,
+			want:       []string{"BUILDKITE_GIT_ACCELERATOR_HOSTS=", "BUILDKITE_GIT_ACCELERATOR_URL="},
+		},
+		{
+			// Bootstrap ignores the settings, so jobs see no new variables.
+			name:   "experiment off",
+			conf:   configured,
+			jobEnv: map[string]string{"BUILDKITE_GIT_ACCELERATOR_URL": "https://job.example"},
+			want:   []string{"BUILDKITE_GIT_ACCELERATOR_URL=https://job.example"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			env := jobEnv
+			if tc.jobEnv != nil {
+				env = tc.jobEnv
+			}
+			got, err := controlPlaneTestRunner(t, env, tc.conf).createEnvironment(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var entries []string
+			for name, value := range envutil.SeqSlice(got) {
+				if strings.HasPrefix(strings.ToUpper(name), "BUILDKITE_GIT_ACCELERATOR_") {
+					entries = append(entries, name+"="+value)
+				}
+			}
+			slices.Sort(entries)
+			if diff := cmp.Diff(tc.want, entries); diff != "" {
+				t.Errorf("accelerator env (-want +got):\n%s", diff)
+			}
+		})
+	}
+}
+
+func TestCreateEnvironmentDroppedRemoteMirrorFallback(t *testing.T) {
+	conf := AgentConfiguration{
+		AllowedRepositories: []*regexp.Regexp{regexp.MustCompile(`^https://(github|gitlab)\.com/`)},
+		GitAcceleratorURL:   "https://cache.example.com",
+		GitAcceleratorHosts: []string{"github.com"},
+	}
+	tests := []struct {
+		repository string
+		experiment bool
+		want       string
+	}{
+		{repository: "https://github.com/acme/app.git", experiment: true, want: "Git accelerator"},
+		{repository: "https://gitlab.com/acme/app.git", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app", experiment: true, want: "canonical repository"},
+		{repository: "https://github.com/acme/app.git", want: "canonical repository"},
+	}
+	for _, tc := range tests {
+		t.Run(fmt.Sprint(tc.repository, tc.experiment), func(t *testing.T) {
+			ctx := t.Context()
+			if tc.experiment {
+				ctx, _ = experiments.Enable(ctx, experiments.GitAcceleratorMirror)
+			}
+			r := controlPlaneTestRunner(t, map[string]string{
+				"BUILDKITE_REPO":                  tc.repository,
+				"BUILDKITE_GIT_REMOTE_MIRROR_URL": "https://mirror.example/acme/app.git",
+			}, conf)
+			if _, err := r.createEnvironment(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if r.droppedRemoteMirrorURL == "" || r.droppedRemoteMirrorFallback != tc.want {
+				t.Errorf("dropped mirror %q, fallback %q; want the mirror dropped and %q", r.droppedRemoteMirrorURL, r.droppedRemoteMirrorFallback, tc.want)
+			}
+		})
+	}
+}
+
 func TestCreateEnvironmentRepositoryAllowlist(t *testing.T) {
 	t.Setenv("BUILDKITE_ALLOWED_REPOSITORIES", "ambient-policy")
 
@@ -155,6 +381,65 @@ func TestCreateEnvironmentRepositoryAllowlist(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestCreateEnvironmentVaultTransitSigning(t *testing.T) {
+	const name = "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY"
+	const configured = "ci/transit/keys/pipeline@3"
+	const jobSupplied = "job-transit/keys/other@1"
+	const jobSetting = "job-supplied-vault-setting"
+	const ambientToken = "ambient-vault-token"
+	t.Setenv("VAULT_TOKEN", ambientToken)
+
+	for _, ref := range []string{"", configured} {
+		jobEnv := map[string]string{name: jobSupplied, "BASH_ENV": "job-shell-init", "CUSTOM": "keep"}
+		connectionSettings := []string{"VAULT_ADDR", "VAULT_AGENT_ADDR", "VAULT_NAMESPACE", "VAULT_TOKEN", "VAULT_PROXY_ADDR", "VAULT_CACERT", "VAULT_SKIP_VERIFY", "HTTP_PROXY", "https_proxy", "NO_PROXY", "SSL_CERT_FILE", "SSL_CERT_DIR"}
+		for _, setting := range connectionSettings {
+			jobEnv[setting] = jobSetting
+		}
+		r := controlPlaneTestRunner(t, jobEnv, AgentConfiguration{
+			SigningVaultTransitKey:        ref,
+			ProtectedEnvironmentVariables: []string{"BASH_ENV"},
+		})
+		got, err := r.createEnvironment(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		bootstrap := envutil.FromSlice(got)
+		if got, exists := bootstrap.Get(name); got != ref || exists != (ref != "") {
+			t.Errorf("bootstrap key reference = (%q, %t), want (%q, %t)", got, exists, ref, ref != "")
+		}
+		if bootstrap.Exists("BASH_ENV") || bootstrap.GetString("CUSTOM", "") != "keep" {
+			t.Error("existing job environment policy was not preserved")
+		}
+		// Bootstrap uses this policy to reject pipeline secret mappings too.
+		patterns := strings.Split(bootstrap.GetString("BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", ""), ",")
+		if !envutil.MatchesProtectedEnv("BASH_ENV", patterns) || envutil.MatchesProtectedEnv("CUSTOM", patterns) {
+			t.Error("bootstrap did not retain the operator's protection policy")
+		}
+		for _, setting := range connectionSettings {
+			if bootstrap.Exists(setting) != (ref == "") {
+				t.Errorf("key reference %q: bootstrap contains %s = %t", ref, setting, bootstrap.Exists(setting))
+			}
+		}
+		for _, setting := range connectionSettings {
+			if protected := envutil.MatchesProtectedEnv(setting, patterns); protected != (ref != "") {
+				t.Errorf("key reference %q: bootstrap secret policy protects %s = %t", ref, setting, protected)
+			}
+		}
+		for _, path := range []string{r.envShellFile.Name(), r.envJSONFile.Name()} {
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(string(data), configured) != (ref != "") || strings.Contains(string(data), ambientToken) {
+				t.Errorf("env file %s has an unexpected key reference or copied an ambient token", path)
+			}
+			if strings.Contains(string(data), jobSupplied) || strings.Contains(string(data), jobSetting) != (ref == "") {
+				t.Errorf("env file %s contains untrusted Vault configuration", path)
+			}
+		}
 	}
 }
 
@@ -484,29 +769,31 @@ func TestCreateEnvironmentProgramStatus(t *testing.T) {
 	t.Parallel()
 
 	tests := []struct {
-		name       string
-		experiment bool
-		jobEnv     map[string]string
-		want       string // "" means unset
+		name        string
+		enabled     bool
+		jobEnv      map[string]string
+		want        string // BUILDKITE_PROGRAM_STATUS; "" means unset
+		wantEnabled string // BUILDKITE_PROGRAM_STATUS_ENABLED
 	}{
-		{name: "experiment off", experiment: false, jobEnv: map[string]string{}, want: ""},
-		{name: "experiment on", experiment: true, jobEnv: map[string]string{}, want: "true"},
-		{name: "job turns it off", experiment: true, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS": "false"}, want: "false"},
+		{name: "enabled", enabled: true, jobEnv: map[string]string{}, want: "true", wantEnabled: "true"},
+		{name: "job turns reports off", enabled: true, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS": "false"}, want: "false", wantEnabled: "true"},
+		{name: "agent turns it off", enabled: false, jobEnv: map[string]string{}, want: "", wantEnabled: "false"},
+		{name: "job can't turn it back on", enabled: false, jobEnv: map[string]string{"BUILDKITE_PROGRAM_STATUS_ENABLED": "true"}, want: "", wantEnabled: "false"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
-			ctx := t.Context()
-			if test.experiment {
-				ctx, _ = experiments.Enable(ctx, experiments.ProgramStatus)
-			}
-			r := controlPlaneTestRunner(t, test.jobEnv, AgentConfiguration{})
-			got, err := r.createEnvironment(ctx)
+			r := controlPlaneTestRunner(t, test.jobEnv, AgentConfiguration{ProgramStatusEnabled: test.enabled})
+			got, err := r.createEnvironment(t.Context())
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := envutil.FromSlice(got).GetString("BUILDKITE_PROGRAM_STATUS", ""); got != test.want {
+			env := envutil.FromSlice(got)
+			if got := env.GetString("BUILDKITE_PROGRAM_STATUS", ""); got != test.want {
 				t.Errorf("BUILDKITE_PROGRAM_STATUS = %q, want %q", got, test.want)
+			}
+			if got := env.GetString("BUILDKITE_PROGRAM_STATUS_ENABLED", ""); got != test.wantEnabled {
+				t.Errorf("BUILDKITE_PROGRAM_STATUS_ENABLED = %q, want %q", got, test.wantEnabled)
 			}
 
 			// Docker steps that propagate the environment read the names to
@@ -515,8 +802,11 @@ func TestCreateEnvironmentProgramStatus(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if !slices.Contains(strings.Split(string(data), "\n"), "BUILDKITE_PROGRAM_STATUS") {
-				t.Errorf("env file doesn't list BUILDKITE_PROGRAM_STATUS:\n%s", data)
+			lines := strings.Split(string(data), "\n")
+			for _, name := range []string{"BUILDKITE_PROGRAM_STATUS", "BUILDKITE_PROGRAM_STATUS_ENABLED"} {
+				if !slices.Contains(lines, name) {
+					t.Errorf("env file doesn't list %s:\n%s", name, data)
+				}
 			}
 		})
 	}

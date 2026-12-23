@@ -77,7 +77,7 @@ func readManifest(reader *zip.Reader) (Manifest, error) {
 		for namespace, anchor := range manifest.Mappings {
 			// The pinned-absolute anchor is a volume/filesystem root ("/" or a
 			// Windows drive root), so accept any root.
-			if anchor != AnchorHome && anchor != AnchorCWD && !isRootAnchor(anchor) {
+			if anchor != AnchorHome && anchor != AnchorCWD && !isRootAnchor(anchor) && templateAnchor(anchor) == "" {
 				return Manifest{}, fmt.Errorf("%w: unrecognized anchor %q for namespace %q", ErrUnrecognizedFormat, anchor, namespace)
 			}
 		}

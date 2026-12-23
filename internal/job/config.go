@@ -44,6 +44,11 @@ type ExecutorConfig struct {
 	// Intentionally has no env tag so hooks cannot replace it at runtime.
 	GitRemoteMirrorURL string
 
+	// Agent-configured Git accelerator origin and the upstream hosts it
+	// serves. Intentionally have no env tag so hooks cannot change them.
+	GitAcceleratorURL   string
+	GitAcceleratorHosts []string
+
 	// The commit being built
 	Commit string
 
@@ -64,6 +69,11 @@ type ExecutorConfig struct {
 
 	// Whether to enable Git LFS operations during checkout
 	GitLFSEnabled bool `env:"BUILDKITE_GIT_LFS_ENABLED"`
+
+	// Restore the repository from a Git snapshot in Buildkite Cache before the
+	// default checkout, and save it afterwards, instead of using any Git mirror.
+	// See checkout_git_snapshot.go.
+	GitSnapshots bool `env:"BUILDKITE_GIT_SNAPSHOTS"`
 
 	// If the commit was part of a pull request, this will container the PR number
 	PullRequest string
@@ -161,6 +171,10 @@ type ExecutorConfig struct {
 	// Are plugins enabled?
 	PluginsEnabled bool
 
+	// Process OSC 7501 program status reports in the job log, and report the
+	// job's phases and hooks as program status records?
+	ProgramStatusEnabled bool
+
 	// Should we always force a fresh clone of plugins, even if we have a local checkout?
 	PluginsAlwaysCloneFresh bool `env:"BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH"`
 
@@ -253,6 +267,10 @@ type ExecutorConfig struct {
 
 	// Whether to emit visible job process output as OTLP log records.
 	JobLogsOTLP bool
+
+	// Backend-provided timing instructions, captured before hooks run.
+	JobTimings   string
+	NoJobTimings bool
 
 	// The warnings that have been disabled by the user
 	DisabledWarnings []string

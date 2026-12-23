@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -115,7 +116,59 @@ const (
 	remoteMirrorSkipSeparateGitDir      remoteMirrorSkipReason = "separate-git-dir"
 	remoteMirrorSkipURLConfigConflict   remoteMirrorSkipReason = "url-config-conflict"
 	remoteMirrorSkipCloneKit            remoteMirrorSkipReason = "origin-clonekit"
+
+	// remoteMirrorSkipAcceleratorUnsupportedURL is a repository on a listed
+	// accelerator host whose URL doesn't fit the accelerator's grammar.
+	remoteMirrorSkipAcceleratorUnsupportedURL remoteMirrorSkipReason = "accelerator-unsupported-url"
 )
+
+// remoteMirrorCredentials is what the agent sent the Git accelerator.
+type remoteMirrorCredentials string
+
+const (
+	remoteMirrorCredentialsSent    remoteMirrorCredentials = "sent"
+	remoteMirrorCredentialsNone    remoteMirrorCredentials = "none"
+	remoteMirrorCredentialsTimeout remoteMirrorCredentials = "timeout"
+)
+
+// remoteMirrorRefusal is how a remote mirror refused a request.
+type remoteMirrorRefusal string
+
+const (
+	remoteMirrorRefusalAuth      remoteMirrorRefusal = "auth"
+	remoteMirrorRefusalForbidden remoteMirrorRefusal = "forbidden"
+)
+
+// classifyRemoteMirrorRefusal reports whether a failed remote mirror command
+// was refused for authentication or authorization.
+func classifyRemoteMirrorRefusal(err error) remoteMirrorRefusal {
+	var gitErr *gitError
+	if !errors.As(err, &gitErr) {
+		return ""
+	}
+	if gitErr.outputMatches[gitErrStrForbidden] {
+		return remoteMirrorRefusalForbidden
+	}
+	if gitErr.outputMatches[gitErrStrTerminalPromptsDisabled] {
+		return remoteMirrorRefusalAuth
+	}
+	for _, pattern := range gitAuthenticationErrorPatterns {
+		if gitErr.outputMatches[pattern] {
+			return remoteMirrorRefusalAuth
+		}
+	}
+	return ""
+}
+
+// remoteMirrorSource is the remote mirror CheckoutPhase chose for the job:
+// the permitted backend-provided mirror, the Git accelerator, or neither.
+type remoteMirrorSource struct {
+	url string
+	// accelerator is set when url is the Git accelerator's.
+	accelerator *gitAccelerator
+	// skipReason explains a missing url when it is more specific than no-url.
+	skipReason remoteMirrorSkipReason
+}
 
 // remoteMirrorResult records what the remote mirror site learned at run time.
 // The speculative plan records which site and URL the attempt may use.
@@ -125,6 +178,13 @@ type remoteMirrorResult struct {
 	outcome    remoteMirrorOutcome
 	duration   time.Duration
 	skipReason remoteMirrorSkipReason
+	// credentials is set once a site asks Git for the accelerator's credential.
+	credentials remoteMirrorCredentials
+	// refusal is set when an error outcome was an authentication or
+	// authorization failure.
+	refusal remoteMirrorRefusal
+	// seed is how the fresh clone used the accelerator's CloneKit seed.
+	seed cloneKitSeedOutcome
 }
 
 // remoteMirrorEligibility chooses the site the remote mirror may serve, or
@@ -210,16 +270,14 @@ func (a *gitCheckoutAttempt) remoteMirrorEligibility(previousAttempts int, remot
 }
 
 func (a *gitCheckoutAttempt) checkoutAlreadyExists() bool {
-	checkoutPath, ok := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	return ok && osutil.FileExists(filepath.Join(checkoutPath, ".git"))
+	return a.checkoutPath != "" && osutil.FileExists(filepath.Join(a.checkoutPath, ".git"))
 }
 
 func (a *gitCheckoutAttempt) checkoutUsesGitFile() bool {
-	checkoutPath, ok := a.shell.Env.Get("BUILDKITE_BUILD_CHECKOUT_PATH")
-	if !ok {
+	if a.checkoutPath == "" {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(checkoutPath, ".git"))
+	info, err := os.Stat(filepath.Join(a.checkoutPath, ".git"))
 	return err == nil && !info.IsDir()
 }
 
@@ -233,12 +291,23 @@ func remoteMirrorGitFlags(ctx context.Context) []string {
 	}
 }
 
-func remoteMirrorBulkGitFlags(ctx context.Context) []string {
-	flags := append([]string{}, remoteMirrorGitFlags(ctx)...)
+// gitFlags returns the Git flags and extra environment for one command that
+// contacts the target. The Git accelerator asks for its credential here, so
+// only call it just before that command.
+func (t remoteMirrorTarget) gitFlags(ctx context.Context, sh *shell.Shell, result *remoteMirrorResult) ([]string, *env.Environment) {
+	if t.accelerator != nil {
+		return t.accelerator.gitFlags(ctx, sh, t.url, result)
+	}
+	return remoteMirrorGitFlags(ctx), nil
+}
+
+// bulkGitFlags is gitFlags for a clone, which also aborts a stalled transfer.
+func (t remoteMirrorTarget) bulkGitFlags(ctx context.Context, sh *shell.Shell, result *remoteMirrorResult) ([]string, *env.Environment) {
+	flags, extraEnv := t.gitFlags(ctx, sh, result)
 	return append(flags,
 		"-c", "http.lowSpeedLimit=1000",
 		"-c", "http.lowSpeedTime="+strconv.Itoa(remoteMirrorLowSpeedTime),
-	)
+	), extraEnv
 }
 
 // fetchCommitFromRemoteMirror performs one bounded, non-retrying exact-object
@@ -275,7 +344,8 @@ func fetchCommitFromRemoteMirror(
 	case gitDir != "":
 		gitFlags = []string{"--git-dir", gitDir}
 	}
-	gitFlags = append(gitFlags, remoteMirrorGitFlags(ctx)...)
+	targetFlags, extraEnv := target.gitFlags(mirrorCtx, sh, result)
+	gitFlags = append(gitFlags, targetFlags...)
 
 	// A miss or error falls back to the canonical repository, whose fetch is
 	// reported if it fails too, so the probe's failure is not reported.
@@ -286,6 +356,7 @@ func fetchCommitFromRemoteMirror(
 		Repository:    target.url,
 		RefSpecs:      []string{refspec},
 		HidePrompt:    true,
+		ExtraEnv:      extraEnv,
 	})
 	if parentErr := ctx.Err(); parentErr != nil {
 		return false, parentErr
@@ -302,6 +373,7 @@ func fetchCommitFromRemoteMirror(
 			result.outcome = remoteMirrorOutcomeMiss
 		} else {
 			result.outcome = remoteMirrorOutcomeError
+			result.refusal = classifyRemoteMirrorRefusal(err)
 		}
 		return false, nil
 	}
@@ -613,6 +685,10 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculat
 	target := speculative.plan.remoteMirror
 	result := speculative.result
 	skipReason := speculative.skipReason()
+	if result.seed == "" && speculative.plan.seed {
+		// The plan allowed a seed, but no fresh clone used the accelerator.
+		result.seed = cloneKitSeedSkipped
+	}
 	attributes := []attribute.KeyValue{
 		attribute.String("git.remote_mirror.outcome", result.outcome.String()),
 		attribute.String("git.remote_mirror.site", target.site.String()),
@@ -623,11 +699,35 @@ func (a *gitCheckoutAttempt) emitRemoteMirrorTelemetry(span trace.Span, speculat
 	if result.duration > 0 {
 		attributes = append(attributes, attribute.Int64("git.remote_mirror.duration_ms", result.duration.Milliseconds()))
 	}
+	if target.accelerator != nil {
+		attributes = append(attributes, attribute.String("git.remote_mirror.source", "git-accelerator"))
+	}
+	if result.credentials != "" {
+		attributes = append(attributes, attribute.String("git.remote_mirror.credentials", string(result.credentials)))
+	}
+	if result.refusal != "" {
+		attributes = append(attributes, attribute.String("git.remote_mirror.error", string(result.refusal)))
+	}
+	if result.seed != "" {
+		attributes = append(attributes, attribute.String("git.remote_mirror.seed", string(result.seed)))
+	}
 	span.SetAttributes(attributes...)
 
 	message := "Remote Git mirror: outcome=" + result.outcome.String() + " site=" + target.site.String()
+	if target.accelerator != nil {
+		message += " source=git-accelerator"
+	}
 	if skipReason != remoteMirrorSkipNone {
 		message += " skip_reason=" + string(skipReason)
+	}
+	if result.credentials != "" {
+		message += " credentials=" + string(result.credentials)
+	}
+	if result.refusal != "" {
+		message += " error=" + string(result.refusal)
+	}
+	if result.seed != "" {
+		message += " seed=" + string(result.seed)
 	}
 	if result.duration > 0 {
 		message += " duration=" + result.duration.Round(time.Millisecond).String()

@@ -33,6 +33,10 @@ type Job struct {
 	TraceState            string                     `json:"tracestate"`
 	Priority              int                        `json:"priority"`
 	Warnings              []Warning                  `json:"warnings,omitempty"`
+	JobTimings            *JobTimingInstructions     `json:"job_timings,omitempty"`
+	// Only the runner can supply measurements for the finish request.
+	CompletionTimings   *JobCompletionTimings `json:"-"`
+	CompletionOffsetsUS *JobCompletionOffsets `json:"-"`
 }
 
 // JobURL returns the URL that deep-links to a specific job on its build page,
@@ -55,12 +59,14 @@ type jobStartRequest struct {
 }
 
 type JobFinishRequest struct {
-	ExitStatus              string `json:"exit_status,omitempty"`
-	Signal                  string `json:"signal,omitempty"`
-	SignalReason            string `json:"signal_reason,omitempty"`
-	FinishedAt              string `json:"finished_at,omitempty"`
-	ChunksFailedCount       int    `json:"chunks_failed_count"`
-	IgnoreAgentInDispatches *bool  `json:"ignore_agent_in_dispatches,omitempty"`
+	ExitStatus              string                `json:"exit_status,omitempty"`
+	Signal                  string                `json:"signal,omitempty"`
+	SignalReason            string                `json:"signal_reason,omitempty"`
+	FinishedAt              string                `json:"finished_at,omitempty"`
+	ChunksFailedCount       int                   `json:"chunks_failed_count"`
+	IgnoreAgentInDispatches *bool                 `json:"ignore_agent_in_dispatches,omitempty"`
+	CompletionTimings       *JobCompletionTimings `json:"completion_timings,omitempty"`
+	CompletionOffsetsUS     *JobCompletionOffsets `json:"completion_offsets_us,omitempty"`
 }
 
 // GetJobState returns the state of a given job
@@ -144,6 +150,8 @@ func (c *Client) FinishJob(ctx context.Context, job *Job, ignoreAgentInDispatche
 		SignalReason:            job.SignalReason,
 		ChunksFailedCount:       job.ChunksFailedCount,
 		IgnoreAgentInDispatches: ignoreAgentInDispatches,
+		CompletionTimings:       job.CompletionTimings,
+		CompletionOffsetsUS:     job.CompletionOffsetsUS,
 	})
 	if err != nil {
 		return nil, err
@@ -181,24 +189,21 @@ func (c *Client) PromiseFailure(ctx context.Context, id string, req *JobPromiseF
 // error) and an error describing any failure. Retry attempts are logged via
 // warnf.
 func (c *Client) PromiseFailureWithRetry(ctx context.Context, id string, req *JobPromiseFailureRequest, warnf func(string, ...any)) (int, error) {
-	var statusCode int
-	err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(10),
 		roko.WithStrategy(roko.ExponentialSubsecond(2*time.Second)),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
+	)
+	warn := func(format string, v ...any) {
+		warnf("Couldn't declare promised failure for job %s: "+format, append([]any{id}, v...)...)
+	}
+	_, resp, err := Retry(ctx, r, warn, func(ctx context.Context) (struct{}, *Response, error) {
 		resp, err := c.PromiseFailure(ctx, id, req)
-		if resp != nil {
-			statusCode = resp.StatusCode
-		}
-		if BreakOnNonRetryable(r, resp, err) {
-			return err
-		}
-		if err != nil {
-			warnf("Couldn't declare promised failure for job %s: %s (%s)", id, err, r)
-			return err
-		}
-		return nil
+		return struct{}{}, resp, err
 	})
+	var statusCode int
+	if resp != nil {
+		statusCode = resp.StatusCode
+	}
 	return statusCode, err
 }
 

@@ -43,6 +43,12 @@ type UploaderConfig struct {
 	// A specific Content-Type to use for all artifacts
 	ContentType string
 
+	// Object classification attributes as JSON, validated for the destination
+	// after collection has found matching files. Nil means unset; an explicit
+	// empty string is invalid, while {} requests no attributes. Destinations
+	// without attribute support ignore them with a warning.
+	ObjectAttributes *string
+
 	// Standard HTTP options.
 	DebugHTTP    bool
 	TraceHTTP    bool
@@ -521,6 +527,10 @@ func (a *Uploader) build(path, absolutePath string) (*api.Artifact, error) {
 // createUploader applies some heuristics to the destination to infer which
 // uploader to use.
 func (a *Uploader) createUploader(ctx context.Context) (_ workCreator, err error) {
+	attributes, err := a.conf.resolveObjectAttributes(a.logger)
+	if err != nil {
+		return nil, err
+	}
 	var dest string
 	defer func() {
 		if err != nil || dest == "" {
@@ -542,12 +552,14 @@ func (a *Uploader) createUploader(ctx context.Context) (_ workCreator, err error
 		dest = "Amazon S3"
 		return NewS3Uploader(ctx, a.logger, S3UploaderConfig{
 			Destination: a.conf.Destination,
+			Tags:        attributes,
 		})
 
 	case strings.HasPrefix(a.conf.Destination, "gs://"):
 		dest = "Google Cloud Storage"
 		return NewGSUploader(ctx, a.logger, GSUploaderConfig{
 			Destination: a.conf.Destination,
+			Contexts:    attributes,
 		})
 
 	case strings.HasPrefix(a.conf.Destination, "rt://"):
@@ -563,6 +575,7 @@ func (a *Uploader) createUploader(ctx context.Context) (_ workCreator, err error
 		dest = "Azure Blob storage"
 		return NewAzureBlobUploader(a.logger, AzureBlobUploaderConfig{
 			Destination: a.conf.Destination,
+			Tags:        attributes,
 		})
 
 	default:
@@ -792,7 +805,8 @@ func (a *artifactUploadWorker) doWorkUnits(ctx context.Context, unitsCh <-chan w
 				roko.WithMaxAttempts(10),
 				roko.WithStrategy(roko.Constant(5*time.Second)),
 			)
-			partETag, err := roko.DoFunc(tracker.ctx, r, func(r *roko.Retrier) (*api.ArtifactPartETag, error) {
+			// This uploads to the artifact's storage, not the Buildkite API, so it doesn't use api.Retry.
+			partETag, err := roko.DoFunc(tracker.ctx, r, func(r *roko.Retrier) (*api.ArtifactPartETag, error) { //nolint:forbidigo // See above.
 				etag, err := workUnit.DoWork(tracker.ctx)
 				if err != nil {
 					a.logger.Warnf("%s (%s)", err, r)
@@ -914,10 +928,12 @@ func (a *artifactUploadWorker) updateStates(ctx context.Context) error {
 
 	// Update the states of the artifacts in bulk.
 	started := time.Now()
-	err := roko.NewRetrier(
+	r := roko.NewRetrier(
 		roko.WithMaxAttempts(10),
 		roko.WithStrategy(roko.ExponentialSubsecond(500*time.Millisecond)),
-	).DoWithContext(ctx, func(r *roko.Retrier) error {
+	)
+	attempt := 0
+	_, _, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) (struct{}, *api.Response, error) {
 		ctxTimeout := ctx
 		if timeout != 0 {
 			var cancel func()
@@ -925,21 +941,19 @@ func (a *artifactUploadWorker) updateStates(ctx context.Context) error {
 			defer cancel()
 		}
 
-		_, err := a.apiClient.UpdateArtifacts(ctxTimeout, a.conf.JobID, statesToUpload)
-		if err != nil {
-			a.logger.Warnf("%s (%s)", err, r)
-		}
+		resp, err := a.apiClient.UpdateArtifacts(ctxTimeout, a.conf.JobID, statesToUpload)
 
 		// after four attempts (0, 1, 2, 3)...
-		if r.AttemptCount() == 3 {
+		if attempt == 3 {
 			// The short timeout has given us fast feedback on the first couple of attempts,
 			// but perhaps the server needs more time to complete the request, so fall back to
 			// the default HTTP client timeout.
 			a.logger.Debugf("UpdateArtifacts timeout (%s) removed for subsequent attempts", timeout)
 			timeout = 0
 		}
+		attempt++
 
-		return err
+		return struct{}{}, resp, err
 	})
 	duration := time.Since(started)
 	a.stateUpdateDuration += duration

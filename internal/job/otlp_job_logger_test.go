@@ -3,6 +3,7 @@ package job
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -10,9 +11,12 @@ import (
 
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/shell"
+	"github.com/google/go-cmp/cmp"
 	"go.opentelemetry.io/otel/attribute"
 	otellog "go.opentelemetry.io/otel/log"
 	"go.opentelemetry.io/otel/log/embedded"
+	sdklog "go.opentelemetry.io/otel/sdk/log"
+	"go.opentelemetry.io/otel/sdk/resource"
 	"go.opentelemetry.io/otel/trace"
 )
 
@@ -268,5 +272,90 @@ func TestOTLPLineEmitterChunksUnterminatedOutput(t *testing.T) {
 	}
 	if got := strings.Join(cap.bodies, ""); got != line {
 		t.Errorf("rejoined record bodies differ from input: got %d bytes, want %d", len(got), len(line))
+	}
+}
+
+// blockingExporter holds every export until release is closed, standing in for
+// a slow OTLP collector.
+type blockingExporter struct {
+	release  chan struct{}
+	mu       sync.Mutex
+	bodies   []string
+	shutdown bool
+}
+
+func (b *blockingExporter) Export(ctx context.Context, records []sdklog.Record) error {
+	select {
+	case <-b.release:
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	for _, r := range records {
+		b.bodies = append(b.bodies, r.Body().AsString())
+	}
+	return nil
+}
+
+func (b *blockingExporter) Shutdown(context.Context) error {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.shutdown = true
+	return nil
+}
+
+func (b *blockingExporter) ForceFlush(context.Context) error { return nil }
+
+// TestOTLPJobLoggerExportsInBackgroundAndFlushesOnClose ensures a slow
+// exporter does not block job output, and that Close exports every record,
+// including a trailing partial line, before it returns.
+func TestOTLPJobLoggerExportsInBackgroundAndFlushesOnClose(t *testing.T) {
+	t.Parallel()
+
+	exp := &blockingExporter{release: make(chan struct{})}
+	l := newOTLPJobLoggerWithExporter(t.Context(), exp, resource.Empty(), nil)
+
+	var want []string
+	var input strings.Builder
+	for i := range 1000 {
+		line := fmt.Sprintf("line %d", i)
+		want = append(want, line)
+		input.WriteString(line + "\n")
+	}
+	want = append(want, "partial")
+	input.WriteString("partial")
+
+	written := make(chan error, 1)
+	go func() {
+		_, err := l.outputWriter().Write([]byte(input.String()))
+		written <- err
+	}()
+	select {
+	case err := <-written:
+		if err != nil {
+			t.Fatalf("Write() error = %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		close(exp.release)
+		t.Fatal("Write() blocked on a slow exporter")
+	}
+
+	close(exp.release)
+
+	// A cancelled context must not stop Close from exporting queued records.
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := l.Close(ctx); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	exp.mu.Lock()
+	defer exp.mu.Unlock()
+	if !exp.shutdown {
+		t.Error("exporter was not shut down")
+	}
+	if diff := cmp.Diff(want, exp.bodies); diff != "" {
+		t.Errorf("exported record bodies diff (-want +got):\n%s", diff)
 	}
 }

@@ -88,6 +88,6 @@ func (a *gitCheckoutAttempt) resolveCommit(ctx context.Context) {
 	trimmedCmdOut := strings.TrimSpace(string(cmdOut))
 	if trimmedCmdOut != commitRef {
 		a.shell.Commentf("Updating BUILDKITE_COMMIT from %q to %q", commitRef, trimmedCmdOut)
-		a.shell.Env.Set("BUILDKITE_COMMIT", trimmedCmdOut)
+		a.resolvedCommit = trimmedCmdOut
 	}
 }

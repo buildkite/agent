@@ -2,6 +2,7 @@ package core_test
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net"
@@ -20,6 +21,62 @@ type registrationTransport func(*http.Request) (*http.Response, error)
 
 func (f registrationTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	return f(req)
+}
+
+func TestFinishJobCompletionTimings(t *testing.T) {
+	t.Parallel()
+	var job api.Job
+	if err := json.Unmarshal([]byte(`{"id":"test","completion_timings":{"duration_us":123},"completion_offsets_us":{"log_flush":4}}`), &job); err != nil {
+		t.Fatal(err)
+	}
+	if job.CompletionTimings != nil || job.CompletionOffsetsUS != nil {
+		t.Fatal("accepted completion timings from the server")
+	}
+	finished := time.Now().UTC()
+	job.CompletionTimings = &api.JobCompletionTimings{StartedAt: finished, DurationUS: 42, LogFlushUS: 10, TimingUploadUS: new(int64(1))}
+	job.CompletionOffsetsUS = &api.JobCompletionOffsets{TimingUpload: new(int64(0))}
+	finalStatus := http.StatusOK
+	var bodies []string
+	c := core.Client{
+		Logger:         logger.Discard,
+		RetrySleepFunc: func(time.Duration) {},
+		APIClient: api.NewClient(logger.Discard, api.Config{
+			Endpoint: "https://agent.example/",
+			HTTPClient: &http.Client{Transport: registrationTransport(func(req *http.Request) (*http.Response, error) {
+				body, err := io.ReadAll(req.Body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				bodies = append(bodies, string(body))
+				status := finalStatus
+				if len(bodies) == 1 {
+					status = http.StatusServiceUnavailable
+				}
+				return &http.Response{StatusCode: status, Header: make(http.Header), Body: http.NoBody, Request: req}, nil
+			})},
+		}),
+	}
+	if err := c.FinishJob(t.Context(), &job, finished, core.ProcessExit{}, 0, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(bodies) != 2 || bodies[0] != bodies[1] || !strings.Contains(bodies[0], `"duration_us":42`) || !strings.Contains(bodies[0], `"finished_at":"`+finished.Format(time.RFC3339Nano)+`"`) {
+		t.Errorf("unexpected finish requests: %v", bodies)
+	}
+	if len(bodies) == 0 || !strings.Contains(bodies[0], `"completion_offsets_us":{"log_flush":0,"timing_upload":0}`) {
+		t.Errorf("missing zero offsets: %v", bodies)
+	}
+	if job.CompletionTimings != nil || job.CompletionOffsetsUS != nil {
+		t.Error("job retained completion timings after finish retries ended")
+	}
+	finalStatus = http.StatusUnprocessableEntity
+	job.CompletionTimings = &api.JobCompletionTimings{StartedAt: finished}
+	job.CompletionOffsetsUS = &api.JobCompletionOffsets{}
+	if err := c.FinishJob(t.Context(), &job, finished, core.ProcessExit{}, 0, nil); err == nil {
+		t.Error("expected finish to fail")
+	}
+	if job.CompletionTimings != nil || job.CompletionOffsetsUS != nil {
+		t.Error("job retained completion timings after finish failed")
+	}
 }
 
 func TestRegisterBackoff(t *testing.T) {

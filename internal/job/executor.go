@@ -57,8 +57,8 @@ type Executor struct {
 	// Shell is the shell environment for the executor
 	shell *shell.Shell
 
-	// programStatus strips program status reports from stdout. Nil unless the
-	// program-status experiment is enabled.
+	// programStatus redacts program status reports in stdout.
+	// Nil unless ProgramStatusEnabled is set.
 	programStatus *process.ProgramStatusWriter
 
 	// canonicalRepository is the backend-supplied repository captured before
@@ -71,12 +71,19 @@ type Executor struct {
 	// Only a successful ancestry check sets this, not a skipped or unavailable check.
 	commitVerified bool
 
+	// The job's Git snapshot restore, which the save after checkout completes.
+	// Nil when no snapshot was restored or seeded.
+	gitSnapshot *gitSnapshot
+
 	// Whether keyscan should be skipped for the primary repository because its
 	// SSH URL is rewritten to HTTPS. Plugins and submodules still use SSHKeyscan.
 	skipRepositorySSHKeyscan bool
 
 	// Plugins to use
 	plugins []*plugin.Plugin
+
+	// Original configured positions, retained when Kubernetes filters a plugin out.
+	jobTimingPluginIndices []int
 
 	// Plugin checkouts from the plugin phases
 	pluginCheckouts         []*pluginCheckout
@@ -170,24 +177,22 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	// they will be flushed at the end of each hook
 	preRedactedStdout, preRedactedLogger := e.setupRedactors(tempLog, environ, stdout, stderr)
 
-	// Report the job's phases and hooks as program status records, if the
-	// experiment and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
+	// Report the job's phases and hooks as program status records, if
+	// ProgramStatusEnabled and BUILDKITE_PROGRAM_STATUS turn reports on. The agent's
 	// own reports go on the logger stream, attached to the end of a log line
-	// so they never come before a section header. They never pass through the
-	// program status writer below, which wraps stdout, so they don't get a
-	// description line: the log already has a header for each of them.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) &&
+	// so they never come before a section header.
+	if e.ProgramStatusEnabled &&
 		programstatus.Enabled(environ.Get, term.IsTerminal(int(os.Stdout.Fd()))) {
 		t := &statusTrailer{w: preRedactedLogger.Writer}
 		preRedactedLogger.Writer = t // logger -> trailer -> redactor -> real stderr
 		e.status = newJobStatus(t, e.cancelCh)
 	}
 
-	// Describe OSC 7501 program status reports in the job log. This must
-	// happen before redaction: the report's message is base64-encoded, so
-	// the redactor can only find secrets in it once it has been decoded.
-	if experiments.IsEnabled(ctx, experiments.ProgramStatus) {
-		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout) // shell -> program status -> redactor
+	// Redact the title and message of OSC 7501 program status reports. This
+	// must happen before redaction: the title and message are base64-encoded,
+	// so the log redactor can't see secrets in them.
+	if e.ProgramStatusEnabled {
+		e.programStatus = process.NewProgramStatusWriter(preRedactedStdout, e.redactText) // shell -> program status -> redactor
 		preRedactedStdout = e.programStatus
 	}
 
@@ -213,6 +218,9 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	span, ctx, stopper := e.startTracing(ctx)
 	defer stopper()
 	defer func() { tracetools.FinishWithError(span, retErr) }()
+
+	finishTimings, ctx := e.startJobTimings(ctx)
+	defer finishTimings()
 
 	// Listen for cancellation. Once ctx is cancelled, some tasks can run
 	// afterwards during the signal grace period. These use graceCtx.
@@ -400,6 +408,10 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 }
 
 func (e *Executor) useRepositoryProviderGitCredentials() bool {
+	// A separate command container may not even have Git installed.
+	if !e.includePhase("checkout") {
+		return false
+	}
 	return e.shell.Env.GetString("BUILDKITE_USE_REPOSITORY_PROVIDER_GIT_CREDENTIALS", "") == "true" ||
 		e.shell.Env.GetString("BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS", "") == "true"
 }
@@ -491,6 +503,7 @@ type HookConfig struct {
 	Env            *env.Environment
 	SpanAttributes map[string]string
 	PluginName     string
+	PluginIndex    *int
 
 	// PluginID is the plugin's short name, such as docker-compose, for
 	// program status record ids.
@@ -501,7 +514,8 @@ type HookConfig struct {
 func (e *Executor) executeHook(ctx context.Context, hookCfg HookConfig) (retErr error) {
 	id := hookStatusID(hookCfg)
 	spanName := fmt.Sprintf("%s %s hook", hookCfg.Scope, hookCfg.Name)
-	span, ctx := tracetools.StartSpanFromContext(ctx, spanName, e.TracingBackend)
+	timingHook := api.JobTimingHook{Name: hookCfg.Name, Scope: hookCfg.Scope, PluginIndex: hookCfg.PluginIndex}
+	span, ctx := tracetools.StartHookSpanFromContext(ctx, spanName, e.TracingBackend, timingHook)
 	defer func() { tracetools.FinishWithError(span, retErr) }()
 	if e.status != nil {
 		span.SetAttributes(attribute.String("buildkite.program_status.id", id))
@@ -1107,8 +1121,12 @@ func (e *Executor) setUp(ctx context.Context) (retErr error) {
 		e.shell.Commentf("Your pipeline environment has protected environment variables set. " +
 			"These can only be set via hooks, plugins or the agent configuration.")
 
-		for env := range strings.SplitSeq(ignored, ",") {
-			e.shell.Warningf("Ignored %s", env)
+		for name := range strings.SplitSeq(ignored, ",") {
+			if e.CheckoutOverrideMode == env.CheckoutOverrideLimited && env.IsCloneOrFetchFlags(name) {
+				e.shell.Warningf("Ignored %s: limited mode accepts --depth=N (N > 0), --filter=blob:none and --filter=tree:0 in any combination. Agent settings take precedence.", name)
+				continue
+			}
+			e.shell.Warningf("Ignored %s", name)
 		}
 
 		e.shell.Printf("^^^ +++")
@@ -1193,9 +1211,16 @@ func (e *Executor) fetchAndSetSecrets(ctx context.Context) error {
 
 	e.shell.Headerf("Preparing secrets")
 
-	// Extract keys for fetching
+	// Validate destinations before fetching any secrets. An empty destination
+	// still means fetch for redaction only.
 	keys := make([]string, len(pipelineSecrets))
 	for i, ps := range pipelineSecrets {
+		if name := ps.EnvironmentVariable; name != "" && !env.ValidName(name) {
+			err := fmt.Errorf("secret %q has an invalid environment_variable name: names cannot contain '=', NUL, or line breaks", ps.Key)
+			message := jobapi.CapturedErrorMessage(err.Error(), "A secret has an invalid environment_variable name. Use a name without '=', NUL, or line breaks.")
+			captureJobError(ctx, e.shell, "buildkite.secret_environment_variable_invalid", message)
+			return err
+		}
 		keys[i] = ps.Key
 	}
 

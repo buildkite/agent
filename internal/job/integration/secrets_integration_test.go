@@ -699,6 +699,9 @@ func TestSecretsIntegration_ProtectedEnv(t *testing.T) {
 		{name: "custom_policy_override", variable: "BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES", wantErr: true},
 		{name: "custom_exact", patterns: "BASH_ENV,LD_PRELOAD", variable: "BASH_ENV", wantErr: true},
 		{name: "custom_prefix", patterns: "LD_*", variable: "LD_PRELOAD", wantErr: true},
+		{name: "vault_signing_reference", variable: "BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY", wantErr: true},
+		{name: "vault_token_without_signing_policy", variable: "VAULT_TOKEN"},
+		{name: "vault_token_with_signing_policy", patterns: "VAULT_*", variable: "VAULT_TOKEN", wantErr: true},
 		{name: "both_custom", enabled: true, patterns: "BASH_ENV", variable: "BASH_ENV", wantErr: true},
 		{name: "both_git", enabled: true, patterns: "BASH_ENV", variable: "GIT_SSH_COMMAND", wantErr: true},
 		{name: "exact_not_prefix", patterns: "MY_VAR", variable: "MY_VAR_SUFFIX"},
@@ -748,7 +751,7 @@ func TestSecretsIntegration_ProtectedEnv(t *testing.T) {
 func TestSecretsIntegration_CheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
-	// Secrets are an outside-the-job source, so both from-job (the default) and
+	// Secrets are an outside-the-job source, so limited, from-job and
 	// strict block a secret from setting a checkout-scoped var; only none allows
 	// it.
 	tests := []struct {
@@ -763,7 +766,7 @@ func TestSecretsIntegration_CheckoutOverrideMode(t *testing.T) {
 		// reaches git clone (see TestSecretsIntegration_CheckoutScopedSecretReachesCheckout),
 		// so the value must be a checkout-safe clone flag rather than --mirror.
 		{name: "none_allows_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--verbose", mode: "none"},
-		{name: "default_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", wantErr: true},
+		{name: "default_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--depth=1", wantErr: true},
 		{name: "from_job_rejects_checkout_scoped_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", mode: "from-job", wantErr: true},
 		{name: "strict_rejects_checkout_locked_secret", envVar: "BUILDKITE_GIT_CLONE_FLAGS", secretValue: "--mirror", mode: "strict", wantErr: true},
 		{name: "strict_rejects_sparse_checkout_paths_secret", envVar: "BUILDKITE_GIT_SPARSE_CHECKOUT_PATHS", secretValue: "a/b", mode: "strict", wantErr: true},
@@ -960,6 +963,13 @@ func TestSecretsIntegration_FailuresAreCaptured(t *testing.T) {
 			secrets: []pipeline.Secret{{Key: "VALID_SECRET"}, {Key: "MISSING_SECRET"}},
 			code:    "buildkite.secrets_fetch_failed",
 			message: "- MISSING_SECRET: 404 Not Found: Not Found: method = GET",
+		},
+		{
+			name:    "malformed environment variable name",
+			secrets: []pipeline.Secret{{Key: "VALID_SECRET", EnvironmentVariable: "TEST_VAR=extra"}},
+			env:     []string{"BUILDKITE_PROTECTED_ENVIRONMENT_VARIABLES=TEST_VAR"},
+			code:    "buildkite.secret_environment_variable_invalid",
+			message: `secret "VALID_SECRET" has an invalid environment_variable name`,
 		},
 		{
 			name:    "protected environment variable",

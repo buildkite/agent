@@ -2,6 +2,16 @@ package clicommand
 
 import "github.com/urfave/cli/v3"
 
+const OptionsHelpTemplate = `{{range .VisibleFlagCategories}}
+{{or .Name "Options"}}:
+
+{{range .Flags}}  {{.}}
+{{end}}{{else}}{{with .VisibleFlags}}
+Options:
+
+{{range .}}  {{.}}
+{{end}}{{end}}{{end}}`
+
 const (
 	categoryJobCommands = "Commands that can be run within a Buildkite job"
 	categoryInternal    = "Internal commands, not intended to be run by users"
@@ -25,6 +35,14 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	{
+		Name:     "api",
+		Category: categoryJobCommands,
+		Usage:    "Interact with the Buildkite API",
+		Commands: []*cli.Command{
+			APIRequestTokenCommand,
+		},
+	},
+	{
 		Name:     "artifact",
 		Category: categoryJobCommands,
 		Usage:    "Upload/download artifacts from Buildkite jobs",
@@ -36,12 +54,25 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	{
+		Name:     "bazel",
+		Category: categoryJobCommands,
+		Usage:    "Configure Bazel on Buildkite hosted agents (preview)",
+		Hidden:   true,
+		Commands: []*cli.Command{BazelSetupCommand},
+	},
+	{
 		Name:     "build",
 		Category: categoryJobCommands,
 		Usage:    "Interact with a Buildkite build",
 		Commands: []*cli.Command{
 			BuildCancelCommand,
 		},
+	},
+	{
+		Name:     "image",
+		Category: categoryJobCommands,
+		Usage:    "Optimize custom agent images for Linux Buildkite hosted agents",
+		Commands: []*cli.Command{ImageOptimizeCommand},
 	},
 	{
 		Name:     "job",

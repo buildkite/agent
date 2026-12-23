@@ -39,6 +39,13 @@ func FromMap(m map[string]string) *Environment {
 	return env
 }
 
+// ValidName reports whether a name can be written in a line of name=value
+// without changing the name or record boundaries. Check it before applying
+// name-based policy to inputs that will later be serialized as name=value.
+func ValidName(name string) bool {
+	return name != "" && !strings.ContainsAny(name, "=\x00\r\n")
+}
+
 // Split splits an environment variable (in the form "name=value") into the name
 // and value substrings. If there is no '=', or the first '=' is at the start,
 // it returns `"", "", false`.
@@ -115,17 +122,26 @@ func (e *Environment) Get(key string) (string, bool) {
 	return v, ok
 }
 
-// Get a boolean value from environment, with a default for empty. Supports true|false, on|off, 1|0
+// GetBool returns the default for missing or invalid values.
 func (e *Environment) GetBool(key string, defaultValue bool) bool {
+	value, ok := e.LookupBool(key)
+	if !ok {
+		return defaultValue
+	}
+	return value
+}
+
+// LookupBool returns the value and whether the variable contains a recognised boolean.
+func (e *Environment) LookupBool(key string) (bool, bool) {
 	v, _ := e.Get(key)
 
 	switch strings.ToLower(v) {
 	case "on", "1", "enabled", "true":
-		return true
+		return true, true
 	case "off", "0", "disabled", "false":
-		return false
+		return false, true
 	default:
-		return defaultValue
+		return false, false
 	}
 }
 

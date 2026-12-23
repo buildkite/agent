@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/buildkite/agent/v4/env"
+	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/job"
 	"github.com/buildkite/agent/v4/internal/process"
 	"github.com/buildkite/agent/v4/logger"
@@ -64,6 +65,7 @@ type BootstrapConfig struct {
 	PullRequestUsingMergeRefspec            bool          `cli:"pull-request-using-merge-refspec"`
 	GitSubmodules                           bool          `cli:"git-submodules"`
 	GitLFSEnabled                           bool          `cli:"git-lfs-enabled"`
+	GitSnapshots                            bool          `cli:"git-snapshots"`
 	SSHKeyscan                              bool          `cli:"ssh-keyscan"`
 	AgentName                               string        `cli:"agent" validate:"required"`
 	Queue                                   string        `cli:"queue"`
@@ -87,6 +89,8 @@ type BootstrapConfig struct {
 	GitSSHKey                               string        `cli:"git-ssh-key"`
 	GitCommitVerification                   string        `cli:"git-commit-verification"`
 	GitRemoteMirrorURL                      string        `cli:"git-remote-mirror-url"`
+	GitAcceleratorURL                       string        `cli:"git-accelerator-url"`
+	GitAcceleratorHosts                     []string      `cli:"git-accelerator-hosts" normalize:"list"`
 	GitMirrorsPath                          string        `cli:"git-mirrors-path" normalize:"filepath"`
 	GitMirrorCheckoutMode                   string        `cli:"git-mirror-checkout-mode"`
 	GitMirrorsLockTimeout                   int           `cli:"git-mirrors-lock-timeout"`
@@ -104,6 +108,7 @@ type BootstrapConfig struct {
 	PluginsPath                             string        `cli:"plugins-path" normalize:"filepath"`
 	CommandEval                             bool          `cli:"command-eval"`
 	PluginsEnabled                          bool          `cli:"plugins-enabled"`
+	ProgramStatusEnabled                    bool          `cli:"program-status-enabled"`
 	PluginValidation                        bool          `cli:"plugin-validation"`
 	PluginsAlwaysCloneFresh                 bool          `cli:"plugins-always-clone-fresh"`
 	LocalHooksEnabled                       bool          `cli:"local-hooks-enabled"`
@@ -126,6 +131,8 @@ type BootstrapConfig struct {
 	TracingTraceState                       string        `cli:"tracing-tracestate"`
 	NoJobAPI                                bool          `cli:"no-job-api"`
 	JobLogsOTLP                             bool          `cli:"job-logs-otlp"`
+	JobTimings                              string        `cli:"job-timings"`
+	NoJobTimings                            bool          `cli:"no-job-timings"`
 	DisableWarningsFor                      []string      `cli:"disable-warnings-for" normalize:"list"`
 	CheckoutAttempts                        int           `cli:"checkout-attempts"`
 }
@@ -289,6 +296,8 @@ var BootstrapCommand = &cli.Command{
 			Usage:   "Backend-provided remote Git mirror used as an optional checkout source",
 			Sources: cli.EnvVars("BUILDKITE_GIT_REMOTE_MIRROR_URL"),
 		},
+		GitAcceleratorURLFlag,
+		GitAcceleratorHostsFlag,
 		GitMirrorsPathFlag,
 		GitMirrorCheckoutModeFlag,
 		GitMirrorsLockTimeoutFlag,
@@ -327,6 +336,12 @@ var BootstrapCommand = &cli.Command{
 			Sources: cli.EnvVars("BUILDKITE_PLUGINS_ENABLED"),
 		},
 		&cli.BoolFlag{
+			Name:    "program-status-enabled",
+			Usage:   "Process OSC 7501 program status reports in the job log, and report the job's progress as program status (default: true)",
+			Value:   true,
+			Sources: cli.EnvVars("BUILDKITE_PROGRAM_STATUS_ENABLED"),
+		},
+		&cli.BoolFlag{
 			Name:    "plugin-validation",
 			Usage:   "Validate plugin configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_PLUGIN_VALIDATION"),
@@ -358,6 +373,11 @@ var BootstrapCommand = &cli.Command{
 			Name:    "git-lfs-enabled",
 			Usage:   "Enable Git LFS object download during checkout (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_GIT_LFS_ENABLED"),
+		},
+		&cli.BoolFlag{
+			Name:    "git-snapshots",
+			Usage:   "Restore the repository from a Git snapshot in Buildkite Cache before checkout, and save it afterwards, instead of using any Git mirror (default: false)",
+			Sources: cli.EnvVars("BUILDKITE_GIT_SNAPSHOTS"),
 		},
 		&cli.BoolFlag{
 			Name:    "pty",
@@ -414,6 +434,13 @@ var BootstrapCommand = &cli.Command{
 			Usage:   "Export job logs directly as OpenTelemetry log records using the OTEL_EXPORTER_OTLP_LOGS_* / OTEL_EXPORTER_OTLP_* environment configuration (default: false)",
 			Sources: cli.EnvVars("BUILDKITE_JOB_LOGS_OTLP"),
 		},
+		&cli.StringFlag{
+			Name:    "job-timings",
+			Usage:   "Backend-provided job timing instructions",
+			Sources: cli.EnvVars("BUILDKITE_JOB_TIMINGS"),
+			Hidden:  true,
+		},
+		NoJobTimingsFlag,
 		&cli.StringSliceFlag{
 			Name:    "disable-warnings-for",
 			Usage:   "A list of warning IDs to disable",
@@ -434,6 +461,15 @@ var BootstrapCommand = &cli.Command{
 	Action: func(ctx context.Context, c *cli.Command) error {
 		ctx, cfg, l, _, done := setupLoggerAndConfig[BootstrapConfig](ctx, c)
 		defer done()
+
+		if err := validateGitAcceleratorCloneKit(ctx); err != nil {
+			return err
+		}
+		if experiments.IsEnabled(ctx, experiments.GitAcceleratorMirror) {
+			if err := job.ValidateGitAcceleratorConfig(cfg.GitAcceleratorURL, cfg.GitAcceleratorHosts); err != nil {
+				return err
+			}
+		}
 
 		// Turn of PTY support if we're on Windows
 		runInPty := cfg.PTY
@@ -519,6 +555,7 @@ var BootstrapCommand = &cli.Command{
 			GitCloneMirrorFlags:          cfg.GitCloneMirrorFlags,
 			GitFetchFlags:                cfg.GitFetchFlags,
 			GitLFSEnabled:                cfg.GitLFSEnabled,
+			GitSnapshots:                 cfg.GitSnapshots,
 			GitSparseCheckoutPaths:       cfg.GitSparseCheckoutPaths,
 			GitSparseCheckoutMode:        sparseCheckoutMode.String(),
 			GitSSHKey:                    cfg.GitSSHKey,
@@ -528,6 +565,8 @@ var BootstrapCommand = &cli.Command{
 			GitMirrorsSkipUpdate:         cfg.GitMirrorsSkipUpdate,
 			GitMirrorsLFSCache:           cfg.GitMirrorsLFSCache,
 			GitRemoteMirrorURL:           cfg.GitRemoteMirrorURL,
+			GitAcceleratorURL:            cfg.GitAcceleratorURL,
+			GitAcceleratorHosts:          cfg.GitAcceleratorHosts,
 			GitSubmodules:                cfg.GitSubmodules,
 			GitSubmoduleCloneConfig:      cfg.GitSubmoduleCloneConfig,
 			HooksPath:                    cfg.HooksPath,
@@ -541,6 +580,7 @@ var BootstrapCommand = &cli.Command{
 			PluginValidation:             cfg.PluginValidation,
 			Plugins:                      cfg.Plugins,
 			PluginsEnabled:               cfg.PluginsEnabled,
+			ProgramStatusEnabled:         cfg.ProgramStatusEnabled,
 			PluginsAlwaysCloneFresh:      cfg.PluginsAlwaysCloneFresh,
 			PluginsPath:                  cfg.PluginsPath,
 			PullRequest:                  cfg.PullRequest,
@@ -562,6 +602,8 @@ var BootstrapCommand = &cli.Command{
 			TracingTraceState:            cfg.TracingTraceState,
 			JobAPI:                       !cfg.NoJobAPI,
 			JobLogsOTLP:                  cfg.JobLogsOTLP,
+			JobTimings:                   cfg.JobTimings,
+			NoJobTimings:                 cfg.NoJobTimings,
 			DisabledWarnings:             cfg.DisableWarningsFor,
 			Secrets:                      cfg.Secrets,
 			CheckoutAttempts:             cfg.CheckoutAttempts,

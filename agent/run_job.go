@@ -75,6 +75,7 @@ func (e *missingKeyError) Error() string {
 
 // Run runs the job.
 func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err error) {
+	defer r.removeTimingFile()
 	if r.dockerContextDir != "" {
 		defer func() {
 			if err := os.RemoveAll(r.dockerContextDir); err != nil {
@@ -282,7 +283,8 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 	if r.droppedRemoteMirrorURL != "" {
 		_, _ = fmt.Fprintf(
 			r.jobLogs,
-			"Remote Git mirror is not permitted by --allowed-repositories; using canonical repository: %s\n",
+			"Remote Git mirror is not permitted by --allowed-repositories; using %s: %s\n",
+			r.droppedRemoteMirrorFallback,
 			redact.URLCredentials(r.droppedRemoteMirrorURL),
 		)
 	}
@@ -313,9 +315,32 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 
 	// Kick off log streaming and job status checking when the process starts.
 	wg.Go(func() { r.streamJobLogsAfterProcessStart(cctx) })
-	wg.Go(func() { r.jobCancellationChecker(cctx) })
-
-	exit = r.runJob(cctx)
+	if r.timingFile == nil {
+		wg.Go(func() { r.jobCancellationChecker(cctx, r.process.Done()) })
+		exit = r.runJob(cctx)
+		r.completion.start()
+	} else {
+		// Keep polling for cancellation until the upload ends, independently of log cleanup.
+		r.cancelLock.Lock()
+		if r.cancelled.Load() {
+			r.cancelLock.Unlock()
+			exit = core.ProcessExit{Status: -1, SignalReason: SignalReasonCancel}
+			if r.agentStopping.Load() {
+				exit.SignalReason = SignalReasonAgentStop
+			}
+			return nil
+		}
+		timingCtx, cancelTimings := context.WithCancel(ctx)
+		r.cancelTimings = cancelTimings
+		r.cancelLock.Unlock()
+		r.timings.Go(func() { r.jobCancellationChecker(timingCtx, nil) })
+		exit = r.runJob(cctx)
+		r.completion.start()
+		r.timings.Go(func() {
+			defer cancelTimings()
+			r.uploadTimings(timingCtx)
+		})
+	}
 	if experiments.IsEnabled(ctx, experiments.PostBootstrapHook) {
 		postBootstrapHook, _ = hook.Find(nil, r.conf.AgentConfiguration.HooksPath, "post-bootstrap")
 	}
@@ -560,12 +585,17 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	// Flush the job logs. If the process is never started, then logs from prior to the attempt to
 	// start the process will still be buffered. Also, there may still be logs in the buffer that
 	// were left behind because the uploader goroutine exited before it could flush them.
+	flushStart := time.Now()
 	if err := r.logStreamer.Process(ctx, r.output.ReadAndTruncate()); err != nil {
 		r.agentLogger.Warnf("Log streamer couldn't process final logs: %v", err)
 	}
 
 	// Stop the log streamer. This will block until all the chunks have been uploaded
 	r.logStreamer.Stop()
+	if r.completion != nil {
+		r.completion.logFlush = time.Since(flushStart)
+		r.completion.logFlushOffset = flushStart.Sub(r.completion.startedAt)
+	}
 
 	// Warn about failed chunks
 	if count := r.logStreamer.FailedChunks(); count > 0 {
@@ -622,8 +652,18 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 	jobMetrics.Timing("jobs.duration", finishedAt.Sub(r.startedAt))
 	jobMetrics.Count("jobs.finished", 1)
 
+	// The job token is only valid while the agent owns this job.
+	waitStart := time.Now()
+	r.timings.Wait()
+	if r.completion != nil && r.timingFile != nil {
+		r.completion.wait = new(time.Since(waitStart))
+		r.completion.waitOffset = waitStart.Sub(r.completion.startedAt)
+	}
+	r.removeTimingFile()
+
 	// Finish the build in the Buildkite Agent API
 	// Once we tell the API we're finished it might assign us new work, so make sure everything else is done first.
+	r.conf.Job.CompletionTimings, r.conf.Job.CompletionOffsetsUS = r.completion.report(time.Now())
 	if err := r.client.FinishJob(ctx, r.conf.Job, finishedAt, exit, r.logStreamer.FailedChunks(), ignoreAgentInDispatches); err != nil {
 		r.agentLogger.Errorf("Couldn't mark job as finished: %v", err)
 	}
@@ -761,6 +801,16 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 func (r *JobRunner) Cancel(reason CancelReason) error {
 	r.cancelLock.Lock()
 	defer r.cancelLock.Unlock()
+
+	if r.cancelTimings != nil {
+		select {
+		case <-r.process.Done():
+			// Bootstrap has exited, even if its terminal is still draining.
+			r.cancelTimings()
+			return nil
+		default:
+		}
+	}
 
 	// In case the user clicks "Cancel" in the UI while the agent happens to be
 	// stopping, only go from !stopping -> stopping.

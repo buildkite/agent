@@ -11,6 +11,7 @@ import (
 	"github.com/buildkite/agent/v4/internal/programstatus"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/replacer"
+	"github.com/buildkite/agent/v4/tracetools"
 	"github.com/buildkite/osc7501"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/trace"
@@ -20,15 +21,18 @@ import (
 // span, restoring the enclosing span when a hook or phase returns.
 func (e *Executor) outputSpan(ctx context.Context) func() {
 	restoreLogs := e.otlpLogSpan(ctx)
-	onReport := func(r osc7501.Report) { e.recordProgramStatus(ctx, r) }
 	restoreOutput := func() {}
 	if e.programStatus != nil {
-		restoreOutput = e.programStatus.SetReportHandler(onReport)
+		restoreOutput = e.programStatus.SetReportHandler(func(r osc7501.Report) {
+			e.recordProgramStatus(ctx, r, false)
+		})
 	}
 	var previous func(osc7501.Report)
 	if e.status != nil {
 		previous = e.status.r.OnReport
-		e.status.r.OnReport = onReport
+		e.status.r.OnReport = func(r osc7501.Report) {
+			e.recordProgramStatus(ctx, r, true)
+		}
 	}
 	return func() {
 		restoreOutput()
@@ -39,28 +43,34 @@ func (e *Executor) outputSpan(ctx context.Context) func() {
 	}
 }
 
-func (e *Executor) recordProgramStatus(ctx context.Context, r osc7501.Report) {
+func (e *Executor) recordProgramStatus(ctx context.Context, r osc7501.Report, fromAgent bool) {
+	tracetools.RecordProgramStatus(ctx, r, fromAgent, e.redactText)
 	span := trace.SpanFromContext(ctx)
 	if !span.IsRecording() {
 		return
 	}
-	// Reports reach this callback before the log redactors. Use the current
-	// needles so secrets added by hooks or the Job API are also removed.
-	needles := e.redactors.Needles()
-	var out strings.Builder
-	redactor := replacer.New(&out, needles, redact.Redacted)
-	redactor.AddPrefixes(redact.TokenPrefixes()...)
-	redactValue := func(value string) string {
-		start := out.Len()
-		_, _ = io.WriteString(redactor, value)
-		_ = redactor.Flush() // strings.Builder cannot fail
-		return out.String()[start:]
-	}
+	// Reports reach this callback before the log redactors.
 	span.AddEvent("buildkite.program_status", trace.WithAttributes(
-		attribute.String("buildkite.program_status.id", redactValue(r.ID)),
+		attribute.String("buildkite.program_status.id", e.redactText(r.ID)),
 		attribute.String("buildkite.program_status.state", r.State),
-		attribute.String("buildkite.program_status.message", redactValue(r.Msg)),
+		attribute.String("buildkite.program_status.message", e.redactText(r.Msg)),
 	))
+}
+
+// redactText removes secrets from text that the log redactors can't process,
+// such as the base64 encoded text of a program status report. It uses the
+// current needles, so secrets added by hooks or the Job API are also removed,
+// and anything that looks like a Buildkite token.
+func (e *Executor) redactText(text string) string {
+	if text == "" {
+		return ""
+	}
+	var out strings.Builder
+	redactor := replacer.New(&out, e.redactors.Needles(), redact.Redacted)
+	redactor.AddPrefixes(redact.TokenPrefixes()...)
+	_, _ = io.WriteString(redactor, text)
+	_ = redactor.Flush() // strings.Builder cannot fail
+	return out.String()
 }
 
 // commandStatusID is the record for the step's command. It's left behind
