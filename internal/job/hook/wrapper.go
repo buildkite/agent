@@ -318,6 +318,10 @@ func WriteHookWrapper(
 		tmpl = batchWrapperTmpl
 	case PowershellTemplateType:
 		tmpl = powershellWrapperTmpl
+		// Windows PowerShell reads BOM-less UTF-8 scripts as the system ANSI code page.
+		if _, err := f.WriteString("\uFEFF"); err != nil {
+			return "", err
+		}
 	case PosixShellTemplateType:
 		tmpl = posixShellWrapperTmpl
 	}

@@ -69,6 +69,8 @@ func TestPowershellHookWithSpecialCharactersInTempDir(t *testing.T) {
 		name, shell, tempPath string
 	}{
 		{name: "Windows_PowerShell", tempPath: `$(Set-Content unexpected-command yes)'s [temp] $data`},
+		// U+2011's UTF-8 bytes end in a PowerShell quote under Windows code page 1252.
+		{name: "Windows_PowerShell_UTF8_path", tempPath: `‑$(Set-Content unexpected-command yes) [temp] $data`},
 		{name: "PowerShell_7_left_quote", shell: "pwsh.exe", tempPath: `‘$(Set-Content unexpected-command yes) [temp] $data`},
 		{name: "PowerShell_7_right_quote", shell: "pwsh.exe", tempPath: `’$(Set-Content unexpected-command yes) [temp] $data`},
 		{name: "PowerShell_7_low_quote", shell: "pwsh.exe", tempPath: `‚$(Set-Content unexpected-command yes) [temp] $data`},
@@ -99,14 +101,9 @@ func TestPowershellHookWithSpecialCharactersInTempDir(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			tester.ExpectGlobalHook("command").Once().AndExitWith(0).AndCallFunc(func(c *bintest.Call) {
-				if err := bintest.ExpectEnv(t, c.Env, "WRAPPED_HOOK_RAN=yes"); err != nil {
-					_, _ = fmt.Fprintln(c.Stderr, err)
-					c.Exit(1)
-					return
-				}
-				c.Exit(0)
-			})
+			if err := os.WriteFile(filepath.Join(tester.HooksDir, "command.ps1"), []byte("if ($env:WRAPPED_HOOK_RAN -ne 'yes') { throw 'environment hook did not run' }\n"), 0o700); err != nil {
+				t.Fatal(err)
+			}
 
 			t.Chdir(root)
 			env := []string{"BUILDKITE_COMMAND_EVAL=false", "TMP=" + tempDir, "TEMP=" + tempDir}

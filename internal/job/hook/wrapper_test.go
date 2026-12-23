@@ -1,6 +1,7 @@
 package hook_test
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"os"
@@ -115,6 +116,25 @@ echo "hello world"
 				t.Fatalf("actual.Dump() diff (-got +want):\n%s", diff)
 			}
 		})
+	}
+}
+
+func TestPowerShellWrapperHasUTF8BOM(t *testing.T) {
+	path, err := hook.WriteHookWrapper(hook.PowershellTemplateType, hook.WrapperTemplateInput{
+		AgentBinary:       "agent",
+		BeforeEnvFileName: "\u2011",
+		AfterEnvFileName:  "after",
+		PathToHook:        "hook.ps1",
+	}, t.TempDir(), "wrapper.ps1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	contents, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(contents, []byte{0xef, 0xbb, 0xbf}) {
+		t.Fatal("PowerShell wrapper has no UTF-8 BOM; Windows PowerShell may decode its path as ANSI")
 	}
 }
 
