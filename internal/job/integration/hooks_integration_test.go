@@ -60,6 +60,49 @@ func TestEnvironmentVariablesPassBetweenHooks(t *testing.T) {
 	tester.RunAndCheck(t, "MY_CUSTOM_ENV=1")
 }
 
+func TestPowershellHookWithSpecialCharactersInTempDir(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("Windows PowerShell test")
+	}
+
+	root := t.TempDir()
+	marker := filepath.Join(root, "unexpected-command")
+	tempDir := filepath.Join(root, `$(Set-Content unexpected-command yes)'s [temp] $data`)
+	if err := os.MkdirAll(tempDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tester.Close()
+
+	hookPath := filepath.Join(tester.HooksDir, "environment.ps1")
+	if err := os.WriteFile(hookPath, []byte("$env:WRAPPED_HOOK_RAN = 'yes'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	tester.ExpectGlobalHook("command").Once().AndExitWith(0).AndCallFunc(func(c *bintest.Call) {
+		if err := bintest.ExpectEnv(t, c.Env, "WRAPPED_HOOK_RAN=yes"); err != nil {
+			_, _ = fmt.Fprintln(c.Stderr, err)
+			c.Exit(1)
+			return
+		}
+		c.Exit(0)
+	})
+
+	t.Chdir(root)
+	runErr := tester.Run(t, "BUILDKITE_COMMAND_EVAL=false", "TMP="+tempDir, "TEMP="+tempDir)
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("wrapper evaluated a command in TMP: marker stat error = %v", err)
+	}
+	if runErr != nil {
+		t.Fatalf("bootstrap output:\n%s", tester.Output)
+	}
+	tester.CheckMocks(t)
+}
+
 func TestBootstrapIgnoresJobEnvironmentSelfOverride(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("POSIX shell test")

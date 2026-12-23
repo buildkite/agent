@@ -48,15 +48,15 @@ SET BUILDKITE_HOOK_WORKING_DIR=%CD%
 EXIT %BUILDKITE_HOOK_EXIT_STATUS%`
 
 	powershellWrapper = `$ErrorActionPreference = "STOP"
-{{.AgentBinary}} env dump | Set-Content "{{.BeforeEnvFileName}}"
-. {{.PathToHook}}
+& {{.AgentBinary | quotePowerShell}} env dump | Set-Content -LiteralPath {{.BeforeEnvFileName | quotePowerShell}}
+. {{.PathToHook | quotePowerShell}}
 if ($LASTEXITCODE -eq $null) {
   $Env:BUILDKITE_HOOK_EXIT_STATUS = 0
 } else {
   $Env:BUILDKITE_HOOK_EXIT_STATUS = $LASTEXITCODE
 }
 $Env:BUILDKITE_HOOK_WORKING_DIR = $PWD | Select-Object -ExpandProperty Path
-{{.AgentBinary}} env dump | Set-Content "{{.AfterEnvFileName}}"
+& {{.AgentBinary | quotePowerShell}} env dump | Set-Content -LiteralPath {{.AfterEnvFileName | quotePowerShell}}
 exit $Env:BUILDKITE_HOOK_EXIT_STATUS`
 
 	posixShellWrapper = `{{if .ShebangLine}}{{.ShebangLine}}
@@ -71,7 +71,9 @@ exit $BUILDKITE_HOOK_EXIT_STATUS`
 
 var (
 	batchWrapperTmpl      = template.Must(template.New("batch").Parse(batchWrapper))
-	powershellWrapperTmpl = template.Must(template.New("pwsh").Parse(powershellWrapper))
+	powershellWrapperTmpl = template.Must(template.New("pwsh").Funcs(template.FuncMap{
+		"quotePowerShell": func(s string) string { return "'" + strings.ReplaceAll(s, "'", "''") + "'" },
+	}).Parse(powershellWrapper))
 	posixShellWrapperTmpl = template.Must(template.New("bash").Funcs(template.FuncMap{
 		"quotePosix": func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\\''") + "'" },
 	}).Parse(posixShellWrapper))
