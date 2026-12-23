@@ -1,9 +1,79 @@
 package job
 
 import (
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/buildkite/agent/v4/agent/plugin"
+	"github.com/buildkite/agent/v4/internal/shell"
 )
+
+func TestCachedPluginWithoutGit(t *testing.T) {
+	t.Parallel()
+	sh := shell.NewTestShell(t)
+	sh.Env.Set("PATH", t.TempDir())
+	e := &Executor{shell: sh}
+	e.Phases = []string{"plugin", "command"}
+	e.PluginsPath = t.TempDir()
+	p := &plugin.Plugin{Location: "github.com/example/demo-buildkite-plugin", Version: "v1"}
+	id, err := p.Identifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(e.PluginsPath, id)
+	if err := os.MkdirAll(filepath.Join(dir, "hooks"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	git := func(args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %v: %v: %s", args, err, out)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("init")
+	git("config", "user.name", "Test")
+	git("config", "user.email", "test@example.com")
+	git("remote", "add", "origin", "https://github.com/example/demo-buildkite-plugin")
+	git("commit", "--allow-empty", "-m", "first")
+	commit := git("rev-parse", "HEAD")
+	git("update-ref", "refs/remotes/origin/main", commit)
+	git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main")
+	git("tag", "-a", "v1", "-m", "first release")
+	git("pack-refs", "--all")
+	if _, err := e.checkoutPlugin(t.Context(), p); err != nil {
+		t.Fatalf("reusing plugin in command container: %v", err)
+	}
+	for _, version := range []string{"", commit} {
+		pin := &plugin.Plugin{Location: p.Location, Version: version}
+		if got, err := validatePluginWithoutGit(pin, dir); err != nil || got != commit {
+			t.Errorf("version %q resolved to (%q, %v), want (%q, nil)", version, got, err, commit)
+		}
+	}
+	git("commit", "--allow-empty", "-m", "second")
+	if _, err := e.checkoutPlugin(t.Context(), p); err == nil {
+		t.Fatal("accepted the wrong commit")
+	}
+	git("checkout", "--detach", "v1")
+	git("tag", "-d", "v1")
+	if _, err := e.checkoutPlugin(t.Context(), p); err == nil {
+		t.Fatal("accepted a missing tag")
+	}
+	git("tag", "v1")
+	git("remote", "set-url", "origin", "https://github.com/example/other")
+	if _, err := e.checkoutPlugin(t.Context(), p); err == nil {
+		t.Fatal("accepted the wrong origin")
+	}
+	if _, err := os.Stat(filepath.Join(dir, ".git")); err != nil {
+		t.Fatalf("shared checkout not preserved: %v", err)
+	}
+}
 
 func TestPluginCheckoutRevision(t *testing.T) {
 	t.Parallel()
