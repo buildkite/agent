@@ -62,6 +62,9 @@ func (p *Timestamper) Write(data []byte) (n int, err error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// Without an escape byte or a sequence carried over from the previous
+	// write, only newlines can break a line and the parser stays idle.
+	plain := !p.ansiParser.insideCode() && bytes.IndexByte(data, 0x1b) < 0
 	written := 0
 	for len(data) > 0 {
 		// If the previously written data ended in the middle of an ANSI code,
@@ -97,23 +100,22 @@ func (p *Timestamper) Write(data []byte) (n int, err error) {
 		}
 
 		// Find the next newline or line-break escape sequence.
-		end := lineBreakEnd(data)
-		if end < 0 {
-			// Write all remaining data. The line continues into the next Write
-			// call.
-			_, _ = p.ansiParser.Write(data)
-			n, err := p.out.Write(data)
-			written += n
-			return written, err
+		var end int
+		if plain {
+			end = bytes.IndexByte(data, '\n') + 1
+		} else {
+			end = lineBreakEnd(data)
 		}
-
-		// Write up to (and including) the newline / breaking sequence, ready to
-		// start a new line in the next iteration or Write.
-		chunk := data[:end]
-		_, _ = p.ansiParser.Write(chunk)
+		chunk := data
+		if end > 0 {
+			chunk = data[:end]
+		}
+		if !plain {
+			_, _ = p.ansiParser.Write(chunk)
+		}
 		n, err = p.out.Write(chunk)
 		written += n
-		if err != nil {
+		if err != nil || end <= 0 {
 			return written, err
 		}
 		data = data[end:]
