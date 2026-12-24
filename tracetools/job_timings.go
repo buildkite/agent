@@ -20,6 +20,8 @@ type JobTimingRecorder struct {
 	limits      api.JobTimingInstructions
 	operations  []api.JobTimingOperation
 	dropped     int
+	phaseCount  int
+	phaseStarts map[string]int
 	statusOrder []int // Operation indices in event order, including ties within a microsecond.
 }
 
@@ -50,10 +52,18 @@ func (r *JobTimingRecorder) Report() *api.JobTimingReport {
 		DroppedOperations: r.dropped,
 		Operations:        slices.Clone(r.operations),
 	}
+	remaining := r.limits.MaxOperations - len(report.Operations)
 	for i := range report.Operations {
 		operation := &report.Operations[i]
 		operation.Attributes = maps.Clone(operation.Attributes)
 		operation.ProgramStatus = slices.Clone(operation.ProgramStatus)
+		operation.Phases = slices.Clone(operation.Phases[:min(remaining, len(operation.Phases))])
+		remaining -= len(operation.Phases)
+		for j, phase := range operation.Phases {
+			if index, ok := r.phaseStarts[phase.BookmarkID]; !ok || index != i {
+				operation.Phases[j].BookmarkID = ""
+			}
+		}
 		if operation.DurationUS < 0 {
 			operation.DurationUS = report.DurationUS - operation.OffsetUS
 		}
@@ -68,6 +78,8 @@ func (r *JobTimingRecorder) Report() *api.JobTimingReport {
 		return report
 	}
 
+	// Preserve native operation timings first, measured phases second,
+	// then log links and optional diagnostics.
 	if len(r.statusOrder) > 0 {
 		for _, op := range report.Operations {
 			for i := range op.ProgramStatus {
@@ -97,6 +109,23 @@ func (r *JobTimingRecorder) Report() *api.JobTimingReport {
 		}
 		if fits() {
 			return report
+		}
+	}
+	for _, op := range report.Operations {
+		for i := range op.Phases {
+			op.Phases[i].BookmarkID = ""
+		}
+	}
+	if r.phaseCount > 0 && fits() {
+		return report
+	}
+	for i := range slices.Backward(report.Operations) {
+		op := &report.Operations[i]
+		for len(op.Phases) > 0 {
+			op.Phases = op.Phases[:len(op.Phases)-1]
+			if fits() {
+				return report
+			}
 		}
 	}
 	for len(report.Operations) > 1 {

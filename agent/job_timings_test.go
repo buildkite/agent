@@ -106,6 +106,23 @@ func TestJobTimingFileRequiresPrivateJobClient(t *testing.T) {
 	}
 }
 
+func TestJobTimingFilePhases(t *testing.T) {
+	const body = `{"operations":[{"name":"default command hook","phases":[{"name":"tests"}]},{"name":"post-command"}]}`
+	limits := api.JobTimingInstructions{MaxOperations: 3, MaxSizeBytes: 65536}
+	if readTimingReport(strings.NewReader(body), limits) != nil {
+		t.Error("accepted unrequested phases")
+	}
+	limits.AttributeKeys = []string{"command.phase"}
+	got := readTimingReport(strings.NewReader(body), limits)
+	if got == nil || len(got.Operations[0].Phases) != 1 || got.Operations[0].Phases[0].Name != "tests" {
+		t.Fatalf("lost phase at limit: %+v", got)
+	}
+	limits.MaxOperations = 2
+	if readTimingReport(strings.NewReader(body), limits) != nil {
+		t.Error("ignored phase in operation count")
+	}
+}
+
 func TestJobTimingFileLimits(t *testing.T) {
 	t.Parallel()
 	const report = `{"started_at":"2026-12-06T12:00:00Z","duration_us":100,"dropped_operations":0,"operations":[{"name":"command","parent":null,"offset_us":10,"duration_us":80,"outcome":"success"}]}`
