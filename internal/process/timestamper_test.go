@@ -24,6 +24,8 @@ func BenchmarkTimestamper(b *testing.B) {
 		name string
 		data []byte
 	}{
+		{"Short", []byte("ok\n")},
+		{"Long", bytes.Repeat([]byte("0123456789abcdef"), 256)},
 		{"Plain", bytes.Repeat([]byte("ok  github.com/buildkite/agent/v4/internal/process  0.123s\n"), 5000)},
 		{"NPM", npm},
 		{"Progress", bytes.Repeat([]byte("\x1b[2Kdownloading 45%\r"), 5000)},
@@ -36,6 +38,9 @@ func BenchmarkTimestamper(b *testing.B) {
 			{"32KiB", 32 << 10},
 			{"Whole", len(tc.data)},
 		} {
+			if chunk.name != "Whole" && chunk.size >= len(tc.data) {
+				continue
+			}
 			b.Run(tc.name+"/"+chunk.name, func(b *testing.B) {
 				b.SetBytes(int64(len(tc.data)))
 				b.ReportAllocs()
