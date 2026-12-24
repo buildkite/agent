@@ -3,6 +3,7 @@ package archive
 import (
 	"bytes"
 	"encoding/binary"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -94,7 +95,7 @@ func TestCopyRawFileZip64Offsets(t *testing.T) {
 			dw.SetOffset(destinationOffset)
 			hdr := sr.File[0].FileHeader
 			hdr.Name = "copied"
-			if err := copyRawFile(dw, sr.File[0], hdr); err != nil {
+			if err := copyRawFile(dw, sr.File[0], hdr, make([]byte, 3)); err != nil {
 				t.Fatalf("copyRawFile: %v", err)
 			}
 			if err := dw.Close(); err != nil {
@@ -257,6 +258,34 @@ func TestPathsToMappingsRejectsVolumeRoot(t *testing.T) {
 	}
 	if _, err := PathsToMappings([]string{"/"}, workDir(t)); err == nil {
 		t.Error("expected an error caching the volume/filesystem root")
+	}
+}
+
+func BenchmarkBuildArchive(b *testing.B) {
+	for _, count := range []int{1, 1000, 10000} {
+		b.Run(fmt.Sprintf("%d-files", count), func(b *testing.B) {
+			dir := b.TempDir()
+			target := filepath.Join(dir, "cache")
+			if err := os.Mkdir(target, 0o755); err != nil {
+				b.Fatal(err)
+			}
+			data := bytes.Repeat([]byte("export const value = 42;\n"), 40)
+			for i := range count {
+				if err := os.WriteFile(filepath.Join(target, fmt.Sprintf("%d.js", i)), data, 0o644); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				info, err := BuildArchive(b.Context(), []string{"cache"}, "bench", dir)
+				if err != nil {
+					b.Fatal(err)
+				}
+				if err := os.Remove(info.ArchivePath); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
 	}
 }
 
