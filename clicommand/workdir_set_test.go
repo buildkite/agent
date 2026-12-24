@@ -4,6 +4,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/buildkite/agent/v4/env"
 )
 
 // TestResolveWorkdir is deliberately not parallel: the "relative path" subtest
@@ -72,4 +74,17 @@ func TestResolveWorkdir(t *testing.T) {
 			t.Fatalf("resolveWorkdir(%q) error = nil, want non-nil", file)
 		}
 	})
+}
+
+func TestWorkdirSetInvalidOutputFormat(t *testing.T) {
+	server := setupEnvCommandTest(t, "", env.New())
+
+	cmd := *WorkdirSetCommand
+	err := cmd.Run(t.Context(), []string{"set", "--output-format=invalido", t.TempDir()})
+	if err == nil || err.Error() != `invalid output format "invalido"` {
+		t.Fatalf("workdir set error = %v; want invalid output format error", err)
+	}
+	if wd, pending := server.TakePendingWorkdir(); pending {
+		t.Errorf("pending workdir = %q; want none after invalid output format", wd)
+	}
 }
