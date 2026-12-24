@@ -13,6 +13,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -48,6 +50,27 @@ func TestValidateKeyReference(t *testing.T) {
 	}
 }
 
+func TestTransitSignerRejectsInvalidTokenFile(t *testing.T) {
+	t.Setenv("VAULT_ADDR", "http://127.0.0.1:1")
+	t.Setenv("VAULT_AGENT_ADDR", "")
+	t.Setenv("VAULT_MAX_RETRIES", "0")
+	t.Setenv("VAULT_TOKEN", "environment-token")
+	path := filepath.Join(t.TempDir(), "token")
+	t.Setenv("VAULT_TOKEN_FILE", path)
+	for _, name := range []string{"missing", "blank"} {
+		t.Run(name, func(t *testing.T) {
+			if name == "blank" {
+				if err := os.WriteFile(path, []byte(" \t\r\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := vaultsigner.New(t.Context(), "transit/keys/pipeline@1"); err == nil || !strings.Contains(err.Error(), "VAULT_TOKEN_FILE") {
+				t.Fatalf("New() error = %v, want VAULT_TOKEN_FILE error", err)
+			}
+		})
+	}
+}
+
 func TestTransitSignerVerifiesWithPublicJWKS(t *testing.T) {
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
@@ -61,6 +84,9 @@ func TestTransitSignerVerifiesWithPublicJWKS(t *testing.T) {
 	wrongVersionDigest := sha256.Sum256([]byte("Vault returns a different version"))
 	wrongSignatureDigest := sha256.Sum256([]byte("Vault signs different data"))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Vault-Token") != "file-token" {
+			t.Error("expected the token from VAULT_TOKEN_FILE")
+		}
 		w.Header().Set("Content-Type", "application/json")
 		switch r.Method + " " + r.URL.Path {
 		case "GET /v1/ci/transit/keys/pipeline":
@@ -109,6 +135,11 @@ func TestTransitSignerVerifiesWithPublicJWKS(t *testing.T) {
 	t.Setenv("VAULT_PROXY_ADDR", "")
 	t.Setenv("VAULT_HTTP_PROXY", "")
 	t.Setenv("VAULT_TOKEN", "test-token")
+	path := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(path, []byte(" \tfile-token\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("VAULT_TOKEN_FILE", path)
 	signer, err := vaultsigner.New(t.Context(), "ci/transit/keys/pipeline@3")
 	if err != nil {
 		t.Fatal(err)
