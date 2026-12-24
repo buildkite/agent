@@ -77,6 +77,7 @@ const (
 	ExecutorExec       = "exec"
 	ExecutorKubernetes = "kubernetes"
 	ExecutorDocker     = "docker"
+	ExecutorSmolVM     = "smolvm"
 )
 
 // newJobExecutor returns the executor named by conf.Executor. An empty name
@@ -97,6 +98,15 @@ func newJobExecutor(l logger.Logger, conf JobRunnerConfig) (JobExecutor, error) 
 			logger:                l,
 			containerStartTimeout: conf.KubernetesContainerStartTimeout,
 		}, nil
+	case ExecutorSmolVM:
+		if conf.AgentConfiguration.SmolVMParent == "" {
+			return nil, errors.New("the smolvm executor requires a branchable parent")
+		}
+		// Without a job token createEnvironment falls back to the agent's token.
+		if conf.Job == nil || conf.Job.Token == "" {
+			return nil, errors.New("the smolvm executor requires a job-scoped token")
+		}
+		return smolVMExecutor{parent: conf.AgentConfiguration.SmolVMParent, signal: conf.CancelSignal}, nil
 	case ExecutorDocker:
 		if conf.AgentConfiguration.DockerExecutor == nil {
 			return nil, errors.New("the docker executor was not prepared at agent start")

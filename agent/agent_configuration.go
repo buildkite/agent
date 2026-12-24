@@ -62,6 +62,7 @@ type AgentConfiguration struct {
 	RunInPty                                bool
 	Executor                                string
 	DockerExecutor                          *dockerexec.Executor
+	SmolVMParent                            string
 	KubernetesContainerStartTimeout         time.Duration
 	JobContextDir                           string
 

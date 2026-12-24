@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"regexp"
@@ -176,6 +177,7 @@ type AgentStartConfig struct {
 	NoPTY           bool   `cli:"no-pty"`
 
 	Executor                  string   `cli:"executor"`
+	ExecutorSmolVMParent      string   `cli:"executor-smolvm-parent"`
 	ExecutorDockerImage       string   `cli:"executor-docker-image"`
 	ExecutorDockerMountSocket bool     `cli:"executor-docker-mount-socket"`
 	ExecutorDockerMount       []string `cli:"executor-docker-mount"`
@@ -640,11 +642,16 @@ var AgentStartCommand = &cli.Command{
 		&cli.StringFlag{
 			Name: "executor",
 			Usage: "How to launch each job's bootstrap. One of: exec, which runs --bootstrap-script " +
-				"as a local process, or docker (Linux only; requires --experiment docker-executor). Default: exec",
+				"as a local process, docker (Linux only; requires --experiment docker-executor), or smolvm (Linux only; requires --experiment smolvm-executor). Default: exec",
 			Sources: cli.EnvVars("BUILDKITE_EXECUTOR"),
 			// No Value: leaving it empty lets resolveExecutor tell an unset
 			// executor apart from an explicit one that conflicts with
 			// --kubernetes-exec.
+		},
+		&cli.StringFlag{
+			Name:    "executor-smolvm-parent",
+			Usage:   "Running branchable SmolVM machine containing /usr/local/bin/buildkite-agent. Each job runs in a new branch",
+			Sources: cli.EnvVars("BUILDKITE_EXECUTOR_SMOLVM_PARENT"),
 		},
 		&cli.StringFlag{
 			Name:    "executor-docker-image",
@@ -1060,6 +1067,23 @@ var AgentStartCommand = &cli.Command{
 			return err
 		}
 		cfg.Executor = executor
+		if cfg.Executor == agent.ExecutorSmolVM {
+			switch {
+			case !experiments.IsEnabled(ctx, experiments.SmolVMExecutor):
+				return fmt.Errorf("--executor smolvm requires --experiment %s", experiments.SmolVMExecutor)
+			case runtime.GOOS != "linux":
+				return errors.New("--executor smolvm requires Linux")
+			case cfg.BootstrapScript != "":
+				return errors.New("--bootstrap-script cannot be combined with --executor smolvm")
+			case cfg.ExecutorSmolVMParent == "":
+				return errors.New("--executor smolvm requires --executor-smolvm-parent")
+			}
+			if _, err := exec.LookPath("smolvm"); err != nil {
+				return fmt.Errorf("locating smolvm: %w", err)
+			}
+		} else if cfg.ExecutorSmolVMParent != "" {
+			return errors.New("--executor-smolvm-parent requires --executor smolvm")
+		}
 		if cfg.Executor != agent.ExecutorDocker && (cfg.ExecutorDockerImage != "" || !cfg.ExecutorDockerMountSocket || len(cfg.ExecutorDockerMount) > 0 || len(cfg.ExecutorDockerEnv) > 0 || cfg.ExecutorDockerNetwork != "") {
 			l.Warnf("executor-docker-* settings are ignored because the executor is %s, not docker", cfg.Executor)
 		}
@@ -1121,9 +1145,7 @@ var AgentStartCommand = &cli.Command{
 			cfg.NoPTY = true
 		}
 
-		// Set a useful default for the bootstrap script. The docker executor
-		// does not use one.
-		if cfg.BootstrapScript == "" && cfg.Executor != agent.ExecutorDocker {
+		if cfg.BootstrapScript == "" && cfg.Executor != agent.ExecutorDocker && cfg.Executor != agent.ExecutorSmolVM {
 			exePath, err := os.Executable()
 			if err != nil {
 				return errors.New("unable to find executable path for bootstrap")
@@ -1329,6 +1351,7 @@ var AgentStartCommand = &cli.Command{
 			ArtifactUploadConcurrency:               cfg.ArtifactUploadConcurrency,
 			ObjectAttributes:                        cfg.ObjectAttributes,
 			Executor:                                cfg.Executor,
+			SmolVMParent:                            cfg.ExecutorSmolVMParent,
 			KubernetesContainerStartTimeout:         cfg.KubernetesContainerStartTimeout,
 			JobContextDir:                           cfg.JobContextDir,
 			PingMode:                                cfg.PingMode,
