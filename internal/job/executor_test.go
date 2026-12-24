@@ -418,6 +418,7 @@ func TestRunUnwrappedHookSetsLastHookExitStatus(t *testing.T) {
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			e := newCancelTestExecutor(t)
+			e.shell.Env.Set("PATH", os.Getenv("PATH"))
 			hookPath := filepath.Join(t.TempDir(), "hook")
 			hook := []byte(fmt.Sprintf("#!/usr/bin/env ruby\nexit(%d)\n", test.exitStatus))
 			if err := os.WriteFile(hookPath, hook, 0o755); err != nil {
