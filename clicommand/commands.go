@@ -147,6 +147,7 @@ var BuildkiteAgentCommands = []*cli.Command{
 		},
 	},
 	AgentPauseCommand,
+	PhaseCommand,
 	{
 		Name:     "pipeline",
 		Category: categoryJobCommands,

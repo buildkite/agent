@@ -53,6 +53,7 @@ var commandConfigPairs = []configCommandPair{
 	{Config: MetaDataSetConfig{}, Command: MetaDataSetCommand},
 	{Config: MetaDataSetBatchConfig{}, Command: MetaDataSetBatchCommand},
 	{Config: OIDCTokenConfig{}, Command: OIDCRequestTokenCommand},
+	{Config: struct{}{}, Command: PhaseCommand}, // Positional arguments only.
 	{Config: PipelineUploadConfig{}, Command: PipelineUploadCommand},
 	{Config: RedactorAddConfig{}, Command: RedactorAddCommand},
 	{Config: SecretGetConfig{}, Command: SecretGetCommand},
