@@ -476,15 +476,6 @@ func hasDOSDrivePrefix(gitPath string) bool {
 	return ('A' <= gitPath[0] && gitPath[0] <= 'Z') || ('a' <= gitPath[0] && gitPath[0] <= 'z')
 }
 
-func gitRevParseInWorkingDirectory(ctx context.Context, sh *shell.Shell, workingDirectory string, extraRevParseArgs ...string) (string, error) {
-	gitDirectory := filepath.Join(workingDirectory, ".git")
-
-	revParseArgs := []string{"--git-dir", gitDirectory, "--work-tree", workingDirectory, "rev-parse"}
-	revParseArgs = append(revParseArgs, extraRevParseArgs...)
-
-	return sh.Command("git", revParseArgs...).RunAndCaptureStdout(ctx)
-}
-
 var (
 	hasSchemePattern = regexp.MustCompile("^[^:]+://")
 	// Require at least two non-colon characters before ":" so Windows drive

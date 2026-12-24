@@ -232,7 +232,7 @@ func checksumDigest(patterns []string) (string, error) {
 		return "", fmt.Errorf("cache_key: checksum has no patterns")
 	}
 	if len(patterns) == 1 && !hasGlobMeta(patterns[0]) {
-		return sha256File(patterns[0])
+		return sha256File(patterns[0], nil)
 	}
 
 	seen := make(map[string]struct{})
@@ -308,8 +308,9 @@ func checksumDigest(patterns []string) (string, error) {
 	sort.Strings(paths)
 
 	h := sha256.New()
+	buf := make([]byte, 32*1024)
 	for _, p := range paths {
-		sum, err := sha256File(filepath.FromSlash(p))
+		sum, err := sha256File(filepath.FromSlash(p), buf)
 		if err != nil {
 			return "", err
 		}
@@ -326,7 +327,7 @@ func hasGlobMeta(p string) bool {
 }
 
 // sha256File returns the hex-encoded SHA-256 of the file's contents.
-func sha256File(path string) (string, error) {
+func sha256File(path string, buf []byte) (string, error) {
 	// Stat before opening: a non-regular file has no meaningful contents to hash.
 	info, err := os.Stat(path)
 	if err != nil {
@@ -342,8 +343,13 @@ func sha256File(path string) (string, error) {
 	}
 	defer func() { _ = f.Close() }()
 
+	var src io.Reader = f
+	if buf != nil {
+		// Hide f.WriteTo so io.CopyBuffer uses the shared buffer.
+		src = struct{ io.Reader }{f}
+	}
 	h := sha256.New()
-	if _, err := io.Copy(h, f); err != nil {
+	if _, err := io.CopyBuffer(h, src, buf); err != nil {
 		return "", fmt.Errorf("cache_key: checksum %q: %w", path, err)
 	}
 	return hex.EncodeToString(h.Sum(nil)), nil

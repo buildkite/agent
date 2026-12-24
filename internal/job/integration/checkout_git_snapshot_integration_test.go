@@ -404,14 +404,26 @@ func testGitSnapshots(t *testing.T, flags string) {
 	}
 
 	// The same commit checks out from the snapshot alone and saves nothing.
+	local := "BUILDKITE_AGENT_CACHE_LOCAL_DIR=" + t.TempDir()
 	unreachable(t, repo, func() {
-		tester := runGitSnapshotJob(t, cache, repoURL, first, flags)
+		tester := runGitSnapshotJob(t, cache, repoURL, first, flags, local)
 		if !strings.Contains(tester.Output, "skipping its fetch") {
 			t.Errorf("output does not report skipping the fetch:\n%s", tester.Output)
 		}
 	})
 	if got, want := cache.takeOps(), []string{"restore snapshot"}; !slices.Equal(got, want) {
 		t.Fatalf("snapshot hit operations = %q, want %q", got, want)
+	}
+
+	// A fresh checkout on the warm volume needs neither the blob store nor Git origin.
+	storage := cache.storage
+	cache.storage = t.TempDir()
+	unreachable(t, repo, func() {
+		runGitSnapshotJob(t, cache, repoURL, first, flags, local)
+	})
+	cache.storage = storage
+	if got, want := cache.takeOps(), []string{"restore snapshot"}; !slices.Equal(got, want) {
+		t.Fatalf("local cache hit operations = %q, want %q", got, want)
 	}
 
 	// A new commit misses its patch, fetches, and saves only the patch: the

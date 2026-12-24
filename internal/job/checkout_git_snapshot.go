@@ -157,6 +157,7 @@ func (e *Executor) restoreGitSnapshot(ctx context.Context, checkoutPath string) 
 		cacheConfig: cache.Config{
 			Registry:  e.shell.Env.GetString("BUILDKITE_AGENT_CACHE_REGISTRY", ""),
 			BucketURL: e.shell.Env.GetString("BUILDKITE_AGENT_CACHE_STORE_URL", ""),
+			LocalDir:  e.shell.Env.GetString("BUILDKITE_AGENT_CACHE_LOCAL_DIR", ""),
 		},
 	}
 	started := time.Now()
