@@ -153,13 +153,17 @@ func (a *Downloader) Download(ctx context.Context) error {
 	}
 
 	// Send the artifacts to the workers then signal completion by closing the
-	// channel.
+	// channel. If the context is cancelled first, stop sending, but still wait
+	// for the workers and close errorsCh so no goroutines leak.
+	cancelled := false
+send:
 	for _, artifact := range artifacts {
 		select {
 		case artifactsCh <- artifact:
 			// Artifact being downloaded
 		case <-ctx.Done():
-			return ctx.Err()
+			cancelled = true
+			break send
 		}
 	}
 	close(artifactsCh)
@@ -170,6 +174,10 @@ func (a *Downloader) Download(ctx context.Context) error {
 	// All workers have returned, so all errors have been sent, so close the
 	// error channel.
 	close(errorsCh)
+
+	if cancelled {
+		return ctx.Err()
+	}
 
 	// Read the slice of all errors from the error collector.
 	select {
