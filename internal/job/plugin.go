@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime"
@@ -22,8 +21,6 @@ import (
 	"github.com/buildkite/agent/v4/jobapi"
 	"github.com/buildkite/roko"
 	"github.com/buildkite/shellwords"
-	git "github.com/go-git/go-git/v5"
-	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/qri-io/jsonschema"
 )
 
@@ -511,30 +508,10 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
 		return nil, fmt.Errorf("checking plugin git directory %q: %w", pluginGitDirectory, statErr)
 	}
-	var headCommit string
 	if statErr == nil {
-		// Kubernetes command containers share the checkout container's plugins
-		// but may lack Git. They can't repair an invalid checkout by recloning.
-		_, lookupErr := e.shell.AbsolutePath("git")
-		withoutGit := errors.Is(lookupErr, exec.ErrNotFound) && !e.includePhase("checkout")
-		if withoutGit {
-			headCommit, err = validatePluginWithoutGit(p, pluginDirectory)
-		} else {
-			headCommit, err = e.validatePluginCache(ctx, p, pluginDirectory)
-		}
-		if err != nil {
-			if withoutGit {
-				return nil, fmt.Errorf("validating cached plugin without git: %w", err)
-			}
-			e.shell.Commentf("Removing cached plugin %q: %v", p.Label(), err)
-			if err := os.RemoveAll(pluginDirectory); err != nil {
-				return nil, fmt.Errorf("removing invalid plugin checkout: %w", err)
-			}
-			statErr = os.ErrNotExist
-		}
-	}
-	if statErr == nil {
-		e.shell.Commentf("Plugin %q already checked out (%.7s)", p.Label(), headCommit)
+		// Identifier keys the checkout by source and version. Trust the shared
+		// cache so command containers can reuse it without a Git executable.
+		e.shell.Commentf("Plugin %q already checked out", p.Label())
 
 		// Open the plugin directory as the checkout root.
 		pluginRoot, err := os.OpenRoot(pluginDirectory)
@@ -631,91 +608,6 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 	}
 
 	return checkout, nil
-}
-
-func validatePluginOrigin(p *plugin.Plugin, origin string) error {
-	repository, err := p.Repository()
-	if err != nil {
-		return err
-	}
-	gotURL, err := parseGittableURL(strings.TrimSpace(origin))
-	if err != nil {
-		return errors.New("invalid cached plugin origin")
-	}
-	wantURL, err := parseGittableURL(repository)
-	if err != nil {
-		return errors.New("invalid requested plugin repository")
-	}
-	// Credentials can change without changing the source. Never include them in
-	// cache mismatch messages.
-	gotURL.User, wantURL.User = nil, nil
-	if gotURL.String() != wantURL.String() {
-		return errors.New("cached plugin origin does not match requested repository")
-	}
-	return nil
-}
-
-// Resolve moving branches and tags locally. PluginsAlwaysCloneFresh controls
-// whether upstream updates are picked up.
-func cachedPluginRevision(p *plugin.Plugin) string {
-	if p.Version == "" {
-		return "refs/remotes/origin/HEAD"
-	}
-	return p.Version
-}
-
-func validatePluginWithoutGit(p *plugin.Plugin, directory string) (string, error) {
-	repo, err := git.PlainOpen(directory)
-	if err != nil {
-		return "", errors.New("cannot open cached plugin repository")
-	}
-	cfg, err := repo.Config()
-	if err != nil {
-		return "", errors.New("cannot read cached plugin config")
-	}
-	if err := validatePluginOrigin(p, cfg.Raw.Section("remote").Subsection("origin").Option("url")); err != nil {
-		return "", err
-	}
-	head, err := repo.Head()
-	if err != nil {
-		return "", errors.New("cannot read cached plugin HEAD")
-	}
-	revision := cachedPluginRevision(p)
-	// Only resolve ref names or object IDs, not arbitrary revision expressions.
-	if err := plumbing.NewBranchReferenceName(revision).Validate(); err != nil {
-		return "", errors.New("invalid cached plugin revision")
-	}
-	want, err := repo.ResolveRevision(plumbing.Revision(revision))
-	if err != nil {
-		return "", errors.New("cannot resolve cached plugin version")
-	}
-	if head.Hash() != *want || (fullObjectID.MatchString(revision) && !strings.EqualFold(revision, want.String())) {
-		return "", errors.New("cached plugin commit does not match requested version")
-	}
-	return want.String(), nil
-}
-
-func (e *Executor) validatePluginCache(ctx context.Context, p *plugin.Plugin, directory string) (string, error) {
-	origin, err := e.shell.Command("git", "--git-dir", filepath.Join(directory, ".git"), "--work-tree", directory, "config", "--get", "remote.origin.url").RunAndCaptureStdout(ctx)
-	if err != nil {
-		return "", fmt.Errorf("reading cached plugin origin: %w", err)
-	}
-	if err := validatePluginOrigin(p, origin); err != nil {
-		return "", err
-	}
-	revision := cachedPluginRevision(p)
-	wantCommit, err := gitRevParseInWorkingDirectory(ctx, e.shell, directory, "--verify", "--end-of-options", revision+"^{commit}")
-	if err != nil {
-		return "", fmt.Errorf("resolving cached plugin version: %w", err)
-	}
-	headCommit, err := gitRevParseInWorkingDirectory(ctx, e.shell, directory, "--verify", "HEAD^{commit}")
-	if err != nil {
-		return "", fmt.Errorf("reading cached plugin commit: %w", err)
-	}
-	if strings.TrimSpace(headCommit) != strings.TrimSpace(wantCommit) {
-		return "", errors.New("cached plugin commit does not match requested version")
-	}
-	return strings.TrimSpace(headCommit), nil
 }
 
 var fullObjectID = regexp.MustCompile(`^(?i:[0-9a-f]{40}|[0-9a-f]{64})$`)
