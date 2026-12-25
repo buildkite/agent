@@ -132,6 +132,14 @@ func (w checkoutWorkdir) prepare(
 		repository string,
 		runOpts ...shell.RunCommandOpt,
 	) error {
+		if mirrorDir != "" && w.mirrorMode == "dissociate" {
+			// Git < 2.55.0 fails `git clone --reference <dir> --dissociate` with
+			// "fatal: unable to parse commit" when <dir> has a commit-graph file
+			// (fixed upstream in git/git@3d8e4004c6). Passing -c on the clone
+			// command avoids reading the mirror's commit-graph without persisting
+			// core.commitGraph=false into the checkout's .git/config.
+			gitFlags = append(slices.Clone(gitFlags), "-c", "core.commitGraph=false")
+		}
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
 	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {

@@ -487,6 +487,9 @@ func (a *gitCheckoutAttempt) updateGitSubmodules(ctx context.Context) (retErr er
 
 			submoduleArgs := slices.Clone(args)
 			if mirrorDir != "" {
+				if a.GitMirrorCheckoutMode == "dissociate" {
+					submoduleArgs = append(submoduleArgs, "-c", "core.commitGraph=false")
+				}
 				submoduleArgs = append(submoduleArgs, "submodule", "update", "--init", "--recursive", "--force", "--reference", mirrorDir)
 				if a.GitMirrorCheckoutMode == "dissociate" {
 					submoduleArgs = append(submoduleArgs, "--dissociate")
