@@ -1517,3 +1517,55 @@ func TestCacheIntegration_TransferMetrics(t *testing.T) {
 		restoreResult.Transfer.TransferSpeed,
 		restoreResult.Transfer.Duration)
 }
+
+// restore_mode: if-empty leaves a populated target alone, and restores into an
+// empty one without removing it first.
+func TestCacheIntegration_RestoreModeIfEmpty(t *testing.T) {
+	ctx := t.Context()
+
+	cacheClient, cacheDir, _ := setupTestCache(t, "local_file")
+	if _, err := cacheClient.Save(ctx, "test-cache"); err != nil {
+		t.Fatalf("Save: %v", err)
+	}
+	cacheClient.caches[0].RestoreMode = configuration.RestoreModeIfEmpty
+
+	if err := os.RemoveAll(cacheDir); err != nil {
+		t.Fatalf("RemoveAll: %v", err)
+	}
+	sentinel := filepath.Join(mkdir(t, cacheDir), "in-use")
+	if err := os.WriteFile(sentinel, []byte("another job"), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	result, err := cacheClient.Restore(ctx, "test-cache")
+	if err != nil || result.CacheRestored || !strings.Contains(result.NotRestoredReason, "if-empty") {
+		t.Errorf("Restore into a populated target = %+v, %v; want not restored because of if-empty", result, err)
+	}
+	if _, err := os.Stat(sentinel); err != nil {
+		t.Errorf("populated target was modified: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "large-file-1.bin")); !os.IsNotExist(err) {
+		t.Errorf("populated target was restored into, stat err = %v", err)
+	}
+
+	if err := os.Remove(sentinel); err != nil {
+		t.Fatalf("Remove: %v", err)
+	}
+	before, err := os.Stat(cacheDir)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	result, err = cacheClient.Restore(ctx, "test-cache")
+	if err != nil || !result.CacheRestored {
+		t.Fatalf("Restore into an empty target = %+v, %v; want restored", result, err)
+	}
+	after, err := os.Stat(cacheDir)
+	if err != nil {
+		t.Fatalf("Stat: %v", err)
+	}
+	if !os.SameFile(before, after) {
+		t.Error("empty target was removed and recreated; if-empty must not remove targets")
+	}
+	if _, err := os.Stat(filepath.Join(cacheDir, "nested", "large-file-3.bin")); err != nil {
+		t.Errorf("restored file missing: %v", err)
+	}
+}
