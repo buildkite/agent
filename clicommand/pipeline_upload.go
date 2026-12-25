@@ -897,8 +897,10 @@ func computeGitDiff(l logger.Logger, diffBase string) (changedPaths []string, er
 		// `--name-only`: ensure the names of each changed file are printed
 		// `--no-renames`: list a moved file under both its old and new names
 		// `-z`: separate names with NUL instead of quoting unusual ones
+		// `--no-show-signature`: with log.showSignature set, the signature check
+		// would otherwise be printed in front of the first name
 		// `--pretty='format:'`: only print the names of the files.
-		gitLog, err := exec.Command("git", "log", "--first-parent", "-1", "--name-only", "--no-renames", "-z", "--pretty=format:").Output()
+		gitLog, err := exec.Command("git", "log", "--first-parent", "-1", "--name-only", "--no-renames", "-z", "--no-show-signature", "--pretty=format:").Output()
 		if err != nil {
 			return nil, gitLogError{wrapped: err}
 		}
@@ -945,7 +947,7 @@ type gitLogError struct {
 }
 
 func (e gitLogError) Error() string {
-	return fmt.Sprintf("git log --first-parent -1 --name-only --no-renames -z --pretty=\"format:\": %v", e.wrapped)
+	return fmt.Sprintf("git log --first-parent -1 --name-only --no-renames -z --no-show-signature --pretty=\"format:\": %v", e.wrapped)
 }
 
 func (e gitLogError) Unwrap() error { return e.wrapped }
