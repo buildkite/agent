@@ -690,7 +690,8 @@ func cleanPath(ctx context.Context, dir, workDir string) error {
 		// home, root) — removing it would delete that dir too. By file identity,
 		// so symlinked parents and case variants count, not just an exact match.
 		for _, p := range protectedDirs(workDir) {
-			if pathContains(lstat, p) {
+			resolved, err := filepath.EvalSymlinks(p)
+			if pathContains(lstat, p) || (err == nil && resolved != p && pathContains(lstat, resolved)) {
 				return fmt.Errorf("cleanPath: refusing to remove %q (it is or contains protected directory %q)", clean, p)
 			}
 		}
