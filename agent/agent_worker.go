@@ -298,9 +298,10 @@ func (a *AgentWorker) Start(ctx context.Context, idleMon *idleMonitor) (startErr
 	// affects whether it terminates after the job.)
 	if a.agentConfiguration.AcquireJob != "" {
 		if err := a.AcquireAndRunJob(ctx, a.agentConfiguration.AcquireJob); err != nil {
-			// If the job acquisition was rejected, we can exit with an error
-			// so that supervisor knows that the job was not acquired due to the job being rejected.
-			if errors.Is(err, core.ErrJobAcquisitionRejected) {
+			// If the job acquisition was rejected, or the job stayed locked through
+			// every attempt, we can exit with an error so that supervisor knows that
+			// the job was not acquired, and why.
+			if errors.Is(err, core.ErrJobAcquisitionRejected) || errors.Is(err, core.ErrJobLocked) {
 				return fmt.Errorf("failed to acquire job %q: %w", a.agentConfiguration.AcquireJob, err)
 			}
 
