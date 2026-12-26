@@ -52,6 +52,25 @@ func BenchmarkTimestamper(b *testing.B) {
 	}
 }
 
+func TestPerWriteTimestamper(t *testing.T) {
+	t.Parallel()
+
+	var out bytes.Buffer
+	calls := 0
+	w := process.NewPerWriteTimestamper(&out, func(time.Time) string {
+		calls++
+		return fmt.Sprintf("#%d: ", calls)
+	}, time.Hour)
+	for _, s := range []string{"a\nb\x1b[2Kc", "d", "\ne\nf"} {
+		if n, err := w.Write([]byte(s)); err != nil || n != len(s) {
+			t.Fatalf("Write(%q) = %d, %v", s, n, err)
+		}
+	}
+	if want := "#1: a\n#1: b\x1b[2K#1: cd\n#2: e\n#2: f"; out.String() != want {
+		t.Errorf("got %q, want %q", out.String(), want)
+	}
+}
+
 func TestTimestamper(t *testing.T) {
 	t.Parallel()
 

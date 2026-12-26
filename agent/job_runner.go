@@ -337,7 +337,7 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	// processWriter -> timestamper -> outputWriter
 
 	// If we have ansi-timestamps, we can skip line timestamps
-	prefixer := process.NewTimestamper(outputWriter, core.BKTimestamp, 1*time.Second)
+	prefixer := process.NewPerWriteTimestamper(outputWriter, core.BKTimestamp, 1*time.Second)
 	allWriters = append(allWriters, prefixer)
 
 	if conf.AgentConfiguration.WriteJobLogsToStdout {
