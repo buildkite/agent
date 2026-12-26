@@ -15,39 +15,6 @@ import (
 	"github.com/google/go-cmp/cmp"
 )
 
-func BenchmarkBufferedTimestamper(b *testing.B) {
-	npm, err := os.ReadFile("fixtures/npm.sh.raw")
-	if err != nil {
-		b.Fatal(err)
-	}
-	line := []byte("ok  github.com/buildkite/agent/v4/internal/process  0.123s\n")
-	for _, tc := range []struct {
-		name string
-		data []byte
-	}{
-		{"Single", line},
-		{"Plain", bytes.Repeat(line, 5000)},
-		{"NPM", npm},
-		{"Progress", bytes.Repeat([]byte("\x1b[2Kdownloading 45%\r"), 5000)},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			out := &process.Buffer{}
-			w := process.NewPerWriteTimestamper(out, core.BKTimestamp, time.Second)
-			b.ReportAllocs()
-			for b.Loop() {
-				for data := range slices.Chunk(tc.data, 4<<10) {
-					if n, err := w.Write(data); err != nil || n != len(data) {
-						b.Fatalf("Write = %d, %v; want %d, nil", n, err, len(data))
-					}
-				}
-				if len(out.ReadAndTruncate()) < len(tc.data) {
-					b.Fatal("incomplete output")
-				}
-			}
-		})
-	}
-}
-
 func BenchmarkTimestamper(b *testing.B) {
 	npm, err := os.ReadFile("fixtures/npm.sh.raw")
 	if err != nil {
@@ -73,7 +40,7 @@ func BenchmarkTimestamper(b *testing.B) {
 				b.SetBytes(int64(len(tc.data)))
 				b.ReportAllocs()
 				for b.Loop() {
-					w := process.NewPerWriteTimestamper(io.Discard, core.BKTimestamp, time.Second)
+					w := process.NewTimestamper(io.Discard, core.BKTimestamp, time.Second)
 					for data := range slices.Chunk(tc.data, chunk.size) {
 						if n, err := w.Write(data); err != nil || n != len(data) {
 							b.Fatalf("Write = %d, %v; want %d, nil", n, err, len(data))
