@@ -702,6 +702,71 @@ func TestGitFetchClassifiesRemoteMissingObjectWithoutRetrying(t *testing.T) {
 	}
 }
 
+func TestGitFetchClassifiesErrorsWhenGitTranslatesMessages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("test git shim is POSIX-only")
+	}
+
+	tests := []struct {
+		name       string
+		english    string
+		translated string
+		exit       int
+		want       int
+	}{
+		{
+			name:       "missing remote ref",
+			english:    "fatal: couldn't find remote ref abc1234",
+			translated: "Schwerwiegend: Konnte Remote-Referenz abc1234 nicht finden.",
+			exit:       128,
+			want:       gitErrorFetchBadReference,
+		},
+		{
+			name:       "unadvertised object",
+			english:    "error: Server does not allow request for unadvertised object " + strings.Repeat("a", 40),
+			translated: "Fehler: Der Server lehnt Anfrage nach nicht angebotenem Objekt " + strings.Repeat("a", 40) + " ab.",
+			exit:       1,
+			want:       gitErrorFetchRefNotOnRemote,
+		},
+		{
+			name:       "bad object",
+			english:    "fatal: bad object refs/heads/main",
+			translated: "Schwerwiegend: bad object refs/heads/main",
+			exit:       1,
+			want:       gitErrorFetchBadObject,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			sh := shell.NewTestShell(t)
+			binDir := t.TempDir()
+			// Like git, the shim prints English only in the C locale.
+			script := "#!/bin/sh\nif [ \"$LC_ALL\" = C ]; then msg=$ENGLISH; else msg=$TRANSLATED; fi\nprintf '%s\\n' \"$msg\" >&2\nexit \"$FETCH_EXIT\"\n"
+			if err := os.WriteFile(filepath.Join(binDir, "git"), []byte(script), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			sh.Env.Set("PATH", binDir)
+			sh.Env.Set("ENGLISH", tc.english)
+			sh.Env.Set("TRANSLATED", tc.translated)
+			sh.Env.Set("FETCH_EXIT", fmt.Sprint(tc.exit))
+
+			err := gitFetch(t.Context(), gitFetchArgs{
+				Shell:      sh,
+				Repository: "origin",
+				RefSpecs:   []string{"abc1234"},
+			})
+			var gitErr *gitError
+			if !errors.As(err, &gitErr) {
+				t.Fatalf("gitFetch() error = %v, want *gitError", err)
+			}
+			if gitErr.Type != tc.want {
+				t.Errorf("gitFetch() error type = %d, want %d", gitErr.Type, tc.want)
+			}
+		})
+	}
+}
+
 func TestHasGitCommit(t *testing.T) {
 	t.Parallel()
 

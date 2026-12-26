@@ -224,7 +224,6 @@ type gitFetchArgs struct {
 	Retry         bool         // Whether to retry the fetch on certain errors
 	RefSpecs      []string     // Refspecs to fetch, word-split like a shell would
 	HidePrompt    bool         // Never log argv, including in shell debug mode
-	CLocale       bool         // Run git with LC_ALL=C, so errors match its English text
 
 	// LiteralRefSpecs are refspecs passed to git exactly as given, one argument
 	// each. RefSpecs is word-split because it carries operator-supplied strings
@@ -308,16 +307,13 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 		if args.HidePrompt {
 			runOpts = append(runOpts, shell.AlwaysHidePrompt())
 		}
-		extraEnv := args.ExtraEnv
-		if args.CLocale {
-			extraEnv = env.FromSlice([]string{"LC_ALL=C"})
-			if args.ExtraEnv != nil {
-				extraEnv.Merge(args.ExtraEnv)
-			}
+		// Callers decide how to recover from the error type below, which is
+		// found by matching git's English error text, so stop git translating it.
+		extraEnv := env.FromSlice([]string{"LC_ALL=C"})
+		if args.ExtraEnv != nil {
+			extraEnv.Merge(args.ExtraEnv)
 		}
-		if extraEnv != nil {
-			runOpts = append(runOpts, shell.WithExtraEnv(extraEnv))
-		}
+		runOpts = append(runOpts, shell.WithExtraEnv(extraEnv))
 		if err := args.Shell.Command("git", commandArgs...).Run(ctx, runOpts...); err != nil {
 			// "fatal: [Cc]ouldn't find remote ref" happens when the remote ref does not exist (e.g. a branch that was deleted)
 			// Sometimes we want to wait for the remote ref to be created (eg in the case of the PR HEAD ref `refs/pulls/123/head
