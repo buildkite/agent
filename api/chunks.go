@@ -4,6 +4,8 @@ import (
 	"bytes"
 	"context"
 	"fmt"
+	"io"
+	"sync"
 
 	"github.com/klauspost/compress/gzip"
 )
@@ -17,18 +19,26 @@ type Chunk struct {
 	CompressedBytes uint64
 }
 
+var chunkGzipWriters = sync.Pool{
+	New: func() any { return gzip.NewWriter(io.Discard) },
+}
+
 // Uploads the chunk to the Buildkite Agent API. This request sends the
 // compressed log directly as a request body.
 func (c *Client) UploadChunk(ctx context.Context, jobId string, chunk *Chunk) (*Response, error) {
 	// Create a compressed buffer of the log content
 	body := &bytes.Buffer{}
-	gzipper := gzip.NewWriter(body)
+	gzipper := chunkGzipWriters.Get().(*gzip.Writer)
+	gzipper.Reset(body)
 	if _, err := gzipper.Write(chunk.Data); err != nil {
 		return nil, err
 	}
 	if err := gzipper.Close(); err != nil {
 		return nil, err
 	}
+	// Release the compressor before the HTTP request without retaining its body.
+	gzipper.Reset(io.Discard)
+	chunkGzipWriters.Put(gzipper)
 	chunk.CompressedBytes = uint64(body.Len())
 
 	// Pass most params as query
