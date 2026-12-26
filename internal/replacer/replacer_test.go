@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"fmt"
 	"io"
-	"os"
 	"regexp"
 	"slices"
 	"strings"
@@ -680,38 +679,6 @@ func TestReplacerAddPrefixesPanicsOnInvalid(t *testing.T) {
 				}
 			}()
 			replacer.New(io.Discard, nil, redact.Redacted).AddPrefixes(test.prefix)
-		})
-	}
-}
-
-func BenchmarkReplacerJobLog(b *testing.B) {
-	npm, err := os.ReadFile("../process/fixtures/npm.sh.raw")
-	if err != nil {
-		b.Fatal(err)
-	}
-	for _, tc := range []struct {
-		name string
-		data []byte
-	}{
-		{"Short", []byte("ok\n")},
-		{"Plain", bytes.Repeat([]byte("ok  github.com/buildkite/agent/v4/internal/process  0.123s\n"), 5000)},
-		{"NPM", npm},
-		{"Dense", bytes.Repeat([]byte("example-value\n"), 256)},
-	} {
-		b.Run(tc.name, func(b *testing.B) {
-			r := replacer.New(io.Discard, []string{"example-value", "other-value"}, redact.Redacted)
-			r.AddPrefixes(redact.TokenPrefixes()...)
-			b.SetBytes(int64(len(tc.data)))
-			for b.Loop() {
-				for chunk := range slices.Chunk(tc.data, 4096) {
-					if n, err := r.Write(chunk); err != nil || n != len(chunk) {
-						b.Fatalf("Write = %d, %v", n, err)
-					}
-				}
-			}
-			if err := r.Flush(); err != nil {
-				b.Fatal(err)
-			}
 		})
 	}
 }
