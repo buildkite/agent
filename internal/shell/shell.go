@@ -14,6 +14,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"runtime"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"syscall"
@@ -454,12 +455,7 @@ func (c Command) Run(ctx context.Context, opts ...RunCommandOpt) error {
 		return err
 	}
 
-	// Merge in any extra env vars.
-	if cfg.extraEnv != nil {
-		environ := env.FromSlice(cmdCfg.Env)
-		environ.Merge(cfg.extraEnv)
-		cmdCfg.Env = environ.ToSlice()
-	}
+	cmdCfg.Env = c.shell.commandEnv(ctx, cfg.extraEnv)
 
 	// By default, PTY and stdout are whatever the shell is configured with.
 	pty := c.shell.pty
@@ -576,9 +572,46 @@ func WithDone(done chan struct{}) RunCommandOpt {
 // ones were observed.
 func WithStringSearch(m map[string]bool) RunCommandOpt { return func(c *runConfig) { c.smells = m } }
 
+// commandEnv builds a private environment so overrides never leak into the
+// next command. Serialize and sort only after applying all overrides.
+func (s *Shell) commandEnv(ctx context.Context, extra *env.Environment) []string {
+	environ := mergeCommandEnv(make(map[string]string, s.Env.Length()+1), s.Env)
+	environ["PWD"] = s.wd
+	if extra != nil {
+		environ = mergeCommandEnv(environ, extra)
+	}
+	s.injectTraceCtx(ctx, environ)
+	return sortedEnv(environ)
+}
+
+func sortedEnv(environ map[string]string) []string {
+	out := make([]string, 0, len(environ))
+	for k, v := range environ {
+		out = append(out, k+"="+v)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func mergeCommandEnv(environ map[string]string, src *env.Environment) map[string]string {
+	// Preserve the old sorted name=value round trip for names that don't
+	// survive serialization (empty names are dropped, '=' splits a name).
+	normalize := false
+	for _, pair := range src.DumpPairs() {
+		environ[pair.Name] = pair.Value
+		if pair.Name == "" || strings.Contains(pair.Name, "=") {
+			normalize = true
+		}
+	}
+	if normalize {
+		return env.FromSlice(sortedEnv(environ)).Dump()
+	}
+	return environ
+}
+
 // injectTraceCtx adds tracing information to the given env vars to support
 // distributed tracing across jobs/builds.
-func (s *Shell) injectTraceCtx(ctx context.Context, env *env.Environment) {
+func (s *Shell) injectTraceCtx(ctx context.Context, environ map[string]string) {
 	// OpenTelemetry path (for OpenTelemetry backend)
 	if span := trace.SpanFromContext(ctx); span.SpanContext().IsValid() {
 		carrier := propagation.MapCarrier{}
@@ -593,7 +626,7 @@ func (s *Shell) injectTraceCtx(ctx context.Context, env *env.Environment) {
 		// We shall see how community responds to this.
 		for k, v := range carrier {
 			envKey := strings.ToUpper(strings.ReplaceAll(k, "-", "_"))
-			env.Set(envKey, v)
+			environ[envKey] = v
 		}
 	}
 }
@@ -610,7 +643,6 @@ func (s *Shell) buildCommand(name string, arg ...string) (process.Config, error)
 	return process.Config{
 		Path:              absPath,
 		Args:              arg,
-		Env:               append(s.Env.ToSlice(), "PWD="+s.wd),
 		Stdin:             s.stdin,
 		Dir:               s.wd,
 		InterruptSignal:   s.interruptSignal,
@@ -629,11 +661,6 @@ func (s *Shell) buildCommand(name string, arg ...string) (process.Config, error)
 //
 // Note that if pty = true, only the stdout writer will be used.
 func (s *Shell) executeCommand(ctx context.Context, cmdCfg process.Config, stdout, stderr io.Writer, pty bool, teeOutput io.Writer) error {
-	// Combine the two slices of env, let the latter overwrite the former
-	tracedEnv := env.FromSlice(cmdCfg.Env)
-	s.injectTraceCtx(ctx, tracedEnv)
-	cmdCfg.Env = tracedEnv.ToSlice()
-
 	if s.debug {
 		t := time.Now()
 		defer func() {
