@@ -186,6 +186,20 @@ func (e *Executor) restoreGitSnapshot(ctx context.Context, checkoutPath string) 
 		e.shell.Commentf("Commit %s is in the Git snapshot; skipping its fetch", e.Commit)
 		e.GitSkipFetchExistingCommits = true
 	}
+
+	// A fetch with --tags but no --force refuses to move a tag, so a restored
+	// tag that moved upstream would fail every checkout attempt. When that
+	// fetch will run, it refills every tag from origin anyway, so drop the
+	// restored ones and the checkout gets the tags a fresh clone would. When
+	// the fetch is skipped (see fetchSource), keep them, as a clone has them.
+	// After a miss there is no .git, and the checkout clones.
+	fetchSkipped := e.GitSkipFetchExistingCommits && e.Commit != "HEAD" &&
+		hasGitCommit(ctx, e.shell, filepath.Join(checkoutPath, ".git"), e.Commit)
+	if s.createdAt > 0 && !fetchSkipped && gitFetchFlagsFetchAllTags(e.GitFetchFlags) {
+		if err := s.dropTags(restoreCtx, checkoutPath); err != nil {
+			e.shell.Warningf("Couldn't remove the Git snapshot's tags before fetching all tags: %v", redactGitSnapshotError(err))
+		}
+	}
 	return nil
 }
 
@@ -258,6 +272,54 @@ func gitShortFlagsSetConfig(arg string) bool {
 		}
 	}
 	return false
+}
+
+// gitFetchFlagsFetchAllTags reports whether the job's Git fetch flags fetch
+// every tag (--tags, -t) without overwriting existing ones (--force, -f). The
+// last of --tags and --no-tags (-n) wins, as does the last of --force and
+// --no-force. It accepts Git's abbreviated long options and bundles of short
+// options such as -vt, where options after one that takes a value, such as -j
+// or -o, are that option's value. Flags that can't be parsed fail the checkout
+// anyway, so they report false.
+func gitFetchFlagsFetchAllTags(fetchFlags string) bool {
+	args, err := shellwords.Split(fetchFlags)
+	if err != nil {
+		return false
+	}
+	tags, force := false, false
+	for _, arg := range args {
+		switch {
+		case arg == "--":
+			return tags && !force
+		case strings.HasPrefix(arg, "--"):
+			// Abbreviations must be long enough to be unambiguous to Git.
+			switch {
+			case strings.HasPrefix(arg, "--t") && strings.HasPrefix("--tags", arg):
+				tags = true
+			case strings.HasPrefix(arg, "--no-ta") && strings.HasPrefix("--no-tags", arg):
+				tags = false
+			case strings.HasPrefix(arg, "--fo") && strings.HasPrefix("--force", arg):
+				force = true
+			case strings.HasPrefix(arg, "--no-fo") && strings.HasPrefix("--no-force", arg):
+				force = false
+			}
+		case strings.HasPrefix(arg, "-"):
+		short:
+			for _, c := range arg[1:] {
+				switch c {
+				case 't':
+					tags = true
+				case 'n':
+					tags = false
+				case 'f':
+					force = true
+				case 'j', 'o':
+					break short
+				}
+			}
+		}
+	}
+	return tags && !force
 }
 
 // kind names the snapshot's clone filter, with "full" for a full clone.
@@ -395,16 +457,28 @@ func (s *gitSnapshot) restoreSnapshot(ctx context.Context, repo string) error {
 // one in a branch-name build, and replacement refs would redirect Git's reads
 // of the checked-out commit.
 func (s *gitSnapshot) pruneRefs(ctx context.Context, repo string) error {
+	return s.deleteRefs(ctx, repo, func(ref string) bool {
+		return ref == "refs/heads/buildkite-snapshot" ||
+			strings.HasPrefix(ref, "refs/remotes/origin/") || strings.HasPrefix(ref, "refs/tags/")
+	})
+}
+
+// dropTags deletes every tag in repo.
+func (s *gitSnapshot) dropTags(ctx context.Context, repo string) error {
+	return s.deleteRefs(ctx, repo, func(ref string) bool {
+		return !strings.HasPrefix(ref, "refs/tags/")
+	})
+}
+
+// deleteRefs deletes every ref in repo that keep rejects.
+func (s *gitSnapshot) deleteRefs(ctx context.Context, repo string, keep func(ref string) bool) error {
 	refs, err := s.git(ctx, repo, "for-each-ref", "--format=%(refname)")
 	if err != nil {
 		return err
 	}
 	var deletes strings.Builder
 	for ref := range strings.SplitSeq(refs, "\n") {
-		switch {
-		case ref == "", ref == "refs/heads/buildkite-snapshot",
-			strings.HasPrefix(ref, "refs/remotes/origin/"), strings.HasPrefix(ref, "refs/tags/"):
-		default:
+		if ref != "" && !keep(ref) {
 			fmt.Fprintf(&deletes, "delete %s\n", ref)
 		}
 	}

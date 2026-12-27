@@ -757,3 +757,84 @@ func TestGitSnapshotsCacheErrorsDoNotFailCheckout(t *testing.T) {
 		t.Errorf("output does not warn about the failed save:\n%s", tester.Output)
 	}
 }
+
+// A restored snapshot keeps its tags, but a fetch with --tags and no --force
+// refuses to move one. A tag that moved upstream since the snapshot was saved
+// must not fail the checkout of a job that fetches with --tags, and a job
+// that skips its fetch keeps the snapshot's tags.
+func TestGitSnapshotsMovedTag(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Git snapshots are only enabled on Linux hosted agents")
+	}
+	t.Parallel()
+
+	repo, err := createTestGitRespository()
+	if err != nil {
+		t.Fatalf("createTestGitRespository() error = %v", err)
+	}
+	t.Cleanup(repo.Close)
+	if _, err := repo.Execute("config", "uploadpack.allowAnySHA1InWant", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.ExecuteAll([][]string{{"tag", "v0"}, {"tag", "v1"}}); err != nil {
+		t.Fatal(err)
+	}
+	repoURL := "file://" + repo.Path
+	first := gitOutput(t, repo.Path, "rev-parse", "HEAD")
+	cache := newFakeGitSnapshotCache(t)
+	flags := "BUILDKITE_GIT_FETCH_FLAGS=-v --prune --tags"
+
+	runGitSnapshotJob(t, cache, repoURL, first, flags)
+	if got, want := cache.takeOps(), []string{"restore snapshot", "save snapshot"}; !slices.Equal(got, want) {
+		t.Fatalf("cold cache operations = %q, want %q", got, want)
+	}
+
+	// The same commit is in the snapshot, so the job skips its fetch, and the
+	// snapshot's tags are all the tags it gets.
+	unreachable(t, repo, func() {
+		tester := runGitSnapshotJob(t, cache, repoURL, first, flags)
+		if got, want := gitOutput(t, tester.CheckoutDir(), "tag", "-l"), "v0\nv1"; got != want {
+			t.Errorf("tags in a checkout that skipped its fetch = %q, want %q", got, want)
+		}
+	})
+	if got, want := cache.takeOps(), []string{"restore snapshot"}; !slices.Equal(got, want) {
+		t.Fatalf("snapshot hit operations = %q, want %q", got, want)
+	}
+
+	if err := os.WriteFile(filepath.Join(repo.Path, "snapshot.txt"), []byte("new commit\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Add("snapshot.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := repo.Commit("Second commit"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := repo.Execute("tag", "-f", "v1"); err != nil {
+		t.Fatal(err)
+	}
+	second := gitOutput(t, repo.Path, "rev-parse", "HEAD")
+
+	tester := runGitSnapshotJob(t, cache, repoURL, second, flags)
+	if got, want := cache.takeOps(), []string{"restore snapshot", "restore patch", "save patch"}; !slices.Equal(got, want) {
+		t.Errorf("restored job cache operations = %q, want %q", got, want)
+	}
+	if got := gitOutput(t, tester.CheckoutDir(), "rev-parse", "v1^{commit}"); got != second {
+		t.Errorf("v1 in the checkout is at %q, want the moved tag's commit %q", got, second)
+	}
+	if got := gitOutput(t, tester.CheckoutDir(), "rev-parse", "v0^{commit}"); got != first {
+		t.Errorf("v0 in the checkout is at %q, want %q", got, first)
+	}
+
+	// Without --tags the job never fetches tags (here it applies the patch
+	// and doesn't fetch at all), so it keeps the snapshot's tags.
+	unreachable(t, repo, func() {
+		tester := runGitSnapshotJob(t, cache, repoURL, second)
+		if got := gitOutput(t, tester.CheckoutDir(), "rev-parse", "v0^{commit}"); got != first {
+			t.Errorf("v0 in a checkout without --tags is at %q, want the snapshot's %q", got, first)
+		}
+	})
+	if got, want := cache.takeOps(), []string{"restore snapshot", "restore patch"}; !slices.Equal(got, want) {
+		t.Errorf("patch hit operations = %q, want %q", got, want)
+	}
+}
