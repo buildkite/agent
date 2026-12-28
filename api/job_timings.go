@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -60,6 +61,13 @@ func (r *JobTimingReport) Fits(limits JobTimingInstructions) bool {
 	if len(r.Operations) == 0 || len(r.Operations) > limits.MaxOperations {
 		return false
 	}
+	count := len(r.Operations)
+	for _, op := range r.Operations {
+		count += len(op.Phases)
+	}
+	if count > limits.MaxOperations || (count > len(r.Operations) && !slices.Contains(limits.AttributeKeys, "command.phase")) {
+		return false
+	}
 	body, err := json.Marshal(r)
 	// The API client's JSON encoder appends a newline.
 	return err == nil && len(body)+1 <= limits.MaxSizeBytes
@@ -75,6 +83,16 @@ type JobTimingOperation struct {
 	Hook          *JobTimingHook    `json:"hook,omitempty"`
 	Attributes    map[string]any    `json:"attributes,omitempty"`
 	ProgramStatus []JobTimingStatus `json:"program_status,omitempty"`
+	Phases        []CommandPhase    `json:"phases,omitempty"`
+}
+
+// CommandPhase describes one completed command relative to the bootstrap start.
+type CommandPhase struct {
+	Name       string `json:"name"`
+	OffsetUS   int64  `json:"offset_us"`
+	DurationUS int64  `json:"duration_us"`
+	Outcome    string `json:"outcome"`
+	BookmarkID string `json:"bookmark_id,omitempty"`
 }
 
 // JobTimingStatus locates a program status change relative to the report start.

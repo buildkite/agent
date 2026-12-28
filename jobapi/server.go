@@ -75,6 +75,7 @@ type Server struct {
 	// promiseFailures coalesces concurrent and repeated promise-failure calls.
 	promiseFailures     *promiseFailureCoordinator
 	reportCapturedError CapturedErrorReporter
+	recordPhase         PhaseReporter
 
 	token   string
 	sockSvr *socket.Server
