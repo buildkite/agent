@@ -535,3 +535,43 @@ func waitUntilReady(t *testing.T, p *process.Process, stdoutr *io.PipeReader) {
 		t.Fatalf("io.ReadFull(stdoutr, buf) read %q, want %q", got, wantReady)
 	}
 }
+
+func TestProcessKilledSoonWhenGracePeriodExpired(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancelCause(t.Context())
+	defer cancel(nil)
+
+	stdoutr, stdoutw := io.Pipe()
+
+	p := process.New(logger.Discard, process.Config{
+		Path:              os.Args[0],
+		Env:               []string{"TEST_MAIN=tester-slow-handler"},
+		Stdout:            stdoutw,
+		SignalGracePeriod: time.Hour,
+	})
+
+	go func() {
+		defer func() { _ = stdoutw.Close() }()
+		if err := p.Run(ctx); err != nil {
+			t.Errorf("p.Run(ctx) = %v", err)
+		}
+	}()
+
+	waitUntilReady(t, p, stdoutr)
+
+	cancel(process.ErrGracePeriodExpired)
+
+	// wait until stdout is closed
+	if _, err := io.ReadAll(stdoutr); err != nil {
+		t.Errorf("error reading stdout: %s", err)
+	}
+	<-p.Done()
+
+	// The handler exits cleanly if it isn't killed first.
+	if got := p.WaitStatus().ExitStatus(); got == 0 {
+		t.Errorf("p.WaitStatus().ExitStatus() = %d, want non-zero", got)
+	}
+
+	assertProcessDoesntExist(t, p)
+}

@@ -11,6 +11,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/buildkite/agent/v4/agent"
 	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/process"
 	"github.com/buildkite/agent/v4/kubernetes"
@@ -257,7 +258,7 @@ var KubernetesBootstrapCommand = &cli.Command{
 			PTY:               runInPTY,
 			Nice:              5, // Lower priority for bootstrap subprocess so kubernetes-bootstrap's StatusLoop stays responsive
 			InterruptSignal:   cancelSignal,
-			SignalGracePeriod: cancelSignalTimeout,
+			SignalGracePeriod: agent.BootstrapGracePeriod(cancelSignalTimeout, cancelCleanupTimeout),
 		})
 
 		// We aren't expecting the user to Ctrl-C the process (we're in k8s),

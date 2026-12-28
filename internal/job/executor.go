@@ -20,6 +20,7 @@ import (
 	"strings"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/buildkite/agent/v4/agent/plugin"
 	"github.com/buildkite/agent/v4/api"
@@ -96,6 +97,9 @@ type Executor struct {
 	cancelMu  sync.Mutex
 	cancelCh  chan struct{}
 	cancelled bool
+
+	// cancelledAt is when Cancel was called. It is guarded by cancelMu.
+	cancelledAt time.Time
 
 	// redactors for the job logs. The will be populated with values both from environment variable and through the Job API.
 	// In order for the latter to happen, a reference is passed into the the Job API server as well
@@ -224,7 +228,7 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 
 	// Listen for cancellation. Once ctx is cancelled, some tasks can run
 	// afterwards during the signal grace period. These use graceCtx.
-	graceCtx, graceCancel := WithGracePeriod(ctx, e.SignalGracePeriod)
+	graceCtx, graceCancel := WithGracePeriod(ctx, e.remainingGracePeriod)
 	defer graceCancel()
 	go func() {
 		<-e.cancelCh
@@ -486,8 +490,22 @@ func (e *Executor) Cancel() error {
 			e.shell.Env.Set("BUILDKITE_JOB_TIMED_OUT", "true")
 		}
 	}
+	e.cancelledAt = time.Now()
 	close(e.cancelCh)
 	return nil
+}
+
+// remainingGracePeriod returns how much of the signal grace period is left. All
+// work that runs after a cancellation shares one grace period, which starts
+// when the job is cancelled.
+func (e *Executor) remainingGracePeriod() time.Duration {
+	e.cancelMu.Lock()
+	defer e.cancelMu.Unlock()
+
+	if e.cancelledAt.IsZero() {
+		return e.SignalGracePeriod
+	}
+	return e.SignalGracePeriod - time.Since(e.cancelledAt)
 }
 
 const (
@@ -1395,7 +1413,7 @@ func (e *Executor) CommandPhase(ctx context.Context) (hookErr, commandErr error)
 		}
 		// Because post-command hooks are often used for post-job cleanup, they
 		// can run during the grace period.
-		graceCtx, cancel := WithGracePeriod(ctx, e.SignalGracePeriod)
+		graceCtx, cancel := WithGracePeriod(ctx, e.remainingGracePeriod)
 		defer cancel()
 		hookErr = e.runPostCommandHooks(graceCtx)
 	}()

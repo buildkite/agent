@@ -84,6 +84,15 @@ func ParseSignal(sig string) (Signal, error) {
 	return s, nil
 }
 
+// ErrGracePeriodExpired is the cancellation cause of a context whose grace
+// period after a job cancellation is over. A process run with such a context is
+// killed soon after being interrupted, without another full SignalGracePeriod.
+var ErrGracePeriodExpired = errors.New("grace period expired")
+
+// expiredGracePeriod is the time between interrupting and killing a process
+// when its context was cancelled with ErrGracePeriodExpired.
+const expiredGracePeriod = 500 * time.Millisecond
+
 // Configuration for a Process
 type Config struct {
 	PTY               bool
@@ -210,7 +219,7 @@ func (p *Process) setup(ctx context.Context) error {
 	// which calls p.Interrupt, and if the process continues past the signal
 	// grace period, p.Terminate.
 	p.command = exec.CommandContext(ctx, p.conf.Path, p.conf.Args...)
-	p.command.Cancel = p.onContextCancel
+	p.command.Cancel = func() error { return p.onContextCancel(ctx) }
 
 	// Setup the process to create a process group if supported
 	p.setupProcessGroup()
@@ -401,7 +410,15 @@ func (p *Process) complete(waitResult error) error {
 // onContextCancel interrupts the process, waits for the process to exit for the
 // signal grace period, then terminates the process. It is called by the
 // Command.Cancel mechanism when the context for p.command is cancelled.
-func (p *Process) onContextCancel() error {
+//
+// If the context was cancelled because of [ErrGracePeriodExpired], the process
+// has already had its grace period, so it is only given expiredGracePeriod.
+func (p *Process) onContextCancel(ctx context.Context) error {
+	gracePeriod := p.conf.SignalGracePeriod
+	if errors.Is(context.Cause(ctx), ErrGracePeriodExpired) {
+		gracePeriod = min(gracePeriod, expiredGracePeriod)
+	}
+
 	p.logger.Debugf("[Process] Context done, terminating. pid=%d", p.pid())
 	if err := p.Interrupt(); err != nil {
 		p.logger.Warnf("[Process] Failed termination: %v", err)
@@ -416,7 +433,7 @@ func (p *Process) onContextCancel() error {
 		select {
 		case <-p.Done(): // process exited after being interrupted above
 			return
-		case <-time.After(p.conf.SignalGracePeriod):
+		case <-time.After(gracePeriod):
 			// continue below
 		}
 

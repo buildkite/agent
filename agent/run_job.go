@@ -792,7 +792,8 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 //   - Send the process an Interrupt. When run via a subprocess, this translates
 //     into SIGTERM. When run via the k8s socket, this transitions the connected
 //     client to RunStateInterrupt.
-//   - Wait for the signal grace period.
+//   - Wait for the signal grace period, plus a little time for the bootstrap to
+//     kill what it started and exit.
 //   - If the job hasn't exited, send the process a Terminate. This is either
 //     SIGKILL or closing the k8s socket server.
 //
@@ -853,16 +854,18 @@ func (r *JobRunner) Cancel(reason CancelReason) error {
 		return err
 	}
 
+	bootstrapGracePeriod := r.conf.AgentConfiguration.bootstrapGracePeriod()
 	select {
-	// Grace period between Interrupt and Terminate = the signal grace period.
-	// Extra time between the end of the signal grace period and the end of the
-	// cancel grace period is the time we (agent side) need to upload logs and
-	// disconnect (if the agent is exiting).
-	case <-time.After(r.conf.AgentConfiguration.CancelSignalTimeout):
+	// Grace period between Interrupt and Terminate = the signal grace period,
+	// plus a little time for the bootstrap to kill what it started and exit.
+	// Extra time between the end of that and the end of the cancel grace period
+	// is the time we (agent side) need to upload logs and disconnect (if the
+	// agent is exiting).
+	case <-time.After(bootstrapGracePeriod):
 		r.agentLogger.Infof(
 			"Job %s hasn't stopped within %v, terminating",
 			r.conf.Job.ID,
-			r.conf.AgentConfiguration.CancelSignalTimeout,
+			bootstrapGracePeriod,
 		)
 
 		// Terminate the process as we've exceeded our context

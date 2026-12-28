@@ -79,6 +79,26 @@ const (
 	ExecutorDocker     = "docker"
 )
 
+// bootstrapExitDelay is the most extra time the bootstrap gets, after the signal
+// grace period, to kill the processes it started and exit.
+const bootstrapExitDelay = 2 * time.Second
+
+// BootstrapGracePeriod returns how long to wait between interrupting the
+// bootstrap and killing it.
+//
+// The bootstrap runs commands and hooks in their own process groups, and kills
+// them once cancelSignalTimeout has passed. Killing the bootstrap doesn't kill
+// them. So the bootstrap must outlive cancelSignalTimeout, or they could keep
+// running after the job has finished. The extra time comes out of
+// cancelCleanupTimeout, at most half of it, to leave time for uploading logs.
+func BootstrapGracePeriod(cancelSignalTimeout, cancelCleanupTimeout time.Duration) time.Duration {
+	return cancelSignalTimeout + min(bootstrapExitDelay, max(cancelCleanupTimeout, 0)/2)
+}
+
+func (c AgentConfiguration) bootstrapGracePeriod() time.Duration {
+	return BootstrapGracePeriod(c.CancelSignalTimeout, c.CancelCleanupTimeout)
+}
+
 // newJobExecutor returns the executor named by conf.Executor. An empty name
 // means ExecutorExec.
 func newJobExecutor(l logger.Logger, conf JobRunnerConfig) (JobExecutor, error) {
@@ -90,7 +110,7 @@ func newJobExecutor(l logger.Logger, conf JobRunnerConfig) (JobExecutor, error) 
 			buildPath:         conf.AgentConfiguration.BuildPath,
 			runInPty:          conf.AgentConfiguration.RunInPty,
 			cancelSignal:      conf.CancelSignal,
-			signalGracePeriod: conf.AgentConfiguration.CancelSignalTimeout,
+			signalGracePeriod: conf.AgentConfiguration.bootstrapGracePeriod(),
 		}, nil
 	case ExecutorKubernetes:
 		return &kubernetesExecutor{
