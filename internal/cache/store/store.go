@@ -13,6 +13,7 @@ const (
 )
 
 type TransferInfo struct {
+	Backend          string // serving backend for restore confirmation
 	BytesTransferred int64
 	TransferSpeed    float64 // in MB/s
 	RequestID        string

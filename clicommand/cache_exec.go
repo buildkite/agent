@@ -55,6 +55,7 @@ type CacheExecConfig struct {
 	GlobalConfig
 	APIConfig
 	CacheConfig
+	LocalDir     string   `cli:"cache-local-dir"`
 	RedactedVars []string `cli:"redacted-vars" normalize:"list"`
 }
 
@@ -62,7 +63,7 @@ var CacheExecCommand = &cli.Command{
 	Name:        "exec",
 	Usage:       "Runs a command, or restores its cached result",
 	Description: cacheExecHelpDescription,
-	Flags:       slices.Concat(globalFlags(), apiFlags(), cacheFlags(), []cli.Flag{RedactedVars}),
+	Flags:       slices.Concat(globalFlags(), apiFlags(), cacheFlags(), []cli.Flag{cacheLocalDirFlag(), RedactedVars}),
 	Action: func(ctx context.Context, c *cli.Command) error {
 		ctx, cfg, l, _, done := setupLoggerAndConfig[CacheExecConfig](ctx, c)
 		defer done()
@@ -101,6 +102,7 @@ var CacheExecCommand = &cli.Command{
 		cacheCfg := cache.Config{
 			Registry:        cfg.Registry,
 			BucketURL:       cfg.BucketURL,
+			LocalDir:        cfg.LocalDir,
 			Dir:             dir,
 			CacheConfigFile: cacheConfigFile,
 			Names:           cfg.Names,

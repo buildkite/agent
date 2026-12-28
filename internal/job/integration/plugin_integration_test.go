@@ -12,7 +12,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/buildkite/agent/v4/agent/plugin"
 	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/bintest/v3"
@@ -685,8 +684,7 @@ func TestPluginCacheAcrossJobs(t *testing.T) {
 	t.Parallel()
 
 	for _, scenario := range []string{
-		"colliding repositories", "wrong origin", "wrong commit", "missing ref",
-		"unversioned wrong commit", "full commit wrong commit",
+		"colliding repositories", "different tags", "different commit pins",
 		"valid offline cache", "unversioned valid offline cache", "full commit valid offline cache",
 	} {
 		t.Run(scenario, func(t *testing.T) {
@@ -715,7 +713,7 @@ func TestPluginCacheAcrossJobs(t *testing.T) {
 			requested.versionTag = "v1"
 			if strings.HasPrefix(scenario, "unversioned ") {
 				requested.versionTag = ""
-			} else if strings.HasPrefix(scenario, "full commit ") {
+			} else if scenario == "different commit pins" || scenario == "full commit valid offline cache" {
 				requested.versionTag = goodCommit
 			}
 
@@ -760,44 +758,20 @@ func TestPluginCacheAcrossJobs(t *testing.T) {
 				tester.RunAndCheck(t, "BUILDKITE_PLUGINS="+pluginJSON)
 			}
 
-			if scenario == "colliding repositories" {
+			switch scenario {
+			case "colliding repositories":
 				run(other, "wrong")
-			} else {
+			case "different tags", "different commit pins":
+				previous := *requested
+				previous.versionTag = "v2"
+				if scenario == "different commit pins" {
+					previous.versionTag = strings.TrimSpace(wrongCommit)
+				}
+				run(&previous, "wrong")
+			default:
 				run(requested, "requested")
-				pluginJSON, err := requested.ToJSON()
-				if err != nil {
+				if err := os.RemoveAll(requested.Path); err != nil {
 					t.Fatal(err)
-				}
-				plugins, err := plugin.CreateFromJSON(pluginJSON)
-				if err != nil {
-					t.Fatal(err)
-				}
-				id, err := plugins[0].Identifier()
-				if err != nil {
-					t.Fatal(err)
-				}
-				cached := &gitRepository{Path: filepath.Join(pluginsDir, "test-agent", id)}
-				switch scenario {
-				case "wrong origin":
-					if err := os.RemoveAll(cached.Path); err != nil {
-						t.Fatal(err)
-					}
-					if out, err := exec.Command("git", "clone", "--branch", "v1", other.Path, cached.Path).CombinedOutput(); err != nil {
-						t.Fatalf("cloning other plugin: %v\n%s", err, out)
-					}
-				case "wrong commit", "unversioned wrong commit", "full commit wrong commit", "missing ref":
-					if _, err := cached.Execute("checkout", "--detach", strings.TrimSpace(wrongCommit)); err != nil {
-						t.Fatal(err)
-					}
-					if scenario == "missing ref" {
-						if _, err := cached.Execute("tag", "-d", "v1"); err != nil {
-							t.Fatal(err)
-						}
-					}
-				case "valid offline cache", "unversioned valid offline cache", "full commit valid offline cache":
-					if err := os.RemoveAll(requested.Path); err != nil {
-						t.Fatal(err)
-					}
 				}
 			}
 			run(requested, "requested")

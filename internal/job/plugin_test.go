@@ -1,9 +1,36 @@
 package job
 
 import (
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/buildkite/agent/v4/agent/plugin"
+	"github.com/buildkite/agent/v4/internal/shell"
 )
+
+func TestCachedPluginWithoutGit(t *testing.T) {
+	t.Parallel()
+	sh := shell.NewTestShell(t)
+	sh.Env.Set("PATH", t.TempDir())
+	e := &Executor{shell: sh}
+	e.Phases = []string{"plugin", "command"}
+	e.PluginsPath = t.TempDir()
+	p := &plugin.Plugin{Location: "github.com/example/demo-buildkite-plugin", Version: "v1"}
+	id, err := p.Identifier()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, subdir := range []string{".git", "hooks"} {
+		if err := os.MkdirAll(filepath.Join(e.PluginsPath, id, subdir), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := e.checkoutPlugin(t.Context(), p); err != nil {
+		t.Fatalf("reusing plugin in command container: %v", err)
+	}
+}
 
 func TestPluginCheckoutRevision(t *testing.T) {
 	t.Parallel()

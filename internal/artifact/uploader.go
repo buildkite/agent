@@ -409,6 +409,7 @@ func (c *artifactCollector) worker(ctx context.Context, filesCh <-chan string) e
 		return err
 	}
 
+	var buf []byte
 	for {
 		var file string
 		select {
@@ -470,8 +471,11 @@ func (c *artifactCollector) worker(ctx context.Context, filesCh <-chan string) e
 		// Convert any Windows paths to Unix/URI form
 		path = filepath.ToSlash(path)
 
-		// Build an artifact object using the paths we have.
-		artifact, err := c.build(path, absolutePath)
+		// Allocate a hashing buffer only once this worker has a file to read.
+		if buf == nil {
+			buf = make([]byte, 32*1024)
+		}
+		artifact, err := c.build(path, absolutePath, buf)
 		if err != nil {
 			return fmt.Errorf("building artifact: %w", err)
 		}
@@ -482,7 +486,7 @@ func (c *artifactCollector) worker(ctx context.Context, filesCh <-chan string) e
 	}
 }
 
-func (a *Uploader) build(path, absolutePath string) (*api.Artifact, error) {
+func (a *Uploader) build(path, absolutePath string, buf []byte) (*api.Artifact, error) {
 	// Open the file to hash its contents.
 	file, err := os.Open(absolutePath)
 	if err != nil {
@@ -492,7 +496,8 @@ func (a *Uploader) build(path, absolutePath string) (*api.Artifact, error) {
 
 	// Generate a SHA-1 and SHA-256 checksums for the file.
 	hash1, hash256 := sha1.New(), sha256.New()
-	size, err := io.Copy(io.MultiWriter(hash1, hash256), file)
+	// Hide file.WriteTo so io.CopyBuffer uses the worker's buffer.
+	size, err := io.CopyBuffer(io.MultiWriter(hash1, hash256), struct{ io.Reader }{file}, buf)
 	if err != nil {
 		return nil, fmt.Errorf("hashing artifact file %s: %w", absolutePath, err)
 	}

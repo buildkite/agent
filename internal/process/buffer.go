@@ -1,6 +1,7 @@
 package process
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"sync"
@@ -47,9 +48,13 @@ func (l *Buffer) ReadAndTruncate() []byte {
 	if len(l.buf) == 0 {
 		return nil
 	}
-	// Return the current buf, but put a new empty buf of the same capacity in
-	// its place. #IndianaJonesSwitchMeme
 	b := l.buf
+	// After a burst, copy small batches instead of allocating another
+	// peak-sized buffer for every flush. The caller owns the returned bytes.
+	if len(b) <= cap(b)/2 {
+		l.buf = b[:0]
+		return bytes.Clone(b)
+	}
 	l.buf = make([]byte, 0, cap(l.buf))
 	return b
 }

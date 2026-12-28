@@ -3,13 +3,54 @@ package process_test
 import (
 	"bytes"
 	"fmt"
+	"io"
+	"os"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/buildkite/agent/v4/core"
 	"github.com/buildkite/agent/v4/internal/process"
 	"github.com/google/go-cmp/cmp"
 )
+
+func BenchmarkTimestamper(b *testing.B) {
+	npm, err := os.ReadFile("fixtures/npm.sh.raw")
+	if err != nil {
+		b.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		data []byte
+	}{
+		{"Plain", bytes.Repeat([]byte("ok  github.com/buildkite/agent/v4/internal/process  0.123s\n"), 5000)},
+		{"NPM", npm},
+		{"Progress", bytes.Repeat([]byte("\x1b[2Kdownloading 45%\r"), 5000)},
+	} {
+		for _, chunk := range []struct {
+			name string
+			size int
+		}{
+			{"4KiB", 4 << 10},
+			{"32KiB", 32 << 10},
+			{"Whole", len(tc.data)},
+		} {
+			b.Run(tc.name+"/"+chunk.name, func(b *testing.B) {
+				b.SetBytes(int64(len(tc.data)))
+				b.ReportAllocs()
+				for b.Loop() {
+					w := process.NewTimestamper(io.Discard, core.BKTimestamp, time.Second)
+					for data := range slices.Chunk(tc.data, chunk.size) {
+						if n, err := w.Write(data); err != nil || n != len(data) {
+							b.Fatalf("Write = %d, %v; want %d, nil", n, err, len(data))
+						}
+					}
+				}
+			})
+		}
+	}
+}
 
 func TestTimestamper(t *testing.T) {
 	t.Parallel()

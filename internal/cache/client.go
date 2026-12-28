@@ -75,6 +75,7 @@ var (
 type client struct {
 	api       cacheAPI
 	bucketURL string
+	localDir  string
 	format    string
 	platform  string
 	registry  string
@@ -127,6 +128,7 @@ func newClientWithCaches(l logger.Logger, apiClient cacheAPI, cfg Config, caches
 	c := &client{
 		api:       apiClient,
 		bucketURL: cfg.BucketURL,
+		localDir:  cfg.LocalDir,
 		format:    "zip",
 		platform:  fmt.Sprintf("%s/%s", runtime.GOOS, runtime.GOARCH),
 		registry:  registry,

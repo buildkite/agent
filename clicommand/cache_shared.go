@@ -20,6 +20,14 @@ type CacheConfig struct {
 	FailOnError     bool     `cli:"cache-fail-on-error"`
 }
 
+func cacheLocalDirFlag() *cli.StringFlag {
+	return &cli.StringFlag{
+		Name:    "cache-local-dir",
+		Usage:   "Optional. A local directory that keeps copies of cache archives the agent downloads. Use a directory that persists between jobs and prune it yourself.",
+		Sources: cli.EnvVars("BUILDKITE_AGENT_CACHE_LOCAL_DIR"),
+	}
+}
+
 func cacheFlags() []cli.Flag {
 	return []cli.Flag{
 		&cli.StringSliceFlag{

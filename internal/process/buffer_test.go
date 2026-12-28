@@ -1,11 +1,46 @@
 package process
 
 import (
+	"bytes"
 	"io"
 	"testing"
 
 	"github.com/google/go-cmp/cmp"
 )
+
+func BenchmarkBufferReadAndTruncate(b *testing.B) {
+	for _, tc := range []struct {
+		name  string
+		size  int
+		every int
+	}{
+		{"Steady", 4 << 10, 1},
+		{"SteadyLarge", 256 << 10, 1},
+		{"Alternating", 256 << 10, 2},
+		{"Burst", 1 << 20, 32},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			large := bytes.Repeat([]byte("x"), tc.size)
+			small := large[:4<<10]
+			b.ReportAllocs()
+			for b.Loop() {
+				var buf Buffer
+				for i := range 32 {
+					data := small
+					if i%tc.every == 0 {
+						data = large
+					}
+					if _, err := buf.Write(data); err != nil {
+						b.Fatal(err)
+					}
+					if got := len(buf.ReadAndTruncate()); got != len(data) {
+						b.Fatalf("read %d bytes, want %d", got, len(data))
+					}
+				}
+			}
+		})
+	}
+}
 
 func TestBuffer(t *testing.T) {
 	var b Buffer
@@ -32,6 +67,27 @@ func TestBuffer(t *testing.T) {
 	// Buffer should now be empty
 	if got, want := b.ReadAndTruncate(), []byte(nil); !cmp.Equal(got, want) {
 		t.Errorf("b.ReadAndTruncate() = %v, want %v", got, want)
+	}
+}
+
+func TestBufferAfterBurst(t *testing.T) {
+	t.Parallel()
+	var buf Buffer
+	flush := func(data string) []byte {
+		t.Helper()
+		if _, err := buf.Write([]byte(data)); err != nil {
+			t.Fatal(err)
+		}
+		return buf.ReadAndTruncate()
+	}
+	flush("a much larger initial batch")
+	first := flush("first")
+	second := flush("second")
+	if got := string(first); got != "first" {
+		t.Errorf("first batch after next write = %q, want first", got)
+	}
+	if got := string(second); got != "second" {
+		t.Errorf("second batch = %q, want second", got)
 	}
 }
 

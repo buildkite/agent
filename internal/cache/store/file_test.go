@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestNewLocalFileBlob(t *testing.T) {
@@ -236,11 +237,28 @@ func TestLocalFileBlobDownload(t *testing.T) {
 		t.Fatalf("Upload: %v", err)
 	}
 
-	// Then download
+	// Age both stored files so a hit is distinguishable from the upload.
+	data := filepath.Join(rootDir, key)
+	old := time.Now().Add(-24 * time.Hour)
+	for _, path := range []string{data, data + metadataSuffix} {
+		if err := os.Chtimes(path, old, old); err != nil {
+			t.Fatal(err)
+		}
+	}
+
 	destFile := filepath.Join(destDir, "downloaded.txt")
 	info, err := blob.Download(ctx, key, destFile)
 	if err != nil {
 		t.Fatalf("Download: %v", err)
+	}
+	for _, path := range []string{data, data + metadataSuffix} {
+		stored, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if stored.ModTime().Before(time.Now().Add(-time.Minute)) {
+			t.Errorf("Download did not refresh %s: mtime %v", path, stored.ModTime())
+		}
 	}
 	if info.BytesTransferred != int64(len(testContent)) {
 		t.Errorf("BytesTransferred: got %d, want %d", info.BytesTransferred, len(testContent))

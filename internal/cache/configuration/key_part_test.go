@@ -3,6 +3,7 @@ package configuration
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -140,6 +141,31 @@ func TestKeyPartResolveEnvFromOS(t *testing.T) {
 	}
 }
 
+func BenchmarkResolveChecksum(b *testing.B) {
+	for _, count := range []int{1, 10, 1000, 10000} {
+		b.Run(fmt.Sprintf("%d-files", count), func(b *testing.B) {
+			b.Chdir(b.TempDir())
+			data := []byte(strings.Repeat("export const value = 42;\n", 40))
+			for i := range count {
+				if err := os.WriteFile(fmt.Sprintf("%d.js", i), data, 0o600); err != nil {
+					b.Fatal(err)
+				}
+			}
+			pattern := "*.js"
+			if count == 1 {
+				pattern = "0.js"
+			}
+			part := KeyPart{Source: SourceChecksum, Patterns: []string{pattern}}
+			b.ReportAllocs()
+			for b.Loop() {
+				if _, err := part.Resolve(nil); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 func TestKeyPartResolveChecksum(t *testing.T) {
 	t.Parallel()
 
@@ -159,6 +185,23 @@ func TestKeyPartResolveChecksum(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("Resolve() = %q, want %q (sha256 of contents)", got, want)
+	}
+}
+
+func TestChecksumDigestMixedSizes(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "a.txt", strings.Repeat("x", 32*1024+1))
+	writeFile(t, "b.txt", "short")
+	writeFile(t, "c.txt", "")
+
+	// Preserve the cache key for a multi-chunk file followed by short and empty files.
+	const want = "5ec75bad7efdd97d093884574866a46f8bee1e71fe22765a66ae60d824446f8a"
+	got, err := checksumDigest([]string{"*.txt"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got != want {
+		t.Errorf("checksumDigest = %q, want %q", got, want)
 	}
 }
 

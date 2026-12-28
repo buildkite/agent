@@ -2,6 +2,8 @@ package artifact
 
 import (
 	"context"
+	"crypto/sha1"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/http"
@@ -31,6 +33,66 @@ func findArtifact(artifacts []*api.Artifact, search string) *api.Artifact {
 	}
 
 	return nil
+}
+
+func BenchmarkCollect(b *testing.B) {
+	for _, tc := range []struct {
+		count, size int
+	}{
+		{1, 1024},
+		{1000, 1024},
+		{10000, 1024},
+		{8, 1 << 20},
+	} {
+		b.Run(fmt.Sprintf("%dx%dB", tc.count, tc.size), func(b *testing.B) {
+			dir := b.TempDir()
+			data := make([]byte, tc.size)
+			for i := range tc.count {
+				if err := os.WriteFile(filepath.Join(dir, fmt.Sprintf("%d.txt", i)), data, 0o644); err != nil {
+					b.Fatal(err)
+				}
+			}
+			uploader := NewUploader(logger.Discard, nil, UploaderConfig{Paths: filepath.Join(dir, "*.txt")})
+			b.ReportAllocs()
+			for b.Loop() {
+				artifacts, err := uploader.collect(b.Context())
+				if err != nil {
+					b.Fatal(err)
+				}
+				if len(artifacts) != tc.count {
+					b.Fatalf("collected %d artifacts, want %d", len(artifacts), tc.count)
+				}
+			}
+		})
+	}
+}
+
+func TestWorkerChecksums(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	files := make(chan string, 3)
+	payloads := []string{strings.Repeat("x", 32*1024+1), "short", ""}
+	for i, data := range payloads {
+		path := filepath.Join(dir, fmt.Sprintf("%d.txt", i))
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		files <- path
+	}
+	close(files)
+	c := &artifactCollector{Uploader: NewUploader(logger.Discard, nil, UploaderConfig{}), seenPaths: make(map[string]bool)}
+	if err := c.worker(t.Context(), files); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.artifacts) != len(payloads) {
+		t.Fatalf("got %d artifacts, want %d", len(c.artifacts), len(payloads))
+	}
+	for i, a := range c.artifacts {
+		data := []byte(payloads[i])
+		if a.FileSize != int64(len(data)) || a.Sha1Sum != fmt.Sprintf("%x", sha1.Sum(data)) || a.Sha256Sum != fmt.Sprintf("%x", sha256.Sum256(data)) {
+			t.Errorf("incorrect size or checksum for %s", a.Path)
+		}
+	}
 }
 
 func TestCollect(t *testing.T) {

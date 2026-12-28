@@ -176,6 +176,8 @@ func archiveMapping(ctx context.Context, zw *zip.Writer, resolvedPath, chroot, p
 		return 0, 0, fmt.Errorf("failed to read namespace archive: %w", err)
 	}
 
+	// Entries are copied sequentially. Reuse io.Copy's usual 32 KiB buffer.
+	buf := make([]byte, 32*1024)
 	for _, f := range reader.File {
 		hdr := f.FileHeader
 
@@ -190,7 +192,7 @@ func archiveMapping(ctx context.Context, zw *zip.Writer, resolvedPath, chroot, p
 			hdr.Name = strings.TrimSuffix(prefix, "/")
 		}
 
-		if err := copyRawFile(zw, f, hdr); err != nil {
+		if err := copyRawFile(zw, f, hdr, buf); err != nil {
 			return 0, 0, err
 		}
 	}
@@ -198,7 +200,7 @@ func archiveMapping(ctx context.Context, zw *zip.Writer, resolvedPath, chroot, p
 	return writtenBytes, writtenEntries, nil
 }
 
-func copyRawFile(zw *zip.Writer, f *zip.File, hdr zip.FileHeader) error {
+func copyRawFile(zw *zip.Writer, f *zip.File, hdr zip.FileHeader, buf []byte) error {
 	hdr.Extra = removeZip64Extra(hdr.Extra)
 	w, err := zw.CreateRaw(&hdr)
 	if err != nil {
@@ -210,7 +212,7 @@ func copyRawFile(zw *zip.Writer, f *zip.File, hdr zip.FileHeader) error {
 		return fmt.Errorf("failed to open raw entry %q: %w", f.Name, err)
 	}
 
-	if _, err := io.Copy(w, rc); err != nil {
+	if _, err := io.CopyBuffer(w, rc, buf); err != nil {
 		return fmt.Errorf("failed to copy entry %q: %w", f.Name, err)
 	}
 	return nil

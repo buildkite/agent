@@ -42,6 +42,7 @@ func TestDownloadCacheLocalArchiveAndCleanup(t *testing.T) {
 				digest = api.CacheDigest{Algorithm: "blake3", Value: "nested/blob"}
 			}
 			storageRoot := t.TempDir()
+			c := &client{localDir: t.TempDir()}
 			tempRoot := t.TempDir()
 			for _, name := range []string{"TMPDIR", "TMP", "TEMP"} {
 				t.Setenv(name, tempRoot)
@@ -60,7 +61,9 @@ func TestDownloadCacheLocalArchiveAndCleanup(t *testing.T) {
 				}
 			}
 			bucketURL := (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(storageRoot), "/")}).String()
-			c := &client{}
+			if outcome == "unknown algorithm" || outcome == "digest mismatch" {
+				writeFile(t, filepath.Join(c.localDir, digest.Value), "untrusted")
+			}
 			tmpDir, archiveFile, _, err := c.downloadCache(t.Context(), api.CacheEntryRetrieveResp{
 				Store: store.AgentManaged,
 				Blobs: []api.CacheBlob{{Digest: digest}},
@@ -87,10 +90,86 @@ func TestDownloadCacheLocalArchiveAndCleanup(t *testing.T) {
 				if !errors.Is(err, ErrDigestMismatch) {
 					t.Fatalf("error = %v, want ErrDigestMismatch", err)
 				}
+				if _, err := os.Stat(filepath.Join(c.localDir, digest.Value)); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("corrupt local blob should be removed even when remote verification fails: %v", err)
+				}
 			}
 			entries, err := os.ReadDir(tempRoot)
 			if err != nil || len(entries) != 0 {
 				t.Fatalf("failed download left temporary files: %v, %v", entries, err)
+			}
+		})
+	}
+}
+
+func TestRestoreLocalCache(t *testing.T) {
+	t.Chdir(t.TempDir())
+	writeFile(t, "out/file", "cached")
+	remote := t.TempDir()
+	mock := newMockAPIClient(store.AgentManaged)
+	c := &client{
+		api: mock, registry: "~", dir: workDir(t), localDir: filepath.Join(t.TempDir(), "local cache #1"),
+		bucketURL: (&url.URL{Scheme: "file", Path: "/" + strings.TrimPrefix(filepath.ToSlash(remote), "/")}).String(),
+		caches:    []configuration.Cache{{Name: "build", CacheKey: []configuration.KeyPart{{Source: configuration.SourceLiteral, Arg: "v1"}}, TargetPaths: []string{"out"}}},
+	}
+	if _, err := c.Save(t.Context(), "build"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(c.localDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("save touched the local cache directory: %v", err)
+	}
+	restore := func(wantBackend string) {
+		t.Helper()
+		writeFile(t, "out/file", "original")
+		mock.confirmCalls = nil
+		result, err := c.Restore(t.Context(), "build")
+		if err != nil || !result.CacheRestored || readFile(t, "out/file") != "cached" {
+			t.Fatalf("restore via %s: %+v, %v", wantBackend, result, err)
+		}
+		if len(mock.expireCalls) != 0 || len(mock.confirmCalls) != 1 || mock.confirmCalls[0].Stats.Backend != wantBackend {
+			t.Fatalf("want confirmation via %s and no expiry, got %+v, %+v", wantBackend, mock.confirmCalls, mock.expireCalls)
+		}
+	}
+	restore("file")
+	entry, _, _, err := mock.CacheEntryRetrieve(t.Context(), "~", api.CacheEntryRetrieveReq{TargetPaths: []string{"out"}, CacheKey: []api.CacheKeyPart{{Value: "v1"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := entry.Blobs[0].Digest.Value
+	local := filepath.Join(c.localDir, key)
+	blob := filepath.Join(remote, key)
+	if readFile(t, local) != readFile(t, blob) {
+		t.Fatal("cold restore did not populate the local cache directory with the remote blob")
+	}
+	writeFile(t, local, "corrupt")
+	restore("file")
+	if err := os.Remove(blob); err != nil {
+		t.Fatal(err)
+	}
+	restore("local") // The repaired copy must work without a remote download.
+}
+
+func TestRestoreLocalCacheFailuresAreNonFatal(t *testing.T) {
+	reg, apiClient, cfg := setupExecTest(t)
+	cfg.FailOnError = true
+	writeFile(t, "out/file", "cached")
+	if err := RunSave(t.Context(), logger.Discard, apiClient, cfg); err != nil {
+		t.Fatal(err)
+	}
+	reg.mu.Lock()
+	key := reg.stores[0].Blobs[0].Digest.Value
+	reg.mu.Unlock()
+	for _, scenario := range []string{"not a directory", "cannot read or replace blob"} {
+		t.Run(scenario, func(t *testing.T) {
+			cfg.LocalDir = filepath.Join(t.TempDir(), "local")
+			if scenario == "not a directory" {
+				writeFile(t, cfg.LocalDir, "blocked")
+			} else {
+				writeFile(t, filepath.Join(cfg.LocalDir, key, "child"), "blocked")
+			}
+			writeFile(t, "out/file", "original")
+			if err := RunRestore(t.Context(), logger.Discard, apiClient, cfg); err != nil || readFile(t, "out/file") != "cached" {
+				t.Fatalf("expected successful remote restore: %v", err)
 			}
 		})
 	}
