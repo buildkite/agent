@@ -26,6 +26,20 @@ import (
 //	hello world
 var commitPattern = bintest.MatchPattern(`(?ms)\Acommit [0-9a-f]+\nabbrev-commit [0-9a-f]+\n.*^Author:`)
 
+// allowGitCheckoutWorkersProbe lets bintest git mocks pass through the
+// checkout.workers config probe regardless of GOMAXPROCS or retry count.
+func allowGitCheckoutWorkersProbe(git *bintest.Mock, realGit string) {
+	for _, args := range [][]any{
+		{"config", "--get", "checkout.workers"},
+		{"config", "--get-regexp", `^(checkout\.workers$|includeif\.)`},
+	} {
+		ex := git.Expect(args...).AtLeastOnce().Optionally()
+		if realGit != "" {
+			ex.AndPassthroughToLocalCommand(realGit)
+		}
+	}
+}
+
 // We expect this arg multiple times, just define it once.
 const gitShowFormatArg = "--format=commit %H%nabbrev-commit %h%nAuthor: %an <%ae>%n%n%w(0,4,4)%B"
 
@@ -174,6 +188,7 @@ func TestCheckingOutLocalGitProject(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -244,6 +259,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutFallsBackOnOldGit(t *testin
 	expect := func(args ...any) *bintest.Expectation {
 		return git.Expect(args...).AndPassthroughToLocalCommand(realGit)
 	}
+	allowGitCheckoutWorkersProbe(git, realGit)
 
 	// `git clone --sparse` initialises a sparse-checkout config, so the
 	// fallback path runs `sparse-checkout disable` to undo it. Crucially,
@@ -326,6 +342,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutPinsConeOnOldGit(t *testing
 	expect := func(args ...any) *bintest.Expectation {
 		return git.Expect(args...).AndPassthroughToLocalCommand(realGit)
 	}
+	allowGitCheckoutWorkersProbe(git, realGit)
 
 	expect("clone", "-v", "--filter=blob:none", "--sparse", "--", tester.Repo.Path, ".")
 	expect("clean", "-fdq")
@@ -388,6 +405,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutAutoAddsBlobNoneFilter(t *t
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -434,6 +452,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutInKubernetesDoesNotAddBlobN
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -489,6 +508,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutInKubernetesPreservesUserFi
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -537,6 +557,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckout(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -585,6 +606,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutNoCone(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -637,6 +659,7 @@ func TestCheckingOutLocalGitProjectSwitchingSparseCheckoutModes(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 	agent := tester.MockAgent(t)
 
 	// First build: cone mode with a single directory.
@@ -748,6 +771,7 @@ func TestCheckingOutLocalGitProjectWithFlagShapedSparseCheckoutPath(t *testing.T
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"--version"},
@@ -871,6 +895,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutReconfiguresExistingGitDir(
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 	agent := tester.MockAgent(t)
 
 	// First run: create an initial sparse checkout.
@@ -978,6 +1003,7 @@ func TestCheckingOutLocalGitProjectWithSubmodules(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -1045,6 +1071,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutSkipsSubmodules(t *testing.
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 	git.Expect("submodule", "sync", "--recursive").NotCalled()
 	git.Expect("submodule", "update").WithAnyArguments().NotCalled()
 	git.ExpectAll([][]any{
@@ -1111,6 +1138,7 @@ func TestCheckingOutLocalGitProjectWithSubmodulesDisabled(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -1152,6 +1180,7 @@ func TestCheckingOutShallowCloneOfLocalGitProject(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -1202,6 +1231,7 @@ func TestCheckingOutLocalGitProjectWithShortCommitHash(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// Git should attempt to fetch the shortHash, but fail. Then fallback to fetching
 	// all the heads and tags, resolve the short hash to the full commit ID,
@@ -1694,6 +1724,7 @@ func TestCheckingOutGitHubPullRequestMergeRefspec(t *testing.T) {
 	}
 
 	git := tester.MustMock(t, "git").PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "--no-local", "--depth=1", "--", tester.Repo.Path, "."},
@@ -1967,6 +1998,7 @@ func TestCheckoutErrorIsRetried(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -2031,6 +2063,7 @@ func TestFetchErrorIsRetried(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -2374,6 +2407,7 @@ func TestGitCheckoutWithCommitResolved(t *testing.T) {
 	env := []string{"BUILDKITE_COMMIT_RESOLVED=true"}
 
 	git := tester.MustMock(t, "git").PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "-v", "--", tester.Repo.Path, "."},
@@ -2402,6 +2436,7 @@ func TestGitCheckoutWithoutCommitResolved(t *testing.T) {
 	env := []string{"BUILDKITE_COMMIT_RESOLVED=false"}
 
 	git := tester.MustMock(t, "git").PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "-v", "--", tester.Repo.Path, "."},
@@ -2430,6 +2465,7 @@ func TestGitCheckoutWithoutCommitResolvedAndNoMetaData(t *testing.T) {
 	env := []string{"BUILDKITE_COMMIT_RESOLVED=false"}
 
 	git := tester.MustMock(t, "git").PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "-v", "--", tester.Repo.Path, "."},
@@ -2484,6 +2520,7 @@ func TestMultipleRemoteURLsFallsBackToGetURL(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// Assert the expected git commands - should call config --get-all first,
 	// then fall back to remote get-url when multiple URLs are detected
@@ -2533,6 +2570,7 @@ func TestCommitVerificationWithValidCommit(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// Expect the normal checkout flow with commit verification inserted between
 	// fetch and checkout: resolve the commit to its ID, fetch the branch tip into
@@ -3112,6 +3150,341 @@ func TestCommitVerificationFailClosed(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestParallelCheckoutWorkersDefaultAndConfigPrecedence(t *testing.T) {
+	t.Parallel()
+	skipIfGitOlderThan(t, 32, "parallel checkout and GIT_CONFIG_GLOBAL")
+
+	envValue := func(environ []string, key string) (string, bool) {
+		prefix := key + "="
+		for _, entry := range environ {
+			if val, ok := strings.CutPrefix(entry, prefix); ok {
+				return val, true
+			}
+		}
+		return "", false
+	}
+
+	writeGlobalConfig := func(t *testing.T, content string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatalf("os.WriteFile(%q) error = %v", path, err)
+		}
+		return path
+	}
+
+	t.Run("injects capped default without leaking to repo config or command", func(t *testing.T) {
+		t.Parallel()
+
+		tester, err := NewExecutorTester(mainCtx)
+		if err != nil {
+			t.Fatalf("NewExecutorTester() error = %v", err)
+		}
+		defer tester.Close()
+
+		var cloneWorkers, checkoutWorkers atomic.Value
+		git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+			switch {
+			case len(i.Args) > 0 && i.Args[0] == "clone":
+				if k, _ := envValue(i.Env, "GIT_CONFIG_KEY_0"); k == "checkout.workers" {
+					v, _ := envValue(i.Env, "GIT_CONFIG_VALUE_0")
+					cloneWorkers.Store(v)
+				}
+			case slices.Contains(i.Args, "checkout"):
+				if k, _ := envValue(i.Env, "GIT_CONFIG_KEY_0"); k == "checkout.workers" {
+					v, _ := envValue(i.Env, "GIT_CONFIG_VALUE_0")
+					checkoutWorkers.Store(v)
+				}
+			}
+			return nil
+		})
+		git.Expect().WithAnyArguments().AtLeastOnce()
+
+		cmd := `test -z "${GIT_CONFIG_COUNT:-}"`
+		if runtime.GOOS == "windows" {
+			cmd = `cmd /c if defined GIT_CONFIG_COUNT exit /b 1`
+		}
+		tester.RunAndCheck(t,
+			"GOMAXPROCS=16",
+			"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, ""),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"BUILDKITE_COMMAND="+cmd,
+		)
+
+		if got, _ := cloneWorkers.Load().(string); got != "8" {
+			t.Errorf("git clone checkout.workers = %q, want %q", got, "8")
+		}
+		if got, _ := checkoutWorkers.Load().(string); got != "8" {
+			t.Errorf("git checkout checkout.workers = %q, want %q", got, "8")
+		}
+		requireGitConfigAbsent(t, tester.CheckoutDir(), "checkout.workers")
+	})
+
+	t.Run("respects global git config", func(t *testing.T) {
+		t.Parallel()
+
+		tester, err := NewExecutorTester(mainCtx)
+		if err != nil {
+			t.Fatalf("NewExecutorTester() error = %v", err)
+		}
+		defer tester.Close()
+
+		var sawInjected atomic.Bool
+		git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+			if _, ok := envValue(i.Env, "GIT_CONFIG_COUNT"); ok {
+				sawInjected.Store(true)
+			}
+			return nil
+		})
+		git.Expect().WithAnyArguments().AtLeastOnce()
+
+		tester.RunAndCheck(t,
+			"GOMAXPROCS=8",
+			"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, "[checkout]\n\tworkers = 1\n"),
+			"GIT_CONFIG_NOSYSTEM=1",
+		)
+
+		if sawInjected.Load() {
+			t.Errorf("GIT_CONFIG_COUNT was injected despite global checkout.workers config")
+		}
+	})
+
+	t.Run("respects checkout.workers in clone flags across clone and checkout", func(t *testing.T) {
+		t.Parallel()
+
+		tester, err := NewExecutorTester(mainCtx)
+		if err != nil {
+			t.Fatalf("NewExecutorTester() error = %v", err)
+		}
+		defer tester.Close()
+
+		var sawInjected atomic.Bool
+		git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+			if _, ok := envValue(i.Env, "GIT_CONFIG_COUNT"); ok {
+				sawInjected.Store(true)
+			}
+			return nil
+		})
+		git.Expect().WithAnyArguments().AtLeastOnce()
+
+		tester.RunAndCheck(t,
+			"GOMAXPROCS=8",
+			"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, ""),
+			"GIT_CONFIG_NOSYSTEM=1",
+			"BUILDKITE_GIT_CLONE_FLAGS=-v -c checkout.workers=1",
+		)
+
+		if sawInjected.Load() {
+			t.Errorf("GIT_CONFIG_COUNT was injected despite -c checkout.workers=1 in BUILDKITE_GIT_CLONE_FLAGS")
+		}
+	})
+
+	t.Run("skips probe and injection when GOMAXPROCS is 1", func(t *testing.T) {
+		t.Parallel()
+
+		tester, err := NewExecutorTester(mainCtx)
+		if err != nil {
+			t.Fatalf("NewExecutorTester() error = %v", err)
+		}
+		defer tester.Close()
+
+		var sawProbe, sawInjected atomic.Bool
+		git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+			if slices.Equal(i.Args, []string{"config", "--get", "checkout.workers"}) ||
+				slices.Equal(i.Args, []string{"config", "--get-regexp", `^(checkout\.workers$|includeif\.)`}) {
+				sawProbe.Store(true)
+			}
+			if _, ok := envValue(i.Env, "GIT_CONFIG_COUNT"); ok {
+				sawInjected.Store(true)
+			}
+			return nil
+		})
+		git.Expect().WithAnyArguments().AtLeastOnce()
+
+		tester.RunAndCheck(t,
+			"GOMAXPROCS=1",
+			"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, ""),
+			"GIT_CONFIG_NOSYSTEM=1",
+		)
+
+		if sawProbe.Load() {
+			t.Errorf("git config --get checkout.workers was probed when GOMAXPROCS=1")
+		}
+		if sawInjected.Load() {
+			t.Errorf("GIT_CONFIG_COUNT was injected when GOMAXPROCS=1")
+		}
+	})
+
+	t.Run("spawns real git checkout workers by default and honors sequential opt-out", func(t *testing.T) {
+		t.Parallel()
+
+		runWithConfig := func(t *testing.T, globalConfig string) bool {
+			t.Helper()
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatalf("NewExecutorTester() error = %v", err)
+			}
+			defer tester.Close()
+
+			// Exceed Git's default checkout.thresholdForParallelism (100).
+			for i := range 120 {
+				name := fmt.Sprintf("files/f-%03d.txt", i)
+				p := filepath.Join(tester.Repo.Path, filepath.FromSlash(name))
+				if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+					t.Fatalf("os.MkdirAll() error = %v", err)
+				}
+				if err := os.WriteFile(p, []byte("hello\n"), 0o600); err != nil {
+					t.Fatalf("os.WriteFile() error = %v", err)
+				}
+			}
+			if err := tester.Repo.Add("files"); err != nil {
+				t.Fatalf("tester.Repo.Add() error = %v", err)
+			}
+			if err := tester.Repo.Commit("Add 120 files"); err != nil {
+				t.Fatalf("tester.Repo.Commit() error = %v", err)
+			}
+
+			tester.RunAndCheck(t,
+				"GOMAXPROCS=4",
+				"GIT_TRACE=1",
+				"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, globalConfig),
+				"GIT_CONFIG_NOSYSTEM=1",
+			)
+			return strings.Contains(tester.Output, "checkout--worker")
+		}
+
+		if !runWithConfig(t, "") {
+			t.Errorf("expected real git checkout--worker processes with default config")
+		}
+		if runWithConfig(t, "[checkout]\n\tworkers = 1\n") {
+			t.Errorf("unexpected git checkout--worker processes when global config sets checkout.workers = 1")
+		}
+	})
+
+	t.Run("respects includeIf gitdir config across fresh clone and checkout", func(t *testing.T) {
+		t.Parallel()
+
+		tester, err := NewExecutorTester(mainCtx)
+		if err != nil {
+			t.Fatalf("NewExecutorTester() error = %v", err)
+		}
+		defer tester.Close()
+
+		resolvedBuildDir, err := filepath.EvalSymlinks(tester.BuildDir)
+		if err != nil {
+			resolvedBuildDir = tester.BuildDir
+		}
+		includedCfg := writeGlobalConfig(t, "[checkout]\n\tworkers = 1\n")
+		globalCfg := writeGlobalConfig(t, fmt.Sprintf("[includeIf \"gitdir:%s/\"]\n\tpath = %s\n",
+			filepath.ToSlash(resolvedBuildDir),
+			filepath.ToSlash(includedCfg),
+		))
+
+		var sawInjected atomic.Bool
+		git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+			if _, ok := envValue(i.Env, "GIT_CONFIG_COUNT"); ok {
+				sawInjected.Store(true)
+			}
+			return nil
+		})
+		git.Expect().WithAnyArguments().AtLeastOnce()
+
+		tester.RunAndCheck(t,
+			"GOMAXPROCS=8",
+			"GIT_CONFIG_GLOBAL="+globalCfg,
+			"GIT_CONFIG_NOSYSTEM=1",
+		)
+
+		if sawInjected.Load() {
+			t.Errorf("GIT_CONFIG_COUNT was injected despite matching includeIf gitdir checkout.workers config")
+		}
+	})
+
+	t.Run("injects workers on submodule update unless clone config sets it and leaves submodule foreach untouched", func(t *testing.T) {
+		t.Parallel()
+		if runtime.GOOS == "windows" {
+			t.Skip("local submodule wiring is finicky on Windows temp dirs")
+		}
+
+		runCase := func(t *testing.T, cloneConfig string, wantUpdateInjected bool) {
+			t.Helper()
+
+			tester, err := NewExecutorTester(mainCtx)
+			if err != nil {
+				t.Fatalf("NewExecutorTester() error = %v", err)
+			}
+			defer tester.Close()
+
+			submoduleRepo, err := createTestGitRespository()
+			if err != nil {
+				t.Fatalf("createTestGitRespository() error = %v", err)
+			}
+			defer submoduleRepo.Close()
+
+			out, err := tester.Repo.Execute("-c", "protocol.file.allow=always", "submodule", "add", submoduleRepo.Path)
+			if err != nil {
+				t.Fatalf("submodule add error = %v\nout = %s", err, out)
+			}
+			if out, err = tester.Repo.Execute("commit", "-am", "Add submodule"); err != nil {
+				t.Fatalf("commit submodule error = %v\nout = %s", err, out)
+			}
+
+			var sawSubmoduleUpdate, sawSubmoduleForeach atomic.Bool
+			var submoduleUpdateInjected, submoduleForeachInjected atomic.Bool
+			git := tester.MustMock(t, "git").PassthroughToLocalCommand().Before(func(i bintest.Invocation) error {
+				if !slices.Contains(i.Args, "submodule") {
+					return nil
+				}
+				_, injected := envValue(i.Env, "GIT_CONFIG_COUNT")
+				if slices.Contains(i.Args, "update") {
+					sawSubmoduleUpdate.Store(true)
+					if injected {
+						submoduleUpdateInjected.Store(true)
+					}
+				}
+				if slices.Contains(i.Args, "foreach") {
+					sawSubmoduleForeach.Store(true)
+					if injected {
+						submoduleForeachInjected.Store(true)
+					}
+				}
+				return nil
+			})
+			git.Expect().WithAnyArguments().AtLeastOnce()
+
+			tester.RunAndCheck(t,
+				"GOMAXPROCS=8",
+				"GIT_CONFIG_GLOBAL="+writeGlobalConfig(t, ""),
+				"GIT_CONFIG_NOSYSTEM=1",
+				"BUILDKITE_GIT_SUBMODULE_CLONE_CONFIG="+cloneConfig,
+			)
+
+			if !sawSubmoduleUpdate.Load() {
+				t.Fatalf("expected git submodule update to be invoked")
+			}
+			if !sawSubmoduleForeach.Load() {
+				t.Fatalf("expected git submodule foreach to be invoked")
+			}
+			if got := submoduleUpdateInjected.Load(); got != wantUpdateInjected {
+				t.Errorf("submodule update GIT_CONFIG_COUNT injected = %v, want %v (clone config %q)", got, wantUpdateInjected, cloneConfig)
+			}
+			if submoduleForeachInjected.Load() {
+				t.Errorf("GIT_CONFIG_COUNT was injected on git submodule foreach (clone config %q)", cloneConfig)
+			}
+		}
+
+		t.Run("default injects on update only", func(t *testing.T) {
+			t.Parallel()
+			runCase(t, "protocol.file.allow=always", true)
+		})
+
+		t.Run("respects checkout.workers in submodule clone config", func(t *testing.T) {
+			t.Parallel()
+			runCase(t, "protocol.file.allow=always,checkout.workers=1", false)
+		})
+	})
 }
 
 type subDirMatcher struct {

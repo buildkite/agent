@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/osutil"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/tracetools"
@@ -127,11 +128,24 @@ func (w checkoutWorkdir) prepare(
 	)
 	defer func() { tracetools.FinishWithError(cloneSpan, retErr) }()
 
+	var (
+		cloneWorkersResolved bool
+		cloneWorkersEnv      *env.Environment
+	)
 	cloneCheckout := func(
 		gitFlags []string,
 		repository string,
 		runOpts ...shell.RunCommandOpt,
 	) error {
+		if !cloneWorkersResolved {
+			cloneWorkersResolved = true
+			if !hasCheckoutWorkersCloneFlag(gitCloneFlags) {
+				cloneWorkersEnv = gitCheckoutWorkersEnv(cloneCtx, w.shell, false)
+			}
+		}
+		if cloneWorkersEnv != nil {
+			runOpts = append(slices.Clip(runOpts), shell.WithExtraEnv(cloneWorkersEnv))
+		}
 		return gitClone(cloneCtx, w.shell, gitFlags, gitCloneFlags, repository, ".", runOpts...)
 	}
 	if speculative.source(speculativePathFreshClone) == speculativeSourceRemoteMirror {

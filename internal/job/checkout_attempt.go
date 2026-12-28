@@ -8,6 +8,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/redact"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/buildkite/agent/v4/tracetools"
@@ -51,6 +52,16 @@ type gitCheckoutAttempt struct {
 	mirrorDir     string
 	// resolvedCommit is the SHA to set BUILDKITE_COMMIT to, if it differs.
 	resolvedCommit string
+	// checkoutWorkersEnv holds GIT_CONFIG_* overrides for parallel checkout
+	// during buildWorktree, or nil when Git's existing config is used as-is.
+	checkoutWorkersEnv *env.Environment
+}
+
+func (a *gitCheckoutAttempt) checkoutWorkersOpts() []shell.RunCommandOpt {
+	if a.checkoutWorkersEnv == nil {
+		return nil
+	}
+	return []shell.RunCommandOpt{shell.WithExtraEnv(a.checkoutWorkersEnv)}
 }
 
 // checkoutCommit returns the commit verification pinned, or the build's
@@ -250,6 +261,9 @@ func (a *gitCheckoutAttempt) verifyAndPin(ctx context.Context) error {
 // submodules, checks out LFS objects, and cleans again. It leaves a clean
 // working tree at the pinned commit.
 func (a *gitCheckoutAttempt) buildWorktree(ctx context.Context, sparse sparseCheckout) error {
+	a.checkoutWorkersEnv = gitCheckoutWorkersEnv(ctx, a.shell, true)
+	defer func() { a.checkoutWorkersEnv = nil }()
+
 	sparseSpan, sparseCtx := a.traceOpSpan(ctx, "git.sparse_checkout")
 	sparseMode := "none"
 	if sparse.active() {
@@ -271,11 +285,11 @@ func (a *gitCheckoutAttempt) buildWorktree(ctx context.Context, sparse sparseChe
 	if err := a.traceOp(ctx, "git.checkout", func(ctx context.Context) error {
 		commit := a.checkoutCommit()
 		if commit == "HEAD" {
-			if err := gitCheckout(ctx, a.shell, a.flags.checkout, "FETCH_HEAD"); err != nil {
+			if err := gitCheckout(ctx, a.shell, a.flags.checkout, "FETCH_HEAD", a.checkoutWorkersOpts()...); err != nil {
 				return fmt.Errorf("checking out FETCH_HEAD: %w", err)
 			}
 		} else {
-			if err := gitCheckout(ctx, a.shell, a.flags.checkout, commit); err != nil {
+			if err := gitCheckout(ctx, a.shell, a.flags.checkout, commit, a.checkoutWorkersOpts()...); err != nil {
 				return fmt.Errorf("checking out commit %q: %w", commit, err)
 			}
 		}
@@ -444,6 +458,15 @@ func (a *gitCheckoutAttempt) updateGitSubmodules(ctx context.Context) (retErr er
 
 	submodulesSpan.SetAttributes(attribute.Int("git.count", len(submoduleRepos)))
 
+	// Submodule updates share the superproject's resolved checkout.workers
+	// default unless GitSubmoduleCloneConfig sets checkout.workers itself.
+	// Submodule resets below run without it so reused submodules keep their
+	// own local checkout.workers config.
+	var submoduleRunOpts []shell.RunCommandOpt
+	if !hasCheckoutWorkersConfigEntry(a.GitSubmoduleCloneConfig) {
+		submoduleRunOpts = a.checkoutWorkersOpts()
+	}
+
 	mirrorSubmodules := a.GitMirrorsPath != ""
 	if mirrorSubmodules {
 		for _, repository := range submoduleRepos {
@@ -497,7 +520,7 @@ func (a *gitCheckoutAttempt) updateGitSubmodules(ctx context.Context) (retErr er
 			}
 
 			if err := a.traceOp(ctx, "git.submodule.update", func(ctx context.Context) error {
-				return a.shell.Command("git", submoduleArgs...).Run(ctx)
+				return a.shell.Command("git", submoduleArgs...).Run(ctx, submoduleRunOpts...)
 			}); err != nil {
 				return fmt.Errorf("updating submodules: %w", err)
 			}
@@ -505,7 +528,7 @@ func (a *gitCheckoutAttempt) updateGitSubmodules(ctx context.Context) (retErr er
 	} else { // no submodule mirrors
 		args = append(args, "submodule", "update", "--init", "--recursive", "--force")
 		if err := a.traceOp(ctx, "git.submodule.update", func(ctx context.Context) error {
-			return a.shell.Command("git", args...).Run(ctx)
+			return a.shell.Command("git", args...).Run(ctx, submoduleRunOpts...)
 		}); err != nil {
 			return fmt.Errorf("updating submodules: %w", err)
 		}

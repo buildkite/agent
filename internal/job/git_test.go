@@ -1,6 +1,7 @@
 package job
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/buildkite/agent/v4/env"
 	"github.com/buildkite/agent/v4/internal/shell"
 	"github.com/google/go-cmp/cmp"
 )
@@ -783,4 +785,320 @@ func TestHasGitCommit(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitConfigEnvWithCheckoutWorkers(t *testing.T) {
+	t.Parallel()
+
+	t.Run("workers <= 1 returns nil", func(t *testing.T) {
+		t.Parallel()
+		if got := gitConfigEnvWithCheckoutWorkers(env.New(), 1); got != nil {
+			t.Fatalf("gitConfigEnvWithCheckoutWorkers(_, 1) = %v, want nil", got)
+		}
+	})
+
+	t.Run("no existing GIT_CONFIG_COUNT", func(t *testing.T) {
+		t.Parallel()
+		got := gitConfigEnvWithCheckoutWorkers(env.New(), 6)
+		want := map[string]string{
+			"GIT_CONFIG_COUNT":   "1",
+			"GIT_CONFIG_KEY_0":   "checkout.workers",
+			"GIT_CONFIG_VALUE_0": "6",
+		}
+		if diff := cmp.Diff(want, got.Dump()); diff != "" {
+			t.Errorf("extra env diff (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("appends after existing GIT_CONFIG_COUNT", func(t *testing.T) {
+		t.Parallel()
+		base := env.FromMap(map[string]string{
+			"GIT_CONFIG_COUNT":   "2",
+			"GIT_CONFIG_KEY_0":   "protocol.version",
+			"GIT_CONFIG_VALUE_0": "2",
+			"GIT_CONFIG_KEY_1":   "core.autocrlf",
+			"GIT_CONFIG_VALUE_1": "false",
+		})
+		got := gitConfigEnvWithCheckoutWorkers(base, 8)
+		want := map[string]string{
+			"GIT_CONFIG_COUNT":   "3",
+			"GIT_CONFIG_KEY_2":   "checkout.workers",
+			"GIT_CONFIG_VALUE_2": "8",
+		}
+		if diff := cmp.Diff(want, got.Dump()); diff != "" {
+			t.Errorf("extra env diff (-want +got):\n%s", diff)
+		}
+	})
+
+	t.Run("malformed GIT_CONFIG_COUNT fails safe", func(t *testing.T) {
+		t.Parallel()
+		for _, bad := range []string{"abc", "-1"} {
+			base := env.FromMap(map[string]string{"GIT_CONFIG_COUNT": bad})
+			if got := gitConfigEnvWithCheckoutWorkers(base, 4); got != nil {
+				t.Errorf("gitConfigEnvWithCheckoutWorkers(count=%q) = %v, want nil", bad, got)
+			}
+		}
+	})
+}
+
+func TestGitCheckoutWorkersEnv(t *testing.T) {
+	// Not parallel: adjusts runtime.GOMAXPROCS to verify capping and the <=1 floor.
+	ver, err := gitVersion(t.Context(), shell.NewTestShell(t))
+	if err != nil {
+		t.Fatalf("gitVersion() error = %v", err)
+	}
+	if !ver.atLeast(gitVer{2, 32}) {
+		t.Skipf("requires git >= 2.32 for GIT_CONFIG_GLOBAL and parallel checkout, got %s", ver)
+	}
+
+	prevProcs := runtime.GOMAXPROCS(16)
+	t.Cleanup(func() { runtime.GOMAXPROCS(prevProcs) })
+
+	newIsolatedShell := func(t *testing.T, dir, globalConfig string) *shell.Shell {
+		t.Helper()
+		sh := shell.NewTestShell(t)
+		if err := sh.Chdir(dir); err != nil {
+			t.Fatalf("sh.Chdir(%q) error = %v", dir, err)
+		}
+		sh.Env.Set("GIT_CONFIG_GLOBAL", globalConfig)
+		sh.Env.Set("GIT_CONFIG_NOSYSTEM", "1")
+		sh.Env.Remove("GIT_CONFIG")
+		sh.Env.Remove("GIT_CONFIG_COUNT")
+		sh.Env.Remove("GIT_CONFIG_PARAMETERS")
+		return sh
+	}
+
+	emptyGlobal := filepath.Join(t.TempDir(), "empty-gitconfig")
+	if err := os.WriteFile(emptyGlobal, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("caps default at maxDefaultGitCheckoutWorkers", func(t *testing.T) {
+		runtime.GOMAXPROCS(16)
+		sh := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		got := gitCheckoutWorkersEnv(t.Context(), sh, false)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv() = nil, want capped workers env")
+		}
+		if v, _ := got.Get("GIT_CONFIG_VALUE_0"); v != "8" {
+			t.Errorf("GIT_CONFIG_VALUE_0 = %q, want %q", v, "8")
+		}
+	})
+
+	t.Run("uses GOMAXPROCS when below cap", func(t *testing.T) {
+		runtime.GOMAXPROCS(3)
+		sh := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		got := gitCheckoutWorkersEnv(t.Context(), sh, false)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv() = nil, want workers=3 env")
+		}
+		if v, _ := got.Get("GIT_CONFIG_VALUE_0"); v != "3" {
+			t.Errorf("GIT_CONFIG_VALUE_0 = %q, want %q", v, "3")
+		}
+	})
+
+	t.Run("returns nil when GOMAXPROCS is 1", func(t *testing.T) {
+		runtime.GOMAXPROCS(1)
+		sh := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		if got := gitCheckoutWorkersEnv(t.Context(), sh, false); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv() = %v, want nil", got)
+		}
+	})
+
+	runtime.GOMAXPROCS(4)
+
+	t.Run("respects global git config", func(t *testing.T) {
+		globalCfg := filepath.Join(t.TempDir(), "gitconfig")
+		if err := os.WriteFile(globalCfg, []byte("[checkout]\n\tworkers = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh := newIsolatedShell(t, t.TempDir(), globalCfg)
+		if got := gitCheckoutWorkersEnv(t.Context(), sh, false); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv() = %v, want nil when global config sets checkout.workers", got)
+		}
+	})
+
+	t.Run("respects local repo config and isolates fresh clones from parent repo", func(t *testing.T) {
+		parent := t.TempDir()
+		sh := newIsolatedShell(t, parent, emptyGlobal)
+		if err := sh.Command("git", "init").Run(t.Context()); err != nil {
+			t.Fatalf("git init error = %v", err)
+		}
+		if err := sh.Command("git", "config", "--local", "checkout.workers", "2").Run(t.Context()); err != nil {
+			t.Fatalf("git config error = %v", err)
+		}
+
+		// Inside the repo with includeLocal=true, local config wins.
+		if got := gitCheckoutWorkersEnv(t.Context(), sh, true); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv(includeLocal=true) = %v, want nil", got)
+		}
+
+		// In an empty subdirectory before a fresh clone (includeLocal=false),
+		// GIT_CEILING_DIRECTORIES keeps the parent repo's config from leaking.
+		child := filepath.Join(parent, "fresh-checkout")
+		if err := os.MkdirAll(child, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		childSh := newIsolatedShell(t, child, emptyGlobal)
+		got := gitCheckoutWorkersEnv(t.Context(), childSh, false)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv(includeLocal=false) = nil, want default workers env")
+		}
+		if v, _ := got.Get("GIT_CONFIG_VALUE_0"); v != "4" {
+			t.Errorf("GIT_CONFIG_VALUE_0 = %q, want %q", v, "4")
+		}
+	})
+
+	t.Run("respects GIT_CONFIG_COUNT and GIT_CONFIG_PARAMETERS", func(t *testing.T) {
+		sh := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		sh.Env.Set("GIT_CONFIG_COUNT", "1")
+		sh.Env.Set("GIT_CONFIG_KEY_0", "checkout.workers")
+		sh.Env.Set("GIT_CONFIG_VALUE_0", "1")
+		if got := gitCheckoutWorkersEnv(t.Context(), sh, false); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv() = %v, want nil when GIT_CONFIG_COUNT sets checkout.workers", got)
+		}
+
+		sh2 := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		sh2.Env.Set("GIT_CONFIG_PARAMETERS", "'checkout.workers=1'")
+		if got := gitCheckoutWorkersEnv(t.Context(), sh2, false); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv() = %v, want nil when GIT_CONFIG_PARAMETERS sets checkout.workers", got)
+		}
+
+		// Unrelated GIT_CONFIG_COUNT entry is preserved and checkout.workers is appended.
+		sh3 := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		sh3.Env.Set("GIT_CONFIG_COUNT", "1")
+		sh3.Env.Set("GIT_CONFIG_KEY_0", "protocol.version")
+		sh3.Env.Set("GIT_CONFIG_VALUE_0", "2")
+		got := gitCheckoutWorkersEnv(t.Context(), sh3, false)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv() = nil, want appended GIT_CONFIG_COUNT")
+		}
+		if count, _ := got.Get("GIT_CONFIG_COUNT"); count != "2" {
+			t.Errorf("GIT_CONFIG_COUNT = %q, want %q", count, "2")
+		}
+		if key, _ := got.Get("GIT_CONFIG_KEY_1"); key != "checkout.workers" {
+			t.Errorf("GIT_CONFIG_KEY_1 = %q, want %q", key, "checkout.workers")
+		}
+		if val, _ := got.Get("GIT_CONFIG_VALUE_1"); val != "4" {
+			t.Errorf("GIT_CONFIG_VALUE_1 = %q, want %q", val, "4")
+		}
+	})
+
+	t.Run("handles includeIf gitdir safely before and after clone", func(t *testing.T) {
+		base := t.TempDir()
+		repoDir := filepath.Join(base, "repo")
+		if err := os.MkdirAll(repoDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		resolvedBase, err := filepath.EvalSymlinks(base)
+		if err != nil {
+			resolvedBase = base
+		}
+
+		// Included file sets checkout.workers = 1.
+		incWorkers := filepath.Join(t.TempDir(), "inc-workers.gitconfig")
+		if err := os.WriteFile(incWorkers, []byte("[checkout]\n\tworkers = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		globalWithWorkers := filepath.Join(t.TempDir(), "global-workers.gitconfig")
+		content := fmt.Sprintf("[includeIf \"gitdir:%s/\"]\n\tpath = %s\n", filepath.ToSlash(resolvedBase), filepath.ToSlash(incWorkers))
+		if err := os.WriteFile(globalWithWorkers, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Before .git exists (includeLocal=false), fail safe so clone honors includeIf.
+		preSh := newIsolatedShell(t, repoDir, globalWithWorkers)
+		if got := gitCheckoutWorkersEnv(t.Context(), preSh, false); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv(includeLocal=false) = %v, want nil when includeIf is present", got)
+		}
+
+		// After .git exists (includeLocal=true), Git evaluates includeIf and finds workers = 1.
+		if err := preSh.Command("git", "init").Run(t.Context()); err != nil {
+			t.Fatalf("git init error = %v", err)
+		}
+		if got := gitCheckoutWorkersEnv(t.Context(), preSh, true); got != nil {
+			t.Fatalf("gitCheckoutWorkersEnv(includeLocal=true) = %v, want nil when includeIf sets checkout.workers", got)
+		}
+
+		// When includeIf does NOT set checkout.workers, includeLocal=true still injects the default.
+		incUnrelated := filepath.Join(t.TempDir(), "inc-unrelated.gitconfig")
+		if err := os.WriteFile(incUnrelated, []byte("[user]\n\tname = Test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		globalUnrelated := filepath.Join(t.TempDir(), "global-unrelated.gitconfig")
+		contentUnrelated := fmt.Sprintf("[includeIf \"gitdir:%s/\"]\n\tpath = %s\n", filepath.ToSlash(resolvedBase), filepath.ToSlash(incUnrelated))
+		if err := os.WriteFile(globalUnrelated, []byte(contentUnrelated), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		postSh := newIsolatedShell(t, repoDir, globalUnrelated)
+		got := gitCheckoutWorkersEnv(t.Context(), postSh, true)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv(includeLocal=true) = nil, want default when includeIf omits checkout.workers")
+		}
+		if v, _ := got.Get("GIT_CONFIG_VALUE_0"); v != "4" {
+			t.Errorf("GIT_CONFIG_VALUE_0 = %q, want %q", v, "4")
+		}
+	})
+
+	t.Run("fails safe when ambient GIT_CONFIG is set", func(t *testing.T) {
+		unrelated := filepath.Join(t.TempDir(), "unrelated.gitconfig")
+		if err := os.WriteFile(unrelated, []byte("[user]\n\tname = Test\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		for _, val := range []string{unrelated, ""} {
+			sh := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+			sh.Env.Set("GIT_CONFIG", val)
+			if got := gitCheckoutWorkersEnv(t.Context(), sh, false); got != nil {
+				t.Errorf("gitCheckoutWorkersEnv(GIT_CONFIG=%q) = %v, want nil", val, got)
+			}
+		}
+	})
+
+	t.Run("isolates symlinked checkout dir from parent repo config", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation requires elevated privileges on Windows")
+		}
+		parent := t.TempDir()
+		sh := newIsolatedShell(t, parent, emptyGlobal)
+		if err := sh.Command("git", "init").Run(t.Context()); err != nil {
+			t.Fatalf("git init error = %v", err)
+		}
+		if err := sh.Command("git", "config", "--local", "checkout.workers", "1").Run(t.Context()); err != nil {
+			t.Fatalf("git config error = %v", err)
+		}
+		realCheckout := filepath.Join(parent, "real-checkout")
+		if err := os.MkdirAll(realCheckout, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		linkCheckout := filepath.Join(t.TempDir(), "symlink-checkout")
+		if err := os.Symlink(realCheckout, linkCheckout); err != nil {
+			t.Fatalf("os.Symlink() error = %v", err)
+		}
+		linkSh := newIsolatedShell(t, linkCheckout, emptyGlobal)
+		got := gitCheckoutWorkersEnv(t.Context(), linkSh, false)
+		if got == nil {
+			t.Fatal("gitCheckoutWorkersEnv(symlinked checkout) = nil, want default workers env")
+		}
+		if v, _ := got.Get("GIT_CONFIG_VALUE_0"); v != "4" {
+			t.Errorf("GIT_CONFIG_VALUE_0 = %q, want %q", v, "4")
+		}
+	})
+
+	t.Run("fails safe on broken git config or cancelled context", func(t *testing.T) {
+		broken := filepath.Join(t.TempDir(), "broken.gitconfig")
+		if err := os.WriteFile(broken, []byte("[checkout\n\tworkers = 1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		sh := newIsolatedShell(t, t.TempDir(), broken)
+		if got := gitCheckoutWorkersEnv(t.Context(), sh, false); got != nil {
+			t.Errorf("gitCheckoutWorkersEnv(broken config) = %v, want nil", got)
+		}
+
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		sh2 := newIsolatedShell(t, t.TempDir(), emptyGlobal)
+		if got := gitCheckoutWorkersEnv(ctx, sh2, false); got != nil {
+			t.Errorf("gitCheckoutWorkersEnv(cancelled ctx) = %v, want nil", got)
+		}
+	})
 }

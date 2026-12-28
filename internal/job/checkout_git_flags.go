@@ -206,3 +206,74 @@ func isRefSuppressingFetchFlag(flag string) bool {
 	}
 	return false
 }
+
+// hasCheckoutWorkersCloneFlag reports whether git clone flags configure
+// checkout.workers via -c or --config (including unambiguous abbreviations and
+// combined short options such as -vc).
+func hasCheckoutWorkersCloneFlag(flags []string) bool {
+	for i := 0; i < len(flags); i++ {
+		f := flags[i]
+		if f == "--" {
+			return false
+		}
+		var val string
+		switch {
+		case strings.HasPrefix(f, "--co"):
+			name, after, hasEq := strings.Cut(f, "=")
+			if !strings.HasPrefix("--config", name) {
+				continue
+			}
+			if hasEq {
+				val = after
+			} else if i+1 < len(flags) {
+				i++
+				val = flags[i]
+			}
+		case strings.HasPrefix(f, "-") && !strings.HasPrefix(f, "--") && len(f) > 1:
+			found := false
+			for j := 1; j < len(f); j++ {
+				opt := f[j]
+				if opt == 'c' {
+					if j+1 < len(f) {
+						val = f[j+1:]
+					} else if i+1 < len(flags) {
+						i++
+						val = flags[i]
+					}
+					found = true
+					break
+				}
+				// Stop at short options that take a value so their argument is
+				// not mistaken for -c.
+				if opt == 'j' || opt == 'o' || opt == 'b' || opt == 'u' {
+					if j+1 == len(f) {
+						i++
+					}
+					break
+				}
+			}
+			if !found {
+				continue
+			}
+		default:
+			continue
+		}
+		key, _, _ := strings.Cut(val, "=")
+		if strings.EqualFold(key, "checkout.workers") {
+			return true
+		}
+	}
+	return false
+}
+
+// hasCheckoutWorkersConfigEntry reports whether any key=value Git config entry
+// configures checkout.workers.
+func hasCheckoutWorkersConfigEntry(entries []string) bool {
+	for _, entry := range entries {
+		key, _, _ := strings.Cut(entry, "=")
+		if strings.EqualFold(key, "checkout.workers") {
+			return true
+		}
+	}
+	return false
+}

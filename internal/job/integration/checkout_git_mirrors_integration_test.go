@@ -38,6 +38,7 @@ func TestCheckingOutGitHubPullRequests_WithGitMirrors(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -84,6 +85,7 @@ func TestCheckingOutLocalGitProject_WithGitMirrors(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -175,6 +177,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutInKubernetesWithGitMirrors(
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "--mirror", "--bare", "--", tester.Repo.Path, matchSubDir(tester.GitMirrorsDir)},
@@ -228,6 +231,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutWithReferenceGitMirrors(t *
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "--mirror", "--bare", "--", tester.Repo.Path, matchSubDir(tester.GitMirrorsDir)},
@@ -281,6 +285,7 @@ func TestCheckingOutLocalGitProjectWithSparseCheckoutNoCone_WithGitMirrors(t *te
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.ExpectAll([][]any{
 		{"clone", "--mirror", "--bare", "--", tester.Repo.Path, matchSubDir(tester.GitMirrorsDir)},
@@ -354,6 +359,7 @@ func TestCheckingOutLocalGitProjectWithSubmodules_WithGitMirrors(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -412,6 +418,7 @@ func TestCheckingOutLocalGitProjectWithRelativeSubmoduleURL_WithGitMirrors(t *te
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	git.Expect("clone", "--mirror", "-v", "--", "../java-prettify", bintest.MatchAny()).NotCalled()
 	git.ExpectAll([][]any{
@@ -480,6 +487,7 @@ func TestCheckingOutLocalGitProjectWithRelativeSubmoduleURLFallsBackWhenMirrorFa
 	expect := func(args ...any) *bintest.Expectation {
 		return git.Expect(args...).AndPassthroughToLocalCommand(realGit)
 	}
+	allowGitCheckoutWorkersProbe(git, realGit)
 
 	git.Expect("clone", "--mirror", "-v", "--", "../java-prettify", bintest.MatchAny()).NotCalled()
 	expect("clone", "--mirror", "-v", "--", superprojectRepo.Path, matchSubDir(tester.GitMirrorsDir))
@@ -628,6 +636,7 @@ func TestCheckingOutLocalGitProjectWithSubmodulesDisabled_WithGitMirrors(t *test
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -674,6 +683,7 @@ func TestCheckingOutShallowCloneOfLocalGitProject_WithGitMirrors(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -1052,6 +1062,7 @@ func TestGitMirrorEnv(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// But assert which ones are called
 	git.ExpectAll([][]any{
@@ -1197,6 +1208,7 @@ func TestCheckingOutWithCustomRefspec_WithGitMirrors(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// With the fix: the mirror should fetch the custom refspec instead of the branch
 	git.ExpectAll([][]any{
