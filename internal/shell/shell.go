@@ -315,7 +315,7 @@ func (s *Shell) Command(command string, args ...string) Command {
 }
 
 // Script returns a command that runs a script in the shell. The path is either
-// executed directly, or some kind of intepreter is executed in order to
+// executed directly, or some kind of interpreter is executed in order to
 // interpret it (loosely: powershell.exe for .ps1 files, bash(.exe) for shell
 // scripts without shebang lines).
 func (s *Shell) Script(path, commandOverride string) (Command, error) {
