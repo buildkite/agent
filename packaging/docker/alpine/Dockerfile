@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.4
 
-FROM public.ecr.aws/buildkite/agent-base:alpine@sha256:da0b851422cc425783e6eccb0d7b9028fb2b6a1d935a43279712e815a7f42803
+FROM public.ecr.aws/buildkite/agent-base:alpine@sha256:ce24b303581282467ea7ee7a01b2d9b6187a8d37d7d713e5addef647fbcf6369
 ARG TARGETOS
 ARG TARGETARCH
 
