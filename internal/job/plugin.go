@@ -496,7 +496,7 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 		}
 		if statErr == nil {
 			e.shell.Commentf("BUILDKITE_PLUGINS_ALWAYS_CLONE_FRESH is true; removing previous checkout of plugin %s", p.Label())
-			if err := os.RemoveAll(pluginDirectory); err != nil {
+			if err := e.removePluginCheckout(pluginDirectory); err != nil {
 				e.shell.Errorf("Oh no, something went wrong removing %s", pluginDirectory)
 				return nil, err
 			}
@@ -608,6 +608,39 @@ func (e *Executor) checkoutPlugin(ctx context.Context, p *plugin.Plugin) (*plugi
 	}
 
 	return checkout, nil
+}
+
+// removePluginCheckout removes a cached plugin checkout. Later jobs trust
+// whatever is at pluginDirectory, so the checkout is first renamed away: if the
+// agent is killed during the delete, no partial checkout is left to be reused.
+func (e *Executor) removePluginCheckout(pluginDirectory string) error {
+	staged, err := stagePluginRemoval(pluginDirectory)
+	if err != nil {
+		// Some directories can't be renamed. For example, overlayfs can refuse to
+		// rename a plugin that is baked into a container image.
+		e.shell.Warningf("Couldn't move the plugin checkout aside, removing it in place: %v", err)
+		return os.RemoveAll(pluginDirectory)
+	}
+	if err := os.RemoveAll(staged); err != nil {
+		// pluginDirectory is already free for a new clone, so this isn't fatal.
+		// The next removal of this plugin tries again.
+		e.shell.Warningf("Couldn't remove the old plugin checkout %s: %v", staged, err)
+	}
+	return nil
+}
+
+// stagePluginRemoval renames pluginDirectory to a sibling path, ready to be
+// deleted, and returns that path. The path is always the same for a given
+// plugin, so anything left there by an interrupted removal is cleared first.
+func stagePluginRemoval(pluginDirectory string) (string, error) {
+	staged := pluginDirectory + ".removing"
+	if err := os.RemoveAll(staged); err != nil {
+		return "", fmt.Errorf("clearing an earlier interrupted removal: %w", err)
+	}
+	if err := os.Rename(pluginDirectory, staged); err != nil {
+		return "", err
+	}
+	return staged, nil
 }
 
 var fullObjectID = regexp.MustCompile(`^(?i:[0-9a-f]{40}|[0-9a-f]{64})$`)
