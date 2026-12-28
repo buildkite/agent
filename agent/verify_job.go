@@ -110,13 +110,13 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 	// under normal circumstances, and verifying it all is a bit complex.
 	//
 	// 1. Every step env var must at least exist in the job env.
-	// 2. Every pipline env var must at least exist in the job env.
+	// 2. Every pipeline env var must at least exist in the job env.
 	// 3. If a var was a pipeline env var, and wasn't overridden by a step var,
 	//    it went in the "env::" namespace, and Signature.Verify has checked its
 	//    value implicitly.
-	// 3. If a var was a step env var, it is an element in step.Env and
+	// 4. If a var was a step env var, it is an element in step.Env and
 	//    Signature.Verify has checked its pre-matrix value.
-	// 4. If a var was a step env var then its post-matrix value must equal
+	// 5. If a var was a step env var then its post-matrix value must equal
 	//    the job env var.
 	// Compare each field to the job.
 	for _, field := range signedFields {
