@@ -895,12 +895,16 @@ func computeGitDiff(l logger.Logger, diffBase string) (changedPaths []string, er
 		// which is important for turning merge commits into changes.
 		// `-1`: show only the most recent entry from the log
 		// `--name-only`: ensure the names of each changed file are printed
+		// `--no-renames`: list a moved file under both its old and new names
+		// `-z`: separate names with NUL instead of quoting unusual ones
+		// `--no-show-signature`: with log.showSignature set, the signature check
+		// would otherwise be printed in front of the first name
 		// `--pretty='format:'`: only print the names of the files.
-		gitLog, err := exec.Command("git", "log", "--first-parent", "-1", "--name-only", "--pretty=format:").Output()
+		gitLog, err := exec.Command("git", "log", "--first-parent", "-1", "--name-only", "--no-renames", "-z", "--no-show-signature", "--pretty=format:").Output()
 		if err != nil {
 			return nil, gitLogError{wrapped: err}
 		}
-		changedPaths = strings.Split(string(gitLog), "\n")
+		changedPaths = strings.Split(string(gitLog), "\x00")
 	} else {
 		// The --merge-base flag was only added to git-diff recently.
 		mergeBaseOut, err := exec.Command("git", "merge-base", diffBase, "HEAD").Output()
@@ -910,11 +914,11 @@ func computeGitDiff(l logger.Logger, diffBase string) (changedPaths []string, er
 		mergeBase := strings.TrimSpace(string(mergeBaseOut))
 		l.Infof("Applying if_changed conditions relative to %q (the merge-base of %q and HEAD)", mergeBase, diffBase)
 
-		gitDiff, err := exec.Command("git", "diff", "--name-only", mergeBase).Output()
+		gitDiff, err := exec.Command("git", "diff", "--name-only", "--no-renames", "-z", mergeBase).Output()
 		if err != nil {
 			return nil, gitDiffError{mergeBase: mergeBase, wrapped: err}
 		}
-		changedPaths = strings.Split(string(gitDiff), "\n")
+		changedPaths = strings.Split(string(gitDiff), "\x00")
 	}
 	changedPaths = slices.DeleteFunc(changedPaths, func(s string) bool {
 		return strings.TrimSpace(s) == ""
@@ -943,7 +947,7 @@ type gitLogError struct {
 }
 
 func (e gitLogError) Error() string {
-	return fmt.Sprintf("git log --first-parent -1 --name-only --pretty=\"format:\": %v", e.wrapped)
+	return fmt.Sprintf("git log --first-parent -1 --name-only --no-renames -z --no-show-signature --pretty=\"format:\": %v", e.wrapped)
 }
 
 func (e gitLogError) Unwrap() error { return e.wrapped }
@@ -964,7 +968,7 @@ type gitDiffError struct {
 }
 
 func (e gitDiffError) Error() string {
-	return fmt.Sprintf("git diff --name-only %q: %v", e.mergeBase, e.wrapped)
+	return fmt.Sprintf("git diff --name-only --no-renames -z %q: %v", e.mergeBase, e.wrapped)
 }
 func (e gitDiffError) Unwrap() error { return e.wrapped }
 

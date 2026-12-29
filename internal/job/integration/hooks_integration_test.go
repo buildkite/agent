@@ -206,6 +206,44 @@ func TestHooksCanUnsetEnvironmentVariables(t *testing.T) {
 	tester.RunAndCheck(t, "MY_CUSTOM_ENV=1")
 }
 
+func TestHooksCanUnsetJobEnvironmentVariables(t *testing.T) {
+	t.Parallel()
+
+	tester, err := NewExecutorTester(mainCtx)
+	if err != nil {
+		t.Fatalf("NewExecutorTester() error = %v", err)
+	}
+	defer tester.Close()
+
+	filename := "pre-command"
+	script := []string{
+		"#!/usr/bin/env bash",
+		"unset LLAMAS_ROCK",
+	}
+	if runtime.GOOS == "windows" {
+		filename = "pre-command.bat"
+		script = []string{
+			"@echo off",
+			"set LLAMAS_ROCK=",
+		}
+	}
+
+	if err := os.WriteFile(filepath.Join(tester.HooksDir, filename), []byte(strings.Join(script, "\n")), 0o700); err != nil {
+		t.Fatalf("os.WriteFile(%q, script, 0o700) = %v", filename, err)
+	}
+
+	tester.ExpectGlobalHook("command").Once().AndCallFunc(func(c *bintest.Call) {
+		if got := c.GetEnv("LLAMAS_ROCK"); got != "" {
+			_, _ = fmt.Fprintf(c.Stderr, "Expected command hook to have environment variable LLAMAS_ROCK be empty, got %q\n", got)
+			c.Exit(1)
+			return
+		}
+		c.Exit(0)
+	})
+
+	tester.RunAndCheck(t, "LLAMAS_ROCK=absolutely")
+}
+
 func TestEnvironmentHookCheckoutOverrideMode(t *testing.T) {
 	t.Parallel()
 
