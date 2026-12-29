@@ -85,8 +85,7 @@ the token can rotate:
     $ buildkite-agent start --workload-identity-source file:///var/run/secrets/buildkite/token
 
 On AWS or GCP, the agent can get the token itself, using the AWS credentials or
-GCP service account available to it. Pass the trust policy's URN as the
-audience:
+GCP service account available to it. Pass the trust policy's URN as the audience:
 
     $ buildkite-agent start \
         --workload-identity-source aws-sts \
