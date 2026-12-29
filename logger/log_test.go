@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"io"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -144,4 +145,45 @@ func TestJSONPrinterSpecialCharacters(t *testing.T) {
 	if err != nil {
 		t.Fatalf("bad json: %v", err)
 	}
+}
+
+func TestJSONPrinterSpecialCharactersInFields(t *testing.T) {
+	b := &bytes.Buffer{}
+
+	printer := logger.NewJSONPrinter(b)
+	printer.Print(logger.INFO, "msg", logger.Fields{
+		logger.StringField("ansi", "\x1b[31mred\x1b[0m"),
+		logger.StringField("ctrl", "a\x00b"),
+		logger.StringField("emoji", "🚀"),
+		logger.StringField("key\x1b", "val"),
+	})
+
+	var results map[string]any
+	if err := json.Unmarshal(b.Bytes(), &results); err != nil {
+		t.Fatalf("bad json %q: %v", b.String(), err)
+	}
+	if got, want := results["ansi"], "\x1b[31mred\x1b[0m"; got != want {
+		t.Errorf("ansi = %q, want %q", got, want)
+	}
+	if got, want := results["emoji"], "🚀"; got != want {
+		t.Errorf("emoji = %q, want %q", got, want)
+	}
+}
+
+func TestConsoleLoggerWithFieldsConcurrent(t *testing.T) {
+	// Add three fields so len(fields) < cap(fields), ensuring concurrent
+	// WithFields calls share spare capacity in the backing array if uncopied.
+	base := logger.NewConsoleLogger(logger.NewTextPrinter(io.Discard), nil).
+		WithFields(logger.StringField("a", "1")).
+		WithFields(logger.StringField("b", "2")).
+		WithFields(logger.StringField("c", "3"))
+
+	var wg sync.WaitGroup
+	for i := range 16 {
+		wg.Go(func() {
+			l := base.WithFields(logger.IntField("worker", i))
+			l.Infof("hello")
+		})
+	}
+	wg.Wait()
 }

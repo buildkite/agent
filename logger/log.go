@@ -72,7 +72,10 @@ func NewConsoleLogger(printer Printer, exitFn func(int)) Logger {
 // WithFields returns a copy of the logger with the provided fields
 func (l *ConsoleLogger) WithFields(fields ...Field) Logger {
 	clone := *l
-	clone.fields.Add(fields...)
+	combined := make(Fields, len(l.fields)+len(fields))
+	copy(combined, l.fields)
+	copy(combined[len(l.fields):], fields)
+	clone.fields = combined
 	return &clone
 }
 
@@ -261,7 +264,15 @@ func (p *JSONPrinter) Print(level Level, msg string, fields Fields) {
 	_, _ = fmt.Fprintf(&b, `"msg":%s,`, jsonMsg)
 
 	for _, field := range fields {
-		_, _ = fmt.Fprintf(&b, "%q:%q,", field.Key(), field.String())
+		jsonKey, err := json.Marshal(field.Key())
+		if err != nil {
+			jsonKey = []byte(`"error marshaling field key"`)
+		}
+		jsonVal, err := json.Marshal(field.String())
+		if err != nil {
+			jsonVal = []byte(`"error marshaling field value"`)
+		}
+		_, _ = fmt.Fprintf(&b, "%s:%s,", jsonKey, jsonVal)
 	}
 
 	// Make sure we're only outputting a line one at a time
