@@ -404,6 +404,41 @@ func TestConfigureRepositoryProviderGitCredentials(t *testing.T) {
 	}
 }
 
+// TestConfigureRepositoryProviderGitCredentialsSkipsUnchangedWrites covers
+// jobs that share a home directory starting together: once the values are
+// set, configuring them again must not write ~/.gitconfig, so it cannot
+// fail on the config lock another job is holding.
+func TestConfigureRepositoryProviderGitCredentialsSkipsUnchangedWrites(t *testing.T) {
+	home := t.TempDir()
+	shEnv := env.New()
+	shEnv.Set("HOME", home)
+	shEnv.Set("GIT_CONFIG_GLOBAL", filepath.Join(home, ".gitconfig"))
+	shEnv.Set("GIT_CONFIG_NOSYSTEM", "1")
+	shEnv.Set("PATH", os.Getenv("PATH"))
+	shEnv.Set("BUILDKITE_USE_GITHUB_APP_GIT_CREDENTIALS", "true")
+	sh, err := shell.New(shell.WithEnv(shEnv), shell.WithLogger(shell.DiscardLogger))
+	if err != nil {
+		t.Fatal(err)
+	}
+	e := New(ExecutorConfig{Repository: "https://git.example.com/acme/widgets.git"})
+	e.shell = sh
+
+	if err := e.configureRepositoryProviderGitCredentials(t.Context(), false); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate another job holding the global config lock.
+	lock := filepath.Join(home, ".gitconfig.lock")
+	if err := os.WriteFile(lock, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Remove(lock) })
+
+	if err := e.configureRepositoryProviderGitCredentials(t.Context(), false); err != nil {
+		t.Fatalf("configuring already-set credentials with the config lock held: %v", err)
+	}
+}
+
 func TestRunUnwrappedHookSetsLastHookExitStatus(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("script hooks aren't supported on Windows")
