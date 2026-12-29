@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/logger"
@@ -186,5 +187,48 @@ func TestRemoveKubernetesPlugin(t *testing.T) {
 				t.Errorf("removeKubernetesPlugin(%q) = %q, want %q", test.in, got, test.want)
 			}
 		})
+	}
+}
+
+func TestJobRunnerRunEarlyCancelRemovesTempFiles(t *testing.T) {
+	t.Parallel()
+
+	apiClient := api.NewClient(logger.Discard, api.Config{
+		Endpoint: "http://127.0.0.1:0",
+		Token:    "test-token",
+	})
+	contextDir := t.TempDir()
+	logDir := t.TempDir()
+	conf := JobRunnerConfig{
+		Job: &api.Job{
+			ID:  "job-early-cancel",
+			Env: map[string]string{},
+		},
+		JobStatusInterval: time.Second,
+		JobContextDir:     contextDir,
+		AgentConfiguration: AgentConfiguration{
+			BootstrapScript:     "echo hello",
+			BuildPath:           t.TempDir(),
+			EnableJobLogTmpfile: true,
+			JobLogPath:          logDir,
+		},
+	}
+
+	r, err := NewJobRunner(t.Context(), logger.Discard, apiClient, conf)
+	if err != nil {
+		t.Fatalf("NewJobRunner() error = %v", err)
+	}
+	envPaths := []string{r.envShellFile.Name(), r.envJSONFile.Name()}
+	logPath := r.jobLogTmpFile.Name()
+
+	r.cancelled.Store(true)
+	if err := r.Run(t.Context(), nil); err == nil {
+		t.Fatal("Run() error = nil, want cancellation error")
+	}
+
+	for _, p := range append(envPaths, logPath) {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("temp file %q still exists after early return from Run() (stat err = %v)", p, err)
+		}
 	}
 }

@@ -76,6 +76,10 @@ func (e *missingKeyError) Error() string {
 // Run runs the job.
 func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err error) {
 	defer r.removeTimingFile()
+	defer func() {
+		r.removeJobEnvFiles()
+		r.removeJobLogTmpfile()
+	}()
 	if r.dockerContextDir != "" {
 		defer func() {
 			if err := os.RemoveAll(r.dockerContextDir); err != nil {
@@ -625,17 +629,8 @@ func (r *JobRunner) cleanup(ctx context.Context, logProducer, statusChecker *syn
 		finishedAt = time.Now()
 	}
 
-	// Remove the env file, if any
-	for _, f := range []*os.File{r.envShellFile, r.envJSONFile} {
-		if f == nil {
-			continue
-		}
-		if err := os.Remove(f.Name()); err != nil {
-			r.agentLogger.Warnf("[JobRunner] Error cleaning up env file: %s", err)
-			continue
-		}
-		r.agentLogger.Debugf("[JobRunner] Deleted env file: %s", f.Name())
-	}
+	// Remove the env files, if any
+	r.removeJobEnvFiles()
 
 	// Remove the job log tmpfile, if any. This is safe only now: the process
 	// has finished (including the PTY output drain that runs after Done()

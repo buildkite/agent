@@ -275,6 +275,12 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	if err != nil {
 		return nil, err
 	}
+	defer func() {
+		if r.process == nil {
+			r.removeJobEnvFiles()
+			r.removeJobLogTmpfile()
+		}
+	}()
 
 	// Reserve a path for the job timeout marker file. It is only created on
 	// disk if the job is cancelled because of a Buildkite job-level timeout
@@ -363,6 +369,25 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	}
 
 	return r, nil
+}
+
+// removeJobEnvFiles closes and deletes the job env files, if any.
+func (r *JobRunner) removeJobEnvFiles() {
+	for _, fp := range []**os.File{&r.envShellFile, &r.envJSONFile} {
+		f := *fp
+		if f == nil {
+			continue
+		}
+		if err := f.Close(); err != nil && !errors.Is(err, os.ErrClosed) {
+			r.agentLogger.Warnf("[JobRunner] Error closing env file: %s", err)
+		}
+		if err := os.Remove(f.Name()); err != nil {
+			r.agentLogger.Warnf("[JobRunner] Error cleaning up env file: %s", err)
+		} else {
+			r.agentLogger.Debugf("[JobRunner] Deleted env file: %s", f.Name())
+		}
+		*fp = nil
+	}
 }
 
 // removeJobLogTmpfile closes and deletes the job log tmpfile, if there is one.
