@@ -50,7 +50,7 @@ func NewSilentExitError(code int) *SilentExitError {
 	return &SilentExitError{code: code}
 }
 
-// Error prints a message with the exit code. It should not be used as the
+// Error prints a message with the exit code. It should not be used as
 // the purpose of this error is to not print anything.
 func (e *SilentExitError) Error() string {
 	return fmt.Sprintf("silently exited status %d", e.code)

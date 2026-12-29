@@ -37,6 +37,9 @@ func (s *Server) router() chi.Router {
 
 		r.Post("/promise-failure", s.handlePromiseFailure)
 		r.Post("/errors", s.handleCapturedError)
+		if s.recordPhase != nil {
+			r.Post("/phases", s.handlePhase)
+		}
 	})
 
 	return r

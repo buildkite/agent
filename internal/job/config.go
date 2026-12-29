@@ -253,7 +253,7 @@ type ExecutorConfig struct {
 	// Service name to use when reporting traces.
 	TelemetryServiceName string
 
-	// Traceing context information
+	// Tracing context information
 	TracingTraceParent string
 
 	// W3C tracestate accompanying TracingTraceParent. Plumbed through to the
