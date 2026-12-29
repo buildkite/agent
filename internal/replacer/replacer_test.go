@@ -804,3 +804,43 @@ func FuzzReplacer(f *testing.F) {
 		}
 	})
 }
+
+func TestReplacerPrefixAndNeedleSameByteOverlap(t *testing.T) {
+	t.Parallel()
+
+	var sb strings.Builder
+	r := replacer.New(
+		&sb,
+		[]string{"PREFIX_bkua_aaaaaaaaaaaaaaaaaaaaaaaa!", "!SECRET"},
+		redact.Redacted,
+	)
+	r.AddPrefixes(redact.TokenPrefixes()...)
+
+	if _, err := r.Write([]byte("PREFIX_bkua_aaaaaaaaaaaaaaaaaaaaaaaa!SECRET")); err != nil {
+		t.Fatalf("r.Write() error = %v", err)
+	}
+	if err := r.Flush(); err != nil {
+		t.Fatalf("r.Flush() error = %v", err)
+	}
+	if got, want := sb.String(), "[REDACTED]"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+}
+
+func TestReplacerSizeConcurrent(t *testing.T) {
+	t.Parallel()
+
+	r := replacer.New(io.Discard, []string{"secret1"}, redact.Redacted)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			r.Add("secret2")
+			r.Reset([]string{"secret1"})
+		}
+	}()
+	for range 100 {
+		_ = r.Size()
+	}
+	<-done
+}
