@@ -481,6 +481,9 @@ func TestCacheEntryConfirm_Success(t *testing.T) {
 		if len(req.TargetPaths) != 1 || req.TargetPaths[0] != "node_modules" {
 			t.Errorf("req.TargetPaths = %v, want [node_modules]", req.TargetPaths)
 		}
+		if !req.Fallback {
+			t.Errorf("req.Fallback = false, want true")
+		}
 
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -493,6 +496,7 @@ func TestCacheEntryConfirm_Success(t *testing.T) {
 	_, _, err := client.CacheEntryConfirm(t.Context(), "test-slug", api.CacheEntryConfirmReq{
 		TargetPaths: []string{"node_modules"},
 		CacheKey:    []api.CacheKeyPart{{Value: "v1", Mandatory: true}},
+		Fallback:    true,
 	})
 	if err != nil {
 		t.Fatalf("CacheEntryConfirm error = %v, want nil", err)

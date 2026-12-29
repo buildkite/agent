@@ -84,8 +84,12 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	// run header rather than a group of its own, so a hit shows as a single group in the build log.
 	if err == nil && result.CacheRestored {
 		if ranFor, output, ok := readLog(logPath); ok {
-			_, _ = fmt.Fprintln(stderr, replayHeader(ranFor-time.Since(start)))
+			restoredIn := time.Since(start)
+			_, _ = fmt.Fprintln(stderr, replayHeader(ranFor, restoredIn))
 			l.Infof("%s", restoreReport(name, result, nil))
+			if ranFor-restoredIn <= -time.Second {
+				l.Warnf("Cache exec restore (%s) was slower than running the cached command (%s) for %q", formatCacheDuration(restoredIn), formatCacheDuration(ranFor), name)
+			}
 			_, _ = stdout.Write(output)
 			return nil
 		}
@@ -112,10 +116,8 @@ func RunExec(ctx context.Context, l logger.Logger, apiClient *api.Client, cfg Co
 	if err == nil {
 		l.Infof("Saving cache: %s", name)
 		var saved SaveResult
-		if saved, err = c.Save(ctx, name); err == nil && saved.CacheEntryCreated {
-			l.Infof("Cache saved: %s", name)
-		} else if err == nil {
-			l.Infof("Cache already exists, not saving: %s", name)
+		if saved, err = c.Save(ctx, name); err == nil {
+			logSaveResult(l, name, saved)
 		}
 	}
 	if err != nil {
@@ -164,13 +166,21 @@ func readLog(path string) (ranFor time.Duration, output []byte, ok bool) {
 	return ranFor, output, true
 }
 
-// replayHeader opens the replayed output's log group, making clear the command didn't run and highlighting the
-// time saved (Buildkite renders ANSI colours in group titles).
-func replayHeader(saved time.Duration) string {
-	if saved < time.Second {
+// replayHeader opens the replayed output's log group, making clear the command didn't run and highlighting
+// whether restoring the cache was faster or slower than running the command (Buildkite renders ANSI colours
+// in group titles).
+func replayHeader(ranFor, restoredIn time.Duration) string {
+	saved := ranFor - restoredIn
+	switch {
+	case saved >= time.Second:
+		return fmt.Sprintf("+++ ⚡ \x1b[1;32mCache exec saved %s\x1b[0m: replaying output, the command was not run", saved.Round(time.Second))
+	case saved <= -time.Second:
+		return fmt.Sprintf("+++ ⚠️ \x1b[1;33mCache exec was %s slower than running the command\x1b[0m (restore %s vs command %s): replaying output, the command was not run", (-saved).Round(time.Second), formatCacheDuration(restoredIn), formatCacheDuration(ranFor))
+	case restoredIn > 0 || ranFor > 0:
+		return fmt.Sprintf("+++ :package: Cache exec (restore %s vs command %s): replaying output, the command was not run", formatCacheDuration(restoredIn), formatCacheDuration(ranFor))
+	default:
 		return "+++ :package: Cache exec: replaying output, the command was not run"
 	}
-	return fmt.Sprintf("+++ ⚡ \x1b[1;32mCache exec saved %s\x1b[0m: replaying output, the command was not run", saved.Round(time.Second))
 }
 
 // recorder keeps the command's combined output, up to maxOutput, and whether it ended mid-line.

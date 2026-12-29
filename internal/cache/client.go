@@ -276,6 +276,9 @@ type RestoreResult struct {
 	// ExpiresAt indicates when this cache entry will expire.
 	ExpiresAt time.Time
 
+	// CleanupDuration is how long restore spent clearing target paths before extracting.
+	CleanupDuration time.Duration
+
 	// TotalDuration is the end-to-end duration of the restore operation.
 	TotalDuration time.Duration
 }
@@ -306,6 +309,9 @@ type ArchiveMetrics struct {
 
 // TransferMetrics contains metrics about upload and download operations.
 type TransferMetrics struct {
+	// Backend is the serving store ("s3", "nsc", "file", or "local").
+	Backend string
+
 	// BytesTransferred is the number of bytes uploaded or downloaded.
 	BytesTransferred int64
 
