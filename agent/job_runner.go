@@ -203,6 +203,10 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 		apiClient = apiClient.New(clientConf)
 	}
 
+	if conf.JobStatusInterval <= 0 {
+		conf.JobStatusInterval = 1 * time.Second
+	}
+
 	r := &JobRunner{
 		agentLogger:  l,
 		conf:         conf,
@@ -222,10 +226,6 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	r.VerificationFailureBehavior, err = r.normalizeVerificationBehavior(conf.AgentConfiguration.VerificationFailureBehaviour)
 	if err != nil {
 		return nil, fmt.Errorf("setting no signature behavior: %w", err)
-	}
-
-	if conf.JobStatusInterval == 0 {
-		conf.JobStatusInterval = 1 * time.Second
 	}
 
 	// The log streamer that will take the output chunks, and send them to
