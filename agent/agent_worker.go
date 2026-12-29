@@ -476,7 +476,7 @@ func (a *AgentWorker) Connect(ctx context.Context) error {
 	return a.client.Connect(ctx)
 }
 
-// Performs a heatbeat
+// Performs a heartbeat
 func (a *AgentWorker) Heartbeat(ctx context.Context) error {
 	// Retry the heartbeat a few times
 	r := roko.NewRetrier(

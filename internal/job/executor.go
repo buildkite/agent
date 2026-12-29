@@ -101,8 +101,8 @@ type Executor struct {
 	// cancelledAt is when Cancel was called. It is guarded by cancelMu.
 	cancelledAt time.Time
 
-	// redactors for the job logs. The will be populated with values both from environment variable and through the Job API.
-	// In order for the latter to happen, a reference is passed into the the Job API server as well
+	// redactors for the job logs. They will be populated with values both from environment variables and through the Job API.
+	// In order for the latter to happen, a reference is passed into the Job API server as well
 	redactors *replacer.Mux
 
 	// otlpJobLogger exports job log output as OTLP log records while job log
@@ -162,7 +162,7 @@ const (
 
 // Run the job and return the exit code
 func (e *Executor) Run(ctx context.Context) (exitCode int) {
-	// Create a context to use for cancelation of the job
+	// Create a context to use for cancellation of the job
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 

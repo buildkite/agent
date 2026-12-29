@@ -182,7 +182,7 @@ var PipelineUploadCommand = &cli.Command{
 		},
 
 		// Note: changes to these environment variables need to be reflected in the environment created
-		// in the job runner. At the momenet, that's at agent/job_runner.go:500-507
+		// in the job runner. At the moment, that's at agent/job_runner.go:500-507
 		&cli.StringFlag{
 			Name:    "jwks-file",
 			Usage:   "Path to a file containing a JWKS. Passing this flag enables pipeline signing",

@@ -432,8 +432,8 @@ func (e *invalidPluginsError) Error() string {
 }
 func (e *invalidPluginsError) Unwrap() error { return e.err }
 
-// validatePlugins unmarshal and validates the plugins, if the list of allowed plugins is set.
-// Disabled plugins or errors in json.Unmarshal will by-pass the plugin verification.
+// validatePlugins unmarshals and validates the plugins, if the list of allowed plugins is set.
+// Disabled plugins or errors in json.Unmarshal will bypass the plugin verification.
 func (r *JobRunner) validatePlugins() error {
 	if !r.conf.AgentConfiguration.PluginsEnabled {
 		return nil

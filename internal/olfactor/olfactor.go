@@ -20,7 +20,7 @@ type Olfactor struct {
 // elements of `smells` have been written to the io.Writer.
 //
 // If a smell is the empty string, we consider it to have been smelt, even if
-// nothing was wrtten to the io.Writer. This is consistent with the notion that
+// nothing was written to the io.Writer. This is consistent with the notion that
 // writing an empty string to a writer is the same as writing nothing to the
 // writer.
 func New(dst io.Writer, smells []string) (io.Writer, *Olfactor) {
