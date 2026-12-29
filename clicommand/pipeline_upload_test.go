@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -1160,6 +1161,59 @@ func TestIfChangedApplicator_WeirdPipeline(t *testing.T) {
 	ica.apply(l, steps)
 	if diff := cmp.Diff(steps, want, cmpopts.IgnoreUnexported(pipeline.CommandStep{})); diff != "" {
 		t.Errorf("after ica.apply(l, steps) (-got, +want):\n%s", diff)
+	}
+}
+
+func TestComputeGitDiff(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_SYSTEM", os.DevNull)
+
+	git := func(args ...string) {
+		t.Helper()
+		args = append([]string{"-c", "user.name=Test", "-c", "user.email=test@example.com"}, args...)
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %q error = %v\n%s", args, err, out)
+		}
+	}
+	write := func(path string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte("llamas\n"), 0o600); err != nil {
+			t.Fatalf("os.WriteFile(%q) error = %v", path, err)
+		}
+	}
+
+	for _, dir := range []string{"app", "docs"} {
+		if err := os.Mkdir(dir, 0o700); err != nil {
+			t.Fatalf("os.Mkdir(%q) error = %v", dir, err)
+		}
+	}
+	git("init", "--initial-branch=main")
+	write("app/guide.md")
+	git("add", ".")
+	git("commit", "--message=base")
+	git("switch", "--create=feature")
+	git("mv", "app/guide.md", "docs/guide.md")
+	write("docs/café.md")
+	git("add", ".")
+	git("commit", "--message=feature")
+
+	want := []string{"app/guide.md", "docs/café.md", "docs/guide.md"}
+
+	for _, test := range []struct{ name, diffBase string }{
+		{"merge base", "main"},
+		{"first parent", "feature"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			got, err := computeGitDiff(logger.NewBuffer(), test.diffBase)
+			if err != nil {
+				t.Fatalf("computeGitDiff(l, %q) error = %v", test.diffBase, err)
+			}
+			slices.Sort(got)
+			if diff := cmp.Diff(got, want); diff != "" {
+				t.Errorf("computeGitDiff(l, %q) diff (-got +want):\n%s", test.diffBase, diff)
+			}
+		})
 	}
 }
 
