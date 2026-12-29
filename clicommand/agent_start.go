@@ -88,7 +88,9 @@ On AWS or GCP, the agent can get the token itself, using the AWS credentials or
 GCP service account available to it. Pass the trust policy's URN as the
 audience:
 
-    $ buildkite-agent start --workload-identity-source aws-sts --trust-policy urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>
+    $ buildkite-agent start \
+        --workload-identity-source aws-sts \
+        --trust-policy urn:buildkite:agent:organization:ORG_UUID:trust-policy:POLICY_UUID
 `
 
 const pingModePingOnly = "ping-only"
@@ -875,7 +877,7 @@ var AgentStartCommand = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:    "trust-policy",
-			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:<org UUID>:trust-policy:<policy UUID>",
+			Usage:   "The agent trust policy's URN, used as the token's audience with --workload-identity-source aws-sts or gcp-metadata, such as urn:buildkite:agent:organization:ORG_UUID:trust-policy:POLICY_UUID",
 			Sources: cli.EnvVars("BUILDKITE_AGENT_TRUST_POLICY"),
 		},
 		EndpointFlag,
