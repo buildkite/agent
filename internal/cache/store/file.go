@@ -195,12 +195,7 @@ func (b *LocalFileBlob) Upload(ctx context.Context, srcPath, key string, _ time.
 		return nil, fmt.Errorf("failed to close temp file: %w", err)
 	}
 
-	// Remove existing file before rename (required for Windows atomicity)
-	if err := os.Remove(dataPath); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to remove existing file: %w", err)
-	}
-
-	if err := os.Rename(tmpData, dataPath); err != nil {
+	if err := replaceFile(tmpData, dataPath); err != nil {
 		return nil, fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
@@ -247,12 +242,7 @@ func (b *LocalFileBlob) Upload(ctx context.Context, srcPath, key string, _ time.
 		return nil, fmt.Errorf("failed to close metadata file: %w", err)
 	}
 
-	// Remove existing metadata file before rename (required for Windows atomicity)
-	if err := os.Remove(metaPath); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to remove existing metadata file: %w", err)
-	}
-
-	if err := os.Rename(tmpMeta, metaPath); err != nil {
+	if err := replaceFile(tmpMeta, metaPath); err != nil {
 		return nil, fmt.Errorf("failed to rename metadata file: %w", err)
 	}
 
@@ -361,12 +351,7 @@ func (b *LocalFileBlob) Download(ctx context.Context, key, destPath string) (*Tr
 		return nil, fmt.Errorf("failed to close temp file: %w", err)
 	}
 
-	// Remove existing file before rename (required for Windows atomicity)
-	if err := os.Remove(destPath); err != nil && !os.IsNotExist(err) {
-		return nil, fmt.Errorf("failed to remove existing file: %w", err)
-	}
-
-	if err := os.Rename(tmpDest, destPath); err != nil {
+	if err := replaceFile(tmpDest, destPath); err != nil {
 		return nil, fmt.Errorf("failed to rename temp file: %w", err)
 	}
 
@@ -499,6 +484,22 @@ func validateFileKey(key string) error {
 	}
 
 	return nil
+}
+
+// replaceFile moves src over dst. On POSIX, rename(2) replaces dst atomically
+// without removing it first (removing first creates an ENOENT window for
+// concurrent readers and loses dst if rename fails). On Windows, fall back to
+// removing dst before renaming if the direct rename fails.
+func replaceFile(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	} else if runtime.GOOS != "windows" {
+		return err
+	}
+	if err := os.Remove(dst); err != nil && !os.IsNotExist(err) {
+		return fmt.Errorf("failed to remove existing file: %w", err)
+	}
+	return os.Rename(src, dst)
 }
 
 // syncDir fsyncs dirPath so that renames into it are durable on POSIX.

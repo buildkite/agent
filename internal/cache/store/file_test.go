@@ -649,3 +649,63 @@ func TestSyncDir(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalFileBlobConcurrentUploadAndDownload(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX atomic rename test")
+	}
+
+	ctx := t.Context()
+	rootDir := t.TempDir()
+	workDir := t.TempDir()
+
+	blob, err := NewLocalFileBlob(ctx, fileURL(rootDir))
+	if err != nil {
+		t.Fatalf("NewLocalFileBlob: %v", err)
+	}
+
+	key := "test/cache/atomic.bin"
+	srcFile := filepath.Join(workDir, "src.bin")
+	content := []byte("atomic cache contents")
+	if err := os.WriteFile(srcFile, content, 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+	if _, err := blob.Upload(ctx, srcFile, key, 0); err != nil {
+		t.Fatalf("initial Upload: %v", err)
+	}
+
+	done := make(chan struct{})
+	errCh := make(chan error, 2)
+
+	go func() {
+		defer close(done)
+		for range 100 {
+			if _, err := blob.Upload(ctx, srcFile, key, 0); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	go func() {
+		destFile := filepath.Join(workDir, "dest.bin")
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			if _, err := blob.Download(ctx, key, destFile); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}()
+
+	<-done
+	close(errCh)
+	for err := range errCh {
+		t.Fatalf("concurrent Upload/Download failed: %v", err)
+	}
+}
