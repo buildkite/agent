@@ -6,18 +6,18 @@ import (
 	"unicode/utf8"
 )
 
-// FormatCommand formats a command amd arguments for human reading
+// FormatCommand formats a command and arguments for human reading
 func FormatCommand(command string, args []string) string {
-	truncate := func(s string, i int) string {
-		if len(s) < i {
+	truncate := func(s string, maxBytes int) string {
+		if len(s) <= maxBytes {
 			return s
 		}
-
-		if utf8.ValidString(s[:i]) {
-			return s[:i] + "..."
+		// Step back to a UTF-8 rune boundary so we never split a multi-byte rune.
+		n := maxBytes
+		for n > 0 && !utf8.RuneStart(s[n]) {
+			n--
 		}
-
-		return s[:i+1] + "..." // or i-1
+		return s[:n] + "..."
 	}
 
 	s := []string{command}
