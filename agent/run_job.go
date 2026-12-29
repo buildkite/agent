@@ -120,15 +120,15 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 	// Default exit status is no exit status
 	exit := core.ProcessExit{}
 
-	// Used to wait on various routines that we spin up
-	var wg sync.WaitGroup
+	var logProducer, statusChecker sync.WaitGroup
 	var postBootstrapHook string
 
 	// Set up a child context for helper goroutines related to running the job.
 	cctx, cancel := context.WithCancel(ctx)
-	defer func(ctx context.Context, wg *sync.WaitGroup) {
+	defer func() {
 		cancel()
-		r.cleanup(ctx, wg, exit, ignoreAgentInDispatches, postBootstrapHook)
+		// Use the parent context so stopping the helpers does not cancel the flush.
+		r.cleanup(ctx, &logProducer, &statusChecker, exit, ignoreAgentInDispatches, postBootstrapHook)
 
 		// In acquire-job mode, we want to return any failed exit code so that
 		// the program can exit with the same code.
@@ -137,7 +137,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 			// be being returned already.
 			err = errors.Join(exit, err)
 		}
-	}(ctx, &wg) // Note the non-cancellable context (ctx rather than cctx) here - we don't want to be interrupted during cleanup
+	}()
 
 	job := r.conf.Job
 
@@ -314,9 +314,9 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 	}
 
 	// Kick off log streaming and job status checking when the process starts.
-	wg.Go(func() { r.streamJobLogsAfterProcessStart(cctx) })
+	logProducer.Go(func() { r.streamJobLogsAfterProcessStart(ctx, cctx.Done()) })
 	if r.timingFile == nil {
-		wg.Go(func() { r.jobCancellationChecker(cctx, r.process.Done()) })
+		statusChecker.Go(func() { r.jobCancellationChecker(cctx, r.process.Done()) })
 		exit = r.runJob(cctx)
 		r.completion.start()
 	} else {
@@ -579,13 +579,18 @@ One or more containers connected to the agent, but then stopped communicating wi
 	return exit
 }
 
-func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.ProcessExit, ignoreAgentInDispatches *bool, postBootstrapHook string) {
+func (r *JobRunner) cleanup(ctx context.Context, logProducer, statusChecker *sync.WaitGroup, exit core.ProcessExit, ignoreAgentInDispatches *bool, postBootstrapHook string) {
 	finishedAt := time.Now()
+
+	flushStart := time.Now()
+
+	// Wait for the log streamer to finish enqueueing any output it has
+	// already read before we drain the remaining output and stop the workers.
+	logProducer.Wait()
 
 	// Flush the job logs. If the process is never started, then logs from prior to the attempt to
 	// start the process will still be buffered. Also, there may still be logs in the buffer that
 	// were left behind because the uploader goroutine exited before it could flush them.
-	flushStart := time.Now()
 	if err := r.logStreamer.Process(ctx, r.output.ReadAndTruncate()); err != nil {
 		r.agentLogger.Warnf("Log streamer couldn't process final logs: %v", err)
 	}
@@ -602,9 +607,8 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 		r.agentLogger.Warnf("%d chunks failed to upload for this job", count)
 	}
 
-	// Wait for the routines that we spun up to finish
-	r.agentLogger.Debugf("[JobRunner] Waiting for all other routines to finish")
-	wg.Wait()
+	// A cancelled status request can finish in parallel with the log flush.
+	statusChecker.Wait()
 
 	cleanupCtx, cancelCleanup := context.WithTimeout(context.WithoutCancel(ctx), jobExecutionCleanupTimeout)
 	if err := r.process.Cleanup(cleanupCtx); err != nil {
@@ -673,7 +677,9 @@ func (r *JobRunner) cleanup(ctx context.Context, wg *sync.WaitGroup, exit core.P
 
 // streamJobLogsAfterProcessStart waits for the process to start, then grabs the job output
 // every few seconds and sends it back to Buildkite.
-func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
+// stop ends polling, but only cancellation of the worker context ctx should
+// interrupt enqueueing output already removed from the buffer.
+func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context, stop <-chan struct{}) {
 	ctx, setStat, done := status.AddSimpleItem(ctx, "Job Log Streamer")
 	defer done()
 	setStat("🏃 Starting...")
@@ -684,7 +690,7 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 
 	select {
 	case <-r.process.Started():
-	case <-ctx.Done():
+	case <-stop:
 		return
 	}
 
@@ -737,7 +743,7 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 		select {
 		case <-time.After(jitter):
 			// continue below
-		case <-ctx.Done():
+		case <-stop:
 			return
 		case <-r.process.Done():
 			return
@@ -766,7 +772,7 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 			select {
 			case <-intervalTicker:
 				// continue next loop iteration
-			case <-ctx.Done():
+			case <-stop:
 				return
 			case <-r.process.Done():
 				return
@@ -778,7 +784,7 @@ func (r *JobRunner) streamJobLogsAfterProcessStart(ctx context.Context) {
 		select {
 		case <-rejitterTicker:
 			// continue next loop iteration
-		case <-ctx.Done():
+		case <-stop:
 			return
 		case <-r.process.Done():
 			return
