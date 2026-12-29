@@ -125,13 +125,17 @@ func (r *Replacer) Write(b []byte) (int, error) {
 
 	// 2. Search through b to find instances of strings to redact. Store the
 	//    ranges of redactions in r.redact.
+	partial, next := r.partialMatches, r.nextMatches
 	for n, c := range b {
+		// With no matches in flight, only a starting byte can change the match set.
+		if len(partial) == 0 && len(r.needlesByFirstByte[c]) == 0 && len(r.prefixesByFirstByte[c]) == 0 {
+			continue
+		}
 		bufidx := n + prevBufLen // where we are in the whole buffer
 
 		// In the middle of matching?
-		for _, s := range r.partialMatches {
-			// It's one more byte from the stream that matched (if s survives
-			// and is added to nextMatches).
+		for _, s := range partial {
+			// Count this byte if the match survives.
 			s.matched++
 
 			// Finished matching a prefix, and now matching its body?
@@ -152,7 +156,7 @@ func (r *Replacer) Write(b []byte) (int, error) {
 				// has reached the maximum length, in which case the match
 				// ends here.
 				if body := s.matched - len(s.needle); body < s.prefix.maxBody {
-					r.nextMatches = append(r.nextMatches, s)
+					next = append(next, s)
 					continue
 				}
 				r.completedMatches = append(r.completedMatches, subrange{
@@ -174,7 +178,7 @@ func (r *Replacer) Write(b []byte) (int, error) {
 				case '\t', '\n', '\v', '\f', '\r', ' ':
 					// Match repetitions of arbitrary whitespace.
 					// State which continues matching \n:
-					r.nextMatches = append(r.nextMatches, s)
+					next = append(next, s)
 					// State that has finished matching \n:
 					s.position++ // and continue below
 
@@ -196,7 +200,7 @@ func (r *Replacer) Write(b []byte) (int, error) {
 			// survives to match its body on the following bytes.)
 			if s.position < len(s.needle) || s.prefix != nil {
 				// This state survives for another byte.
-				r.nextMatches = append(r.nextMatches, s)
+				next = append(next, s)
 				continue
 			}
 
@@ -218,7 +222,7 @@ func (r *Replacer) Write(b []byte) (int, error) {
 				})
 				continue
 			}
-			r.nextMatches = append(r.nextMatches, partialMatch{
+			next = append(next, partialMatch{
 				needle:   s,
 				matched:  1,
 				position: 1,
@@ -227,7 +231,7 @@ func (r *Replacer) Write(b []byte) (int, error) {
 		for _, p := range r.prefixesByFirstByte[c] {
 			// A single-byte prefix is not a pathological case: the match
 			// only completes once the body has been matched.
-			r.nextMatches = append(r.nextMatches, partialMatch{
+			next = append(next, partialMatch{
 				needle:   p.prefix,
 				matched:  1,
 				position: 1,
@@ -235,11 +239,10 @@ func (r *Replacer) Write(b []byte) (int, error) {
 			})
 		}
 
-		// r.nextMatches now contains the new set of partial matches.
-		// Re-use the storage for the old r.partialMatches for the new
-		// r.nextMatches, instead of allocating a new one.
-		r.partialMatches, r.nextMatches = r.nextMatches, r.partialMatches[:0]
+		// Reuse the old match storage for the next byte.
+		partial, next = next, partial[:0]
 	}
+	r.partialMatches, r.nextMatches = partial, next
 
 	// 3. Merge overlapping redaction ranges.
 	// Because they were added from start to end, they are in order.
