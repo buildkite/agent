@@ -192,7 +192,8 @@ var codeUnrecoverable = map[connect.Code]bool{
 	// Unavailable (429, 502, 503, 504) and Unknown (all other HTTP statuses).
 }
 
-func isUnrecoverable(err error) bool {
+// IsUnrecoverable reports whether err includes an unrecoverable agent error.
+func IsUnrecoverable(err error) bool {
 	var u *errUnrecoverable
 	if errors.As(err, &u) {
 		return true

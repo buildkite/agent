@@ -746,6 +746,61 @@ func writePausedStartupHook(t *testing.T, hooks, marker string) {
 	}
 }
 
+func TestAgentStartExitError(t *testing.T) {
+	t.Parallel()
+
+	heartbeatServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.Error(w, "heartbeat rejected", http.StatusUnauthorized)
+	}))
+	t.Cleanup(heartbeatServer.Close)
+	worker := agent.NewAgentWorker(
+		logger.Discard,
+		&api.AgentRegisterResponse{Endpoint: heartbeatServer.URL},
+		nil,
+		api.NewClient(logger.Discard, api.Config{}),
+		agent.AgentWorkerConfig{},
+	)
+	heartbeatErr := worker.Heartbeat(t.Context())
+	if heartbeatErr == nil {
+		t.Fatal("Heartbeat() unexpectedly succeeded")
+	}
+
+	jobExit := core.ProcessExit{Status: 143}
+	cancelledJob := errors.Join(jobExit, heartbeatErr)
+	tests := []struct {
+		name    string
+		err     error
+		reflect bool
+		code    int
+	}{
+		{name: "job failure", err: jobExit, code: 0},
+		{name: "reflected job failure", err: jobExit, reflect: true, code: 143},
+		{name: "heartbeat failure", err: heartbeatErr, code: 1},
+		{name: "job failure with heartbeat failure", err: cancelledJob, code: 1},
+		{name: "reflected job failure with heartbeat failure", err: cancelledJob, reflect: true, code: 143},
+		{name: "acquisition rejected", err: errors.Join(core.ErrJobAcquisitionRejected, cancelledJob), code: 27},
+		{name: "job locked", err: errors.Join(core.ErrJobLocked, cancelledJob), code: 28},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := agentStartExitError(tt.err, tt.reflect)
+			var exitErr cli.ExitCoder
+			var code int
+			if errors.As(err, &exitErr) {
+				code = exitErr.ExitCode()
+			} else {
+				code = PrintMessageAndReturnExitCode(err)
+			}
+			if code != tt.code {
+				t.Errorf("exit code = %d, want %d (error: %v)", code, tt.code, err)
+			}
+			if tt.code != 0 && !errors.Is(err, tt.err) {
+				t.Errorf("error = %v, want it to preserve %v", err, tt.err)
+			}
+		})
+	}
+}
+
 func TestAgentStartJobLocked_ExitCode28(t *testing.T) {
 	t.Parallel()
 

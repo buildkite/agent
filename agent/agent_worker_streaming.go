@@ -182,7 +182,7 @@ func (a *streamLoopState) startStream(ctx, streamCtx context.Context) error {
 	stream, err := a.apiClient.StreamPings(streamCtx, a.agent.UUID)
 	if err != nil {
 		a.logger.Debugf("[runStreamingPingLoop] Connection failed: %v", err)
-		if isUnrecoverable(err) {
+		if IsUnrecoverable(err) {
 			a.logger.Debugf("[runStreamingPingLoop] Stopping because the error is unrecoverable")
 			return err
 		}
@@ -230,7 +230,7 @@ func (a *streamLoopState) handle(ctx context.Context, msg *agentedgev1.StreamPin
 		// TODO: after we've made streaming endpoints generally available,
 		// think about making some of these logs error or warning level.
 		a.logger.Debugf("[runStreamingPingLoop] Connection to ping stream failed or ended: %v", streamErr)
-		if isUnrecoverable(streamErr) {
+		if IsUnrecoverable(streamErr) {
 			a.logger.Debugf("[runStreamingPingLoop] Stopping because the error is unrecoverable")
 			return streamErr
 		}

@@ -1685,34 +1685,42 @@ var AgentStartCommand = &cli.Command{
 			pool.StartStatusServer(ctx, l, cfg.HealthCheckAddr)
 		}
 
-		var exit core.ProcessExit
-		switch err := pool.Start(ctx); {
-		case errors.Is(err, core.ErrJobAcquisitionRejected):
-			// If the agent tried to acquire a job, but it couldn't because the job was already taken, we should exit with a
-			// specific exit code so that the caller can know that this job can't be acquired.
+		return agentStartExitError(pool.Start(ctx), cfg.ReflectExitStatus)
+	},
+}
 
-			return cli.Exit(err, acquisitionFailedExitCode)
+func agentStartExitError(err error, reflectExitStatus bool) error {
+	var exit core.ProcessExit
+	switch {
+	case errors.Is(err, core.ErrJobAcquisitionRejected):
+		// If the agent tried to acquire a job, but it couldn't because the job was already taken, we should exit with a
+		// specific exit code so that the caller can know that this job can't be acquired.
 
-		case errors.Is(err, core.ErrJobLocked):
-			// If the agent tried to acquire a job, but it couldn't because the job is locked (waiting for dependencies),
-			// we should exit with a specific exit code so that the caller can know that this job is locked.
+		return cli.Exit(err, acquisitionFailedExitCode)
 
-			const jobLockedExitCode = 28
-			return cli.Exit(err, jobLockedExitCode)
+	case errors.Is(err, core.ErrJobLocked):
+		// If the agent tried to acquire a job, but it couldn't because the job is locked (waiting for dependencies),
+		// we should exit with a specific exit code so that the caller can know that this job is locked.
 
-		case errors.As(err, &exit):
-			if cfg.ReflectExitStatus {
-				// If the agent acquired a job and it failed or was cancelled,
-				// then report its exit code as our own.
-				return cli.Exit(err, exit.Status)
-			}
-			// The job ran. Even though it failed, the agent did its job.
-			return nil
+		const jobLockedExitCode = 28
+		return cli.Exit(err, jobLockedExitCode)
 
-		default:
+	case errors.As(err, &exit):
+		if reflectExitStatus {
+			// If the agent acquired a job and it failed or was cancelled,
+			// then report its exit code as our own.
+			return cli.Exit(err, exit.Status)
+		}
+		// An unrecoverable agent error can cancel the job and be joined with its exit status.
+		if agent.IsUnrecoverable(err) {
 			return err
 		}
-	},
+		// The job ran. Even though it failed, the agent did its job.
+		return nil
+
+	default:
+		return err
+	}
 }
 
 func parseAndValidateJWKS(_ context.Context, keysetType, path string) (jwk.Set, error) {
