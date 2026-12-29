@@ -170,6 +170,9 @@ func TestCheckoutMirrorLFSCache(t *testing.T) {
 			e.GitSparseCheckoutMode = test.sparseMode.String()
 			e.GitSparseCheckoutPaths = test.paths
 			e.shell.Env.Set("GIT_LFS_SKIP_SMUDGE", "1")
+			// The test shell doesn't inherit the Git config set up above.
+			e.shell.Env.Set("GIT_CONFIG_GLOBAL", os.Getenv("GIT_CONFIG_GLOBAL"))
+			e.shell.Env.Set("GIT_CONFIG_NOSYSTEM", os.Getenv("GIT_CONFIG_NOSYSTEM"))
 			mirror := expectedOnHostMirrorDir(e)
 			if test.noMirror {
 				e.GitMirrorsPath = ""
