@@ -535,3 +535,35 @@ func waitUntilReady(t *testing.T, p *process.Process, stdoutr *io.PipeReader) {
 		t.Fatalf("io.ReadFull(stdoutr, buf) read %q, want %q", got, wantReady)
 	}
 }
+
+func TestProcessDoneSynchronizesWaitStatusAndResult(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sh")
+	}
+
+	for i := range 20 {
+		p := process.New(logger.Discard, process.Config{
+			Path: "sh",
+			Args: []string{"-c", "exit 7"},
+		})
+
+		doneCh := make(chan struct{})
+		go func() {
+			defer close(doneCh)
+			<-p.Done()
+			if got, want := p.WaitStatus().ExitStatus(), 7; got != want {
+				t.Errorf("iteration %d: p.WaitStatus().ExitStatus() = %d, want %d", i, got, want)
+			}
+			if p.WaitResult() == nil {
+				t.Errorf("iteration %d: p.WaitResult() = nil, want non-nil exit error", i)
+			}
+		}()
+
+		if err := p.Run(t.Context()); err != nil {
+			t.Fatalf("iteration %d: p.Run() = %v", i, err)
+		}
+		<-doneCh
+	}
+}

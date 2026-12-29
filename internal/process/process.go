@@ -141,11 +141,15 @@ func (p *Process) pid() int { return p.command.Process.Pid }
 
 // WaitResult returns the raw error returned by Wait()
 func (p *Process) WaitResult() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.waitResult
 }
 
 // WaitStatus returns the status of the Wait() call
 func (p *Process) WaitStatus() WaitStatus {
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	return p.status
 }
 
@@ -344,10 +348,11 @@ func (p *Process) copyPTYToStdout(pty *os.File, copyDone chan<- struct{}) {
 func (p *Process) complete(waitResult error) error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	// Close p.done after p.waitResult and p.status are finalized (and before
+	// releasing p.mu), so callers waking from Done() always observe final values.
+	defer close(p.done)
 
 	p.waitResult = waitResult
-	// Signal waiting consumers in Done() by closing the done channel
-	close(p.done)
 
 	// Convert the wait result into a native WaitStatus
 	if waitResult != nil {
