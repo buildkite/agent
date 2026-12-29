@@ -525,7 +525,7 @@ var BootstrapCommand = &cli.Command{
 			allowedRepositories = append(allowedRepositories, compiled)
 		}
 
-		// Configure the bootstraper
+		// Configure the bootstrapper
 		bootstrap := job.New(job.ExecutorConfig{
 			AllowedRepositories:          allowedRepositories,
 			AgentName:                    cfg.AgentName,

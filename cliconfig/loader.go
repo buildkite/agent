@@ -166,7 +166,7 @@ func (l *Loader) Load() (warnings []string, err error) {
 				}
 			}
 
-			// Validate the fieid, and if it fails, return its
+			// Validate the field, and if it fails, return its
 			// error.
 			err := l.validateField(fieldName, label, validationRules)
 			if err != nil {

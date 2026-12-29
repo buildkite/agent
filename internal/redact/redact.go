@@ -181,6 +181,16 @@ func URLQueriesInText(text string) string {
 	})
 }
 
+// StringWithTokens masks registered log secrets and Buildkite tokens in job metadata.
+func StringWithTokens(input string, needles []string) string {
+	var out strings.Builder
+	redactor := replacer.New(&out, needles, Redacted)
+	redactor.AddPrefixes(TokenPrefixes()...)
+	_, _ = io.WriteString(redactor, input)
+	_ = redactor.Flush() // strings.Builder cannot fail
+	return out.String()
+}
+
 // String is a convenience wrapper for redacting small strings.
 // This is fine to call repeatedly with many separate strings, but avoid using
 // this to redact large streams - it requires buffering the whole input and
