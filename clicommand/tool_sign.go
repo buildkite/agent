@@ -393,12 +393,13 @@ func signOffline(ctx context.Context, c *cli.Command, l logger.Logger, key signa
 	}
 
 	if cfg.Debug {
-		enc := yaml.NewEncoder(c.Root().Writer)
+		var buf strings.Builder
+		enc := yaml.NewEncoder(&buf)
 		enc.SetIndent(yamlIndent)
 		if err := enc.Encode(parsedPipeline); err != nil {
 			return fmt.Errorf("couldn't encode pipeline: %w", err)
 		}
-		l.Debugf("Pipeline parsed successfully:\n%v", parsedPipeline)
+		l.Debugf("Pipeline parsed successfully:\n%s", buf.String())
 	}
 
 	// Merge pipeline-level secrets with step-level secrets before signing
@@ -465,12 +466,13 @@ func signWithGraphQL(ctx context.Context, c *cli.Command, l logger.Logger, key s
 	}
 
 	if cfg.Debug {
-		enc := yaml.NewEncoder(c.Root().Writer)
+		var buf strings.Builder
+		enc := yaml.NewEncoder(&buf)
 		enc.SetIndent(yamlIndent)
 		if err := enc.Encode(parsedPipeline); err != nil {
 			return fmt.Errorf("couldn't encode pipeline: %w", err)
 		}
-		debugL.Debugf("Pipeline parsed successfully: %v", parsedPipeline)
+		debugL.Debugf("Pipeline parsed successfully:\n%s", buf.String())
 	}
 
 	// Merge pipeline-level secrets with step-level secrets before signing
