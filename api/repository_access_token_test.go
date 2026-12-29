@@ -85,3 +85,50 @@ func TestGenerateGithubCodeAccessTokenUsesRepositoryEndpoint(t *testing.T) {
 		t.Errorf("token = %q, want %q", got, want)
 	}
 }
+
+func TestGenerateRepositoryCredentialsRetriesWithFreshConnection(t *testing.T) {
+	t.Parallel()
+
+	var attempts atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		var body api.RepositoryAccessTokenRequest
+		if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
+			t.Errorf("attempt %d: decoding body: %v", attempts.Load(), err)
+			http.Error(rw, `{"message":"bad body"}`, http.StatusBadRequest)
+			return
+		}
+		if got, want := body.RepoURL, "https://git.example.com/acme/widgets.git"; got != want {
+			t.Errorf("repo_url = %q, want %q", got, want)
+		}
+
+		if attempts.Add(1) == 1 {
+			// Force a fresh connection on retry so net/http does not invoke GetBody
+			// via its reused-connection nothingWrittenError recovery path.
+			rw.Header().Set("Connection", "close")
+			rw.Header().Set("Retry-After", "0")
+			http.Error(rw, `{"message":"retry"}`, http.StatusServiceUnavailable)
+			return
+		}
+		fmt.Fprint(rw, `{"token":"repository-token"}`) //nolint:errcheck
+	}))
+	t.Cleanup(server.Close)
+
+	client := api.NewClient(logger.Discard, api.Config{Endpoint: server.URL, Token: "agent-token"})
+	creds, response, err := client.GenerateRepositoryCredentials(
+		t.Context(),
+		"https://git.example.com/acme/widgets.git",
+		"job-id",
+	)
+	if err != nil {
+		t.Fatalf("GenerateRepositoryCredentials() error = %v", err)
+	}
+	if got, want := creds.Token, "repository-token"; got != want {
+		t.Errorf("token = %q, want %q", got, want)
+	}
+	if got, want := response.StatusCode, http.StatusOK; got != want {
+		t.Errorf("status = %d, want %d", got, want)
+	}
+	if got, want := attempts.Load(), int32(2); got != want {
+		t.Errorf("attempts = %d, want %d", got, want)
+	}
+}
