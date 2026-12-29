@@ -202,7 +202,7 @@ func (a *pingLoopState) pingLoopInner(ctx context.Context) error {
 // Performs a ping that checks Buildkite for a job or action to take
 // Returns a job, or nil if none is found
 func (a *AgentWorker) Ping(ctx context.Context) (jobID, action string, err error) {
-	ping, resp, pingErr := a.apiClient.Ping(ctx)
+	ping, resp, pingErr := a.currentAPIClient().Ping(ctx)
 	// wait a minute, where's my if err != nil block? TL;DR look for pingErr ~20 lines down
 	// the api client returns an error if the response code isn't a 2xx, but there's still information in resp and ping
 	// that we need to check out to do special handling for specific error codes or messages in the response body
@@ -250,7 +250,7 @@ func (a *AgentWorker) Ping(ctx context.Context) (jobID, action string, err error
 
 	// Should we switch endpoints?
 	if ping.Endpoint != "" && ping.Endpoint != a.agent.Endpoint {
-		newAPIClient := a.apiClient.FromPing(ping)
+		newAPIClient := a.currentAPIClient().FromPing(ping)
 
 		// Before switching to the new one, do a ping test to make sure it's
 		// valid. If it is, switch and carry on, otherwise ignore the switch
@@ -259,7 +259,9 @@ func (a *AgentWorker) Ping(ctx context.Context) (jobID, action string, err error
 			a.logger.Warnf("Failed to ping the new endpoint %s - ignoring switch for now (%s)", ping.Endpoint, err)
 		} else {
 			// Replace the APIClient and process the new ping
+			a.apiClientMu.Lock()
 			a.apiClient = newAPIClient
+			a.apiClientMu.Unlock()
 			a.agent.Endpoint = ping.Endpoint
 			ping = newPing
 		}

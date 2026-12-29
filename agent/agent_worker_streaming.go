@@ -179,7 +179,7 @@ func (a *streamLoopState) becomeHealthy() {
 func (a *streamLoopState) startStream(ctx, streamCtx context.Context) error {
 	a.setStat(fmt.Sprintf("📱 Connecting to ping stream (attempt %d)...", a.attempts))
 	a.logger.Debugf("[runStreamingPingLoop] Connecting (attempt %d)", a.attempts)
-	stream, err := a.apiClient.StreamPings(streamCtx, a.agent.UUID)
+	stream, err := a.currentAPIClient().StreamPings(streamCtx, a.agent.UUID)
 	if err != nil {
 		a.logger.Debugf("[runStreamingPingLoop] Connection failed: %v", err)
 		if isUnrecoverable(err) {

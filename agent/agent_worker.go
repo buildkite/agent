@@ -69,8 +69,10 @@ type agentStats struct {
 type AgentWorker struct {
 	stats agentStats
 
-	// The API Client used when this agent is communicating with the API
-	apiClient *api.Client
+	// The API Client used when this agent is communicating with the API.
+	// apiClientMu protects apiClient because Ping can replace it on redirect.
+	apiClientMu sync.Mutex
+	apiClient   *api.Client
 
 	// The core Client is used to drive some APIClient methods
 	client *core.Client
@@ -137,6 +139,13 @@ const (
 	agentWorkerStateIdle agentWorkerState = "idle"
 	agentWorkerStateBusy agentWorkerState = "busy"
 )
+
+// Take a snapshot so a request or long-lived stream never holds up a redirect.
+func (a *AgentWorker) currentAPIClient() *api.Client {
+	a.apiClientMu.Lock()
+	defer a.apiClientMu.Unlock()
+	return a.apiClient
+}
 
 func (a *AgentWorker) setBusy(jobID string) {
 	a.stateMtx.Lock()
@@ -416,7 +425,7 @@ func (a *AgentWorker) reportGracefulStopToAPI() {
 	reportCtx, cancel := context.WithTimeout(context.Background(), gracefulStopReportTimeout)
 	defer cancel()
 
-	if _, err := a.apiClient.Stop(reportCtx, &api.AgentStopRequest{}); err != nil {
+	if _, err := a.currentAPIClient().Stop(reportCtx, &api.AgentStopRequest{}); err != nil {
 		a.logger.Warnf("Failed to report graceful stop to Buildkite: %v", err)
 		return
 	}
@@ -485,7 +494,7 @@ func (a *AgentWorker) Heartbeat(ctx context.Context) error {
 	)
 
 	beat, resp, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) (*api.Heartbeat, *api.Response, error) {
-		return a.apiClient.Heartbeat(ctx)
+		return a.currentAPIClient().Heartbeat(ctx)
 	})
 	if err != nil && resp != nil && !api.IsRetryable(resp, err) {
 		err = &errUnrecoverable{action: "Heartbeat", response: resp, err: err}
@@ -558,7 +567,7 @@ func (a *AgentWorker) RunJob(ctx context.Context, acceptResponse *api.Job, ignor
 	})
 
 	// Now that we've got a job to do, we can start it.
-	jr, err := NewJobRunner(ctx, a.logger, a.apiClient, JobRunnerConfig{
+	jr, err := NewJobRunner(ctx, a.logger, a.currentAPIClient(), JobRunnerConfig{
 		Job:                             acceptResponse,
 		JWKS:                            a.agentConfiguration.VerificationJWKS,
 		Debug:                           a.debug,
