@@ -64,3 +64,27 @@ func TestScanLines(t *testing.T) {
 		t.Errorf("lines diff (-got +want):\n%s", diff)
 	}
 }
+
+func TestScanLinesLongLineMultipleOfBufferAtEOF(t *testing.T) {
+	// bufio.NewReader uses a 4096-byte buffer; a line of exactly 4096 bytes
+	// with no trailing newline returns (4096 bytes, isPrefix=true, nil) and
+	// then (nil, false, io.EOF) on the next ReadLine call.
+	input := strings.Repeat("a", 4096)
+	var lines []string
+	scanner := process.NewScanner(logger.Discard)
+	if err := scanner.ScanLines(strings.NewReader(input), func(line string) {
+		lines = append(lines, line)
+	}); err != nil {
+		t.Fatalf("scanner.ScanLines() error = %v", err)
+	}
+	if len(lines) != 1 || lines[0] != input {
+		t.Fatalf("got %d lines (first len=%d), want 1 line of len %d", len(lines), firstLen(lines), len(input))
+	}
+}
+
+func firstLen(lines []string) int {
+	if len(lines) == 0 {
+		return 0
+	}
+	return len(lines[0])
+}
