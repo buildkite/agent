@@ -729,6 +729,41 @@ func TestCleanPath(t *testing.T) {
 		}
 	})
 
+	t.Run("protects real ancestors of symlinked working directory and home", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("symlink creation needs privileges on Windows")
+		}
+		storage, jobs := t.TempDir(), t.TempDir()
+		builds := mkdir(t, filepath.Join(storage, "builds"))
+		alias := filepath.Join(t.TempDir(), "builds")
+		if err := os.Symlink(builds, alias); err != nil {
+			t.Fatal(err)
+		}
+		jobUnderLink := mkdir(t, filepath.Join(builds, "job"))
+		symlinkJob := filepath.Join(t.TempDir(), "job-link")
+		if err := os.Symlink(mkdir(t, filepath.Join(jobs, "job")), symlinkJob); err != nil {
+			t.Fatal(err)
+		}
+
+		for _, tc := range []struct {
+			target, work string
+		}{
+			{storage, filepath.Join(alias, "job")},
+			{jobs, symlinkJob},
+		} {
+			if err := cleanPath(t.Context(), tc.target, tc.work); err == nil || !strings.Contains(err.Error(), "protected directory") {
+				t.Errorf("cleanPath(%q, %q) = %v, want protected directory error", tc.target, tc.work, err)
+			}
+		}
+		t.Setenv("HOME", filepath.Join(alias, "job"))
+		if err := cleanPath(t.Context(), storage, workDir(t)); err == nil || !strings.Contains(err.Error(), "protected directory") {
+			t.Errorf("cleanPath(%q) with symlinked HOME = %v, want protected directory error", storage, err)
+		}
+		if _, err := os.Stat(jobUnderLink); err != nil {
+			t.Errorf("job directory should still exist: %v", err)
+		}
+	})
+
 	t.Run("respects context cancellation", func(t *testing.T) {
 		dir := t.TempDir()
 		testDir := filepath.Join(dir, "cache")
