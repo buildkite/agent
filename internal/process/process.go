@@ -89,7 +89,7 @@ type Config struct {
 	PTY               bool
 	Path              string
 	Args              []string
-	Env               []string
+	Env               []string // The complete environment; nil inherits the current process's
 	Stdin             io.Reader
 	Stdout            io.Writer
 	Stderr            io.Writer
@@ -229,12 +229,7 @@ func (p *Process) setup(ctx context.Context) error {
 	p.done = cmp.Or(p.done, make(chan struct{}))
 	p.started = cmp.Or(p.started, make(chan struct{}))
 
-	// Copy the current processes ENV and merge in the new ones. We do this
-	// so the sub process gets PATH and stuff. We merge our path in over
-	// the top of the current one so the ENV from Buildkite and the agent
-	// take precedence over the agent
-	currentEnv := os.Environ()
-	p.command.Env = append(currentEnv, p.conf.Env...)
+	p.command.Env = p.conf.Env
 	return nil
 }
 
@@ -245,7 +240,7 @@ func (p *Process) startWithPTY(ctx context.Context) (func(), error) {
 	p.logger.Debugf("[Process] Running with a PTY")
 
 	// Commands like tput expect a TERM value for a PTY
-	p.command.Env = append(p.command.Env, "TERM="+termType)
+	p.command.Env = append(p.command.Environ(), "TERM="+termType)
 
 	rawPTY := experiments.IsEnabled(ctx, experiments.PTYRaw)
 
