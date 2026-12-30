@@ -7,9 +7,13 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -115,7 +119,128 @@ func hasGitCommit(ctx context.Context, sh *shell.Shell, gitDir, commit string) b
 	return true
 }
 
-func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags []string, reference string) (retErr error) {
+// maxDefaultGitCheckoutWorkers caps the agent's default checkout.workers value
+// so parallel checkouts don't oversubscribe CPU, IOPS, or memory on high-core
+// hosts or multi-agent machines.
+const maxDefaultGitCheckoutWorkers = 8
+
+// defaultGitCheckoutWorkers returns the capped worker count for parallel
+// checkouts. runtime.GOMAXPROCS(0) is container-aware on Go 1.25+, avoiding
+// Git's checkout.workers=0 oversubscription under cgroup CPU limits.
+func defaultGitCheckoutWorkers() int {
+	return min(runtime.GOMAXPROCS(0), maxDefaultGitCheckoutWorkers)
+}
+
+// gitCheckoutWorkersEnv returns extra Git config environment variables setting
+// checkout.workers to the capped default when parallel checkout can help and
+// checkout.workers is not already configured in Git.
+//
+// When includeLocal is false (before a fresh clone), local repository discovery
+// is bounded with GIT_CEILING_DIRECTORIES so a parent directory's .git/config
+// is not mistaken for this checkout's config.
+func gitCheckoutWorkersEnv(ctx context.Context, sh *shell.Shell, includeLocal bool) *env.Environment {
+	workers := defaultGitCheckoutWorkers()
+	if workers <= 1 {
+		return nil
+	}
+	if gitCheckoutWorkersConfigured(ctx, sh, includeLocal) {
+		return nil
+	}
+	return gitConfigEnvWithCheckoutWorkers(sh.Env, workers)
+}
+
+const gitCheckoutWorkersPreCloneRegexp = `^(checkout\.workers$|includeif\.)`
+
+func gitCheckoutWorkersConfigured(ctx context.Context, sh *shell.Shell, includeLocal bool) bool {
+	// GIT_CONFIG makes `git config` read only that file, ignoring system,
+	// global, local, and GIT_CONFIG_* scopes that checkout commands still read.
+	if sh.Env != nil && sh.Env.Exists("GIT_CONFIG") {
+		return true
+	}
+	opts := []shell.RunCommandOpt{shell.ShowStderr(false)}
+	args := []string{"config", "--get", "checkout.workers"}
+	if !includeLocal {
+		// Before `git clone` creates `.git`, Git cannot evaluate conditional
+		// includes such as `[includeIf "gitdir:..."]`. Fail safe if any
+		// includeIf is configured; buildWorktree will probe again once `.git`
+		// exists and inject the default if checkout.workers is still unset.
+		args = []string{"config", "--get-regexp", gitCheckoutWorkersPreCloneRegexp}
+		if ceiling := gitCeilingDirectories(sh.Env, sh.Getwd()); ceiling != "" {
+			opts = append(opts, shell.WithExtraEnv(env.FromMap(map[string]string{
+				"GIT_CEILING_DIRECTORIES": ceiling,
+			})))
+		}
+	}
+	_, err := sh.Command("git", args...).RunAndCaptureStdout(ctx, opts...)
+	if err == nil {
+		return true
+	}
+	// Exit code 1 means no matching key exists in any active Git config scope.
+	// Fail safe on any other error (such as broken config or a cancelled
+	// context) so we leave Git's own config handling untouched.
+	return !shell.IsExitError(err) || shell.ExitCode(err) != 1
+}
+
+// gitCeilingDirectories returns a GIT_CEILING_DIRECTORIES value that prevents
+// Git from discovering a repository above wd while preserving any existing
+// ceiling directories.
+func gitCeilingDirectories(environ *env.Environment, wd string) string {
+	if wd == "" {
+		return ""
+	}
+	cleanWD := filepath.Clean(wd)
+	var dirs []string
+	appendUnique := func(dir string) {
+		if dir != "" && !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	if environ != nil {
+		if existing, ok := environ.Get("GIT_CEILING_DIRECTORIES"); ok && existing != "" {
+			dirs = append(dirs, existing)
+		}
+	}
+	if parent := filepath.Dir(cleanWD); parent != cleanWD {
+		appendUnique(parent)
+		if resolved, err := filepath.EvalSymlinks(parent); err == nil {
+			appendUnique(resolved)
+		}
+	}
+	// Also resolve symlinks on wd itself so a symlinked checkout directory
+	// pointing inside an ancestor Git repo is bounded after Git calls getcwd().
+	if resolvedWD, err := filepath.EvalSymlinks(cleanWD); err == nil {
+		if resolvedParent := filepath.Dir(resolvedWD); resolvedParent != resolvedWD {
+			appendUnique(resolvedParent)
+		}
+	}
+	return strings.Join(dirs, string(os.PathListSeparator))
+}
+
+// gitConfigEnvWithCheckoutWorkers returns extra environment variables that
+// append checkout.workers=<workers> via GIT_CONFIG_COUNT while preserving any
+// existing GIT_CONFIG_COUNT entries in base.
+func gitConfigEnvWithCheckoutWorkers(base *env.Environment, workers int) *env.Environment {
+	if workers <= 1 {
+		return nil
+	}
+	count := 0
+	if base != nil {
+		if raw, ok := base.Get("GIT_CONFIG_COUNT"); ok && raw != "" {
+			parsed, err := strconv.Atoi(raw)
+			if err != nil || parsed < 0 {
+				return nil
+			}
+			count = parsed
+		}
+	}
+	extra := env.New()
+	extra.Set("GIT_CONFIG_COUNT", strconv.Itoa(count+1))
+	extra.Set(fmt.Sprintf("GIT_CONFIG_KEY_%d", count), "checkout.workers")
+	extra.Set(fmt.Sprintf("GIT_CONFIG_VALUE_%d", count), strconv.Itoa(workers))
+	return extra
+}
+
+func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags []string, reference string, runOpts ...shell.RunCommandOpt) (retErr error) {
 	var output gitErrorOutput
 	defer func() { captureGitError(ctx, sh, retErr, output.String()) }()
 
@@ -130,7 +255,8 @@ func gitCheckout(ctx context.Context, sh *shell.Shell, gitCheckoutFlags []string
 	const badReference = "fatal: reference is not a tree"
 	smelt := map[string]bool{badReference: false}
 
-	if err := sh.Command("git", commandArgs...).Run(ctx, shell.WithStringSearch(smelt), output.tee(sh)); err != nil {
+	runOpts = append(slices.Clip(runOpts), shell.WithStringSearch(smelt), output.tee(sh))
+	if err := sh.Command("git", commandArgs...).Run(ctx, runOpts...); err != nil {
 		if smelt[badReference] {
 			return &gitError{error: err, Type: gitErrorCheckoutReferenceIsNotATree}
 		}
@@ -164,7 +290,7 @@ func gitClone(
 
 	smelt := map[string]bool{gitErrStrOperationTooSlow: false}
 	addGitRemoteErrorPatterns(smelt)
-	runOpts = append(runOpts, shell.WithStringSearch(smelt), output.tee(sh))
+	runOpts = append(slices.Clip(runOpts), shell.WithStringSearch(smelt), output.tee(sh))
 	if err := sh.Command("git", commandArgs...).Run(ctx, runOpts...); err != nil {
 		if smelt[gitErrStrOperationTooSlow] {
 			return &gitError{error: err, Type: gitErrorCloneTimeout, outputMatches: smelt}

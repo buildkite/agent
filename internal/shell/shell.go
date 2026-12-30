@@ -557,8 +557,20 @@ func ShowPrompt(show bool) RunCommandOpt { return func(c *runConfig) { c.showPro
 // logging is enabled. Use it when argv contains values that must not be logged.
 func AlwaysHidePrompt() RunCommandOpt { return func(c *runConfig) { c.alwaysHidePrompt = true } }
 
-// WithExtraEnv can be used to set additional env vars for this run.
-func WithExtraEnv(e *env.Environment) RunCommandOpt { return func(c *runConfig) { c.extraEnv = e } }
+// WithExtraEnv merges additional env vars for this run. Repeated calls merge in
+// order, with later values overriding earlier ones.
+func WithExtraEnv(e *env.Environment) RunCommandOpt {
+	return func(c *runConfig) {
+		if e == nil {
+			return
+		}
+		if c.extraEnv == nil {
+			c.extraEnv = e.Copy()
+			return
+		}
+		c.extraEnv.Merge(e)
+	}
+}
 
 // WithStarted provides a channel that is closed after the command has started.
 func WithStarted(started chan struct{}) RunCommandOpt {

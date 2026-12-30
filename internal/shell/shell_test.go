@@ -871,3 +871,31 @@ func TestRunDoesNotReportCleanHookAsFailedWhenChildLeaksStdout(t *testing.T) {
 		t.Fatalf("cmd.Run() did not return within %s: Cmd.Wait is hung on a leaked stdout pipe", bound)
 	}
 }
+
+func TestWithExtraEnvMergesMultipleCalls(t *testing.T) {
+	t.Parallel()
+	if runtime.GOOS == "windows" {
+		t.Skip("uses POSIX sh")
+	}
+
+	sh := shell.NewTestShell(t)
+	first := env.FromMap(map[string]string{"FIRST": "1", "SHARED": "first"})
+	second := env.FromMap(map[string]string{"SECOND": "2", "SHARED": "second"})
+
+	out, err := sh.Command("sh", "-c", `printf '%s,%s,%s' "$FIRST" "$SECOND" "$SHARED"`).RunAndCaptureStdout(
+		t.Context(),
+		shell.WithExtraEnv(first),
+		shell.WithExtraEnv(nil),
+		shell.WithExtraEnv(second),
+	)
+	if err != nil {
+		t.Fatalf("RunAndCaptureStdout() error = %v", err)
+	}
+	if got, want := out, "1,2,second"; got != want {
+		t.Errorf("output = %q, want %q", got, want)
+	}
+	// Merging into the command config must not mutate caller-supplied environments.
+	if got, _ := first.Get("SHARED"); got != "first" {
+		t.Errorf("first[SHARED] = %q, want %q", got, "first")
+	}
+}

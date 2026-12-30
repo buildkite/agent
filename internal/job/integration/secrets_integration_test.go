@@ -874,6 +874,7 @@ func TestSecretsIntegration_CheckoutScopedSecretReachesCheckout(t *testing.T) {
 	git := tester.
 		MustMock(t, "git").
 		PassthroughToLocalCommand()
+	allowGitCheckoutWorkersProbe(git, "")
 
 	// clone must use --verbose from the secret; the rest of the sequence uses the
 	// clean/fetch flags set below.

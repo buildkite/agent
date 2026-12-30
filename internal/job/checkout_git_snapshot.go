@@ -50,7 +50,6 @@ import (
 const (
 	gitSnapshotKeyPrefix = "buildkite-agent-git-snapshot-v1"
 	gitSnapshotMaxAge    = 24 * 60 * 60 // seconds
-	gitSnapshotWorkers   = "8"
 
 	// gitSnapshotCreatedAtFile holds the snapshot's creation time (Unix seconds)
 	// inside its archived .git.
@@ -653,8 +652,6 @@ func (s *gitSnapshot) configureOrigin(ctx context.Context, repo string) error {
 		{"remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*"},
 		{"fetch.recurseSubmodules", "false"},
 		{"gc.auto", "0"},
-		{"checkout.workers", gitSnapshotWorkers},
-		{"checkout.thresholdForParallelism", "1"},
 	}
 	if s.filter != "" {
 		config = append(config, [2]string{"remote.origin.promisor", "true"}, [2]string{"remote.origin.partialclonefilter", s.filter})

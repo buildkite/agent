@@ -219,7 +219,7 @@ func (a *gitCheckoutAttempt) setupSparseCheckout(ctx context.Context, sc sparseC
 	args = append(args, "--")
 	args = append(args, sc.paths...)
 
-	if err := a.shell.Command("git", args...).Run(ctx); err != nil {
+	if err := a.shell.Command("git", args...).Run(ctx, a.checkoutWorkersOpts()...); err != nil {
 		return false, fmt.Errorf("setting sparse checkout paths: %w", err)
 	}
 
@@ -254,7 +254,7 @@ func (a *gitCheckoutAttempt) disableSparseCheckoutIfConfigured(ctx context.Conte
 	}
 
 	a.shell.Commentf("Disabling sparse checkout from previous build")
-	if err := a.shell.Command("git", "sparse-checkout", "disable").Run(ctx); err != nil {
+	if err := a.shell.Command("git", "sparse-checkout", "disable").Run(ctx, a.checkoutWorkersOpts()...); err != nil {
 		a.shell.Warningf("Failed to disable sparse checkout: %v", err)
 	}
 
