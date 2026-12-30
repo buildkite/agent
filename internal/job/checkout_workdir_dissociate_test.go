@@ -3,6 +3,7 @@ package job
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/buildkite/agent/v4/internal/osutil"
@@ -14,6 +15,12 @@ func TestDissociateCheckoutWithMirrorCommitGraph(t *testing.T) {
 	subCanonical := filepath.Join(root, "sub.git")
 	subSource := filepath.Join(root, "sub-src")
 	source := filepath.Join(root, "src")
+
+	// Clone from file:// URLs. Given a plain path, Git copies the repository
+	// without fetching, and the clone passes even without the fix.
+	fileURL := func(path string) string {
+		return "file:///" + strings.TrimPrefix(filepath.ToSlash(path), "/")
+	}
 
 	runGitForMirrorTest(t, "", "init", "--bare", subCanonical)
 	runGitForMirrorTest(t, "", "init", "--initial-branch=main", subSource)
@@ -31,7 +38,7 @@ func TestDissociateCheckoutWithMirrorCommitGraph(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(source, "README.md"), []byte("hello\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	runGitForMirrorTest(t, source, "-c", "protocol.file.allow=always", "submodule", "add", subCanonical, "vendor/sub")
+	runGitForMirrorTest(t, source, "-c", "protocol.file.allow=always", "submodule", "add", fileURL(subCanonical), "vendor/sub")
 	runGitForMirrorTest(t, source, "add", ".")
 	runGitForMirrorTest(t, source, "-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial with submodule")
 	runGitForMirrorTest(t, source, "remote", "add", "origin", canonical)
@@ -43,7 +50,7 @@ func TestDissociateCheckoutWithMirrorCommitGraph(t *testing.T) {
 
 	runJob := func(name string) string {
 		t.Helper()
-		e := newOnHostMirrorExecutor(t, canonical, commit)
+		e := newOnHostMirrorExecutor(t, fileURL(canonical), commit)
 		e.GitMirrorsPath = mirrorsDir
 		e.Branch = "main"
 		e.BuildPath = filepath.Join(root, "build-"+name)
