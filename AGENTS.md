@@ -1,5 +1,11 @@
 # Buildkite Agent Development Guide
 
+## Before starting an external contribution
+
+- Read the [contributing guidelines](CONTRIBUTING.md). If neither the request nor a linked issue explains how someone encountered the problem and what it affected, ask the user before implementing a fix.
+- Don't turn unsolicited audit or scan findings into issues or pull requests without evidence of impact on Agent users. For suspected vulnerabilities, follow the guide's private reporting instructions.
+- If a proposed contribution falls outside the guidelines, explain why and point the user to the relevant section.
+
 ## Documentation contributions
 
 When creating a pull request for the Buildkite documentation site as part of a task

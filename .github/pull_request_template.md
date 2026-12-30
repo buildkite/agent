@@ -8,6 +8,8 @@
 ## Context
 
 <!--
+How did you encounter the problem? Describe the effect on a build or workflow and any workaround. If you found it through source inspection or an automated scan, say so. If an existing issue covers this, link it and summarise the impact here.
+
 Explain why this change is needed in the PR itself, so readers don't have to follow a link to understand it. Add supporting links where available; prefer the original issue or discussion over an AI coding session.
 
 Use links the intended reviewers can read:
