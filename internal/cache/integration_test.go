@@ -377,8 +377,8 @@ func TestCacheIntegration_SaveAndRestore(t *testing.T) {
 		if !result.CacheEntryCreated {
 			t.Error("cache should be created")
 		}
-		if result.Key != "test-cache" {
-			t.Errorf("Key = %q, want %q", result.Key, "test-cache")
+		if result.Key != "v1-test-key" {
+			t.Errorf("Key = %q, want %q", result.Key, "v1-test-key")
 		}
 		if result.UploadID == "" {
 			t.Error("UploadID should not be empty")
@@ -535,8 +535,8 @@ func TestCacheIntegration_SaveAlreadyExists(t *testing.T) {
 	if result2.Transfer != nil {
 		t.Error("should not have transfer info when cache exists")
 	}
-	if result2.Key != "test-cache" {
-		t.Errorf("Key = %q, want %q", result2.Key, "test-cache")
+	if result2.Key != "v1-test-key" {
+		t.Errorf("Key = %q, want %q", result2.Key, "v1-test-key")
 	}
 }
 
