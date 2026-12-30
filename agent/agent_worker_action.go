@@ -211,7 +211,7 @@ func (a *AgentWorker) AcceptAndRunJob(ctx context.Context, jobID string, idleMon
 
 	retryable := func(_ *api.Response, err error) bool { return api.IsRetryableError(err) }
 	accepted, resp, err := api.Retry(ctx, r, a.logger.Warnf, func(ctx context.Context) (*api.Job, *api.Response, error) {
-		return a.apiClient.AcceptJob(ctx, jobID)
+		return a.currentAPIClient().AcceptJob(ctx, jobID)
 	}, api.RetryIf(retryable))
 	if err != nil && !retryable(resp, err) {
 		a.logger.Warnf("Buildkite rejected the call to accept the job (%s)", err)

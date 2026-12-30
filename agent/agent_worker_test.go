@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"net"
 	"net/http"
@@ -17,6 +18,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"connectrpc.com/connect"
@@ -749,6 +751,74 @@ func TestAgentWorker_UpdateEndpointDuringPing(t *testing.T) {
 	want, got := []string{"A", "A", "B", "B"}, pingSequence
 	if diff := cmp.Diff(want, got); diff != "" {
 		t.Errorf("unexpected ping sequence (-want +got):\n%s", diff)
+	}
+}
+
+type redirectTransport struct {
+	t       *testing.T
+	probing chan struct{}
+}
+
+func (tr redirectTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	if req.Body != nil {
+		defer req.Body.Close() //nolint:errcheck // Test request body.
+	}
+	body := `{}`
+	switch req.URL.String() {
+	case "https://a.test/ping":
+		body = `{"endpoint":"https://b.test"}`
+	case "https://b.test/ping":
+		close(tr.probing)
+	default:
+		if req.URL.Host != "b.test" {
+			tr.t.Errorf("request after redirect went to %s", req.URL)
+		}
+		if strings.HasSuffix(req.URL.Path, "/StreamPings") {
+			return nil, errors.New("stream unavailable")
+		}
+	}
+	return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(strings.NewReader(body)), Request: req}, nil
+}
+
+func TestAgentWorker_UpdateEndpointDuringPing_ConcurrentRequests(t *testing.T) {
+	t.Parallel()
+
+	for _, request := range []string{"heartbeat", "stop", "stream"} {
+		t.Run(request, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				probing := make(chan struct{})
+				client := api.NewClient(logger.Discard, api.Config{HTTPClient: &http.Client{Transport: redirectTransport{t, probing}}})
+				reg := &api.AgentRegisterResponse{Endpoint: "https://a.test"}
+				worker := NewAgentWorker(logger.Discard, reg, nil, client, AgentWorkerConfig{})
+				ctx := t.Context()
+				go func() {
+					if _, _, err := worker.Ping(ctx); err != nil {
+						t.Errorf("Ping: %v", err)
+					}
+				}()
+				select {
+				case <-probing:
+				case <-time.After(time.Second):
+					t.Fatal("Ping did not probe the new endpoint")
+				}
+				// Virtual time advances only when Ping has finished, but unlike
+				// waiting for its return, Sleep creates no happens-before edge.
+				time.Sleep(time.Millisecond)
+				switch request {
+				case "heartbeat":
+					if err := worker.Heartbeat(ctx); err != nil {
+						t.Errorf("Heartbeat: %v", err)
+					}
+				case "stop":
+					worker.reportGracefulStopToAPI()
+				case "stream":
+					state := streamLoopState{AgentWorker: worker, setStat: func(string) {}, outCh: make(chan actionMessage, 1)}
+					if err := state.startStream(ctx, ctx); err != nil {
+						t.Errorf("startStream: %v", err)
+					}
+				}
+			})
+		})
 	}
 }
 
