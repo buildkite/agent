@@ -137,6 +137,28 @@ func TestAgentStartupHook(t *testing.T) {
 		}
 	})
 
+	t.Run("with invalid hooks shell", func(t *testing.T) {
+		t.Parallel()
+
+		hooksPath := t.TempDir()
+		writeAgentHook(t, hooksPath, "agent-startup", "hello-world")
+		c := cfg(hooksPath)
+		c.HooksShell = "unterminated 'quote"
+		var out strings.Builder
+		log := logger.NewConsoleLogger(logger.NewJSONPrinter(&out), nil)
+		err := agentStartupHook(log, c, nil)
+		if err == nil || !strings.Contains(err.Error(), "splitting hooks shell") {
+			t.Fatalf("agentStartupHook() = %v, want hooks shell parsing error", err)
+		}
+		var entry struct{ Level, Hook, Msg string }
+		if err := json.Unmarshal([]byte(out.String()), &entry); err != nil {
+			t.Fatal(err)
+		}
+		if entry.Level != "ERROR" || entry.Hook != "agent-startup" || entry.Msg != `"agent-startup" hook: `+err.Error() {
+			t.Errorf("want agent-startup hook error, got %s", out.String())
+		}
+	})
+
 	t.Run("with no agent-startup hook", func(t *testing.T) {
 		t.Parallel()
 

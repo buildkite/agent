@@ -1888,10 +1888,10 @@ func agentLifecycleHook(hookName string, log logger.Logger, cfg AgentStartConfig
 	}
 	sh.Env.Merge(hookEnv)
 
+	log = log.WithFields(logger.StringField("hook", hookName))
 	var wg sync.WaitGroup
 	wg.Go(func() {
 		scan := bufio.NewScanner(r) // log each line separately
-		log = log.WithFields(logger.StringField("hook", hookName))
 		for scan.Scan() {
 			log.Infof("%s", scan.Text())
 		}
