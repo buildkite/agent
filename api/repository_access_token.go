@@ -36,11 +36,6 @@ func (c *Client) GenerateRepositoryAccessToken(ctx context.Context, repoURL, job
 func (c *Client) GenerateRepositoryCredentials(ctx context.Context, repoURL, jobID string) (*RepositoryAccessTokenResponse, *Response, error) {
 	u := fmt.Sprintf("jobs/%s/repository_access_token", railsPathEscape(jobID))
 
-	req, err := c.newRequest(ctx, http.MethodPost, u, RepositoryAccessTokenRequest{RepoURL: repoURL})
-	if err != nil {
-		return nil, nil, err
-	}
-
 	r := roko.NewRetrier(
 		roko.WithMaxAttempts(3),
 		roko.WithStrategy(roko.Constant(5*time.Second)),
@@ -48,7 +43,11 @@ func (c *Client) GenerateRepositoryCredentials(ctx context.Context, repoURL, job
 
 	var tokenResponse RepositoryAccessTokenResponse
 
-	_, resp, err := Retry(ctx, r, c.logger.Warnf, func(context.Context) (struct{}, *Response, error) {
+	_, resp, err := Retry(ctx, r, c.logger.Warnf, func(ctx context.Context) (struct{}, *Response, error) {
+		req, err := c.newRequest(ctx, http.MethodPost, u, RepositoryAccessTokenRequest{RepoURL: repoURL})
+		if err != nil {
+			return struct{}{}, nil, err
+		}
 		resp, err := c.doRequest(req, &tokenResponse)
 		return struct{}{}, resp, err
 	})
