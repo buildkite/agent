@@ -7,8 +7,8 @@ assignees: ''
 
 ---
 
-## Is your feature request related to a problem? Please describe.
-A clear and concise description of what the problem is. Ex. I'm always frustrated when [...]
+## What are you trying to do with the Agent?
+Describe your workflow, what's getting in the way and how you're working around it today, if you can.
 
 ## Describe the solution you'd like
 A clear and concise description of what you want to happen.

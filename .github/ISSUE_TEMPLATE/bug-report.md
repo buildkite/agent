@@ -10,6 +10,9 @@ assignees: ''
 ## Describe the bug
 A clear and concise description of what the bug is.
 
+## How did you encounter the problem?
+What were you doing with the Agent, how did this affect your build or workflow, and what workaround did you find, if any? If you found the bug through source inspection or an automated scan, please say so.
+
 ## Steps To Reproduce
 Steps to reproduce the behavior.
 

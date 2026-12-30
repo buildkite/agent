@@ -223,7 +223,9 @@ Agent for versions of Windows prior to those listed above.
 
 ## Contributing
 
-See [./CONTRIBUTING.md](./CONTRIBUTING.md)
+We welcome bug reports, fixes and improvements based on your experience using the Buildkite Agent.
+Before opening an issue or pull request, read our [contributing guidelines](./CONTRIBUTING.md)
+to see what we prioritise and how we review contributions.
 
 ## Contributors
 
