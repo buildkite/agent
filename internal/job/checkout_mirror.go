@@ -151,14 +151,33 @@ func (m mirrorStore) update(ctx context.Context, req mirrorRequest) (_ mirrorRef
 	stagingDir := remoteMirrorStagingDir(mirrorDir)
 	var stagingCleanupErr error
 	if osutil.FileExists(stagingDir) {
-		m.shell.Commentf("Removing interrupted remote mirror staging dir %q", stagingDir)
+		m.shell.Commentf("Removing interrupted mirror staging dir %q", stagingDir)
 		if err := os.RemoveAll(stagingDir); err != nil {
-			stagingCleanupErr = fmt.Errorf("removing interrupted remote mirror staging dir %q: %w", stagingDir, err)
+			stagingCleanupErr = fmt.Errorf("removing interrupted mirror staging dir %q: %w", stagingDir, err)
 			m.shell.Warningf("%v", stagingCleanupErr)
 		}
 	}
 
-	if !osutil.FileExists(mirrorDir) {
+	_, statErr := os.Stat(mirrorDir)
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		return mirrorReference{}, fmt.Errorf("checking mirror dir %q: %w", mirrorDir, statErr)
+	}
+	mirrorExists := statErr == nil
+	if mirrorExists {
+		incomplete, err := isIncompleteMirror(ctx, sh, mirrorDir)
+		if err != nil {
+			return mirrorReference{}, err
+		}
+		if incomplete {
+			m.shell.Warningf("Existing mirror dir %q is incomplete; removing it before re-cloning", mirrorDir)
+			if err := os.RemoveAll(mirrorDir); err != nil {
+				return mirrorReference{}, fmt.Errorf("removing incomplete mirror dir %q: %w", mirrorDir, err)
+			}
+			mirrorExists = false
+		}
+	}
+
+	if !mirrorExists {
 		if err := m.create(ctx, sh, req, mirrorDir, stagingDir, stagingCleanupErr); err != nil {
 			return mirrorReference{}, err
 		}
@@ -462,6 +481,36 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 		m.shell.Commentf("Remote Git mirror clone failed; falling back to canonical repository")
 	}
 
+	if stagingCleanupErr == nil && !osutil.FileExists(stagingDir) {
+		// Stage the canonical clone in stagingDir and publish it atomically so
+		// a hard-killed process cannot leave a half-made mirror at mirrorDir.
+		// Match direct git-clone directory creation: apply the process umask
+		// and inherit parent setgid/default ACLs.
+		if err := os.Mkdir(stagingDir, 0o777); err != nil {
+			return fmt.Errorf("creating mirror staging dir %q: %w", stagingDir, err)
+		}
+		if err := cloneMirror(ctx, nil, req.repository, stagingDir); err != nil {
+			if cleanupErr := removeFailedMirror(stagingDir); cleanupErr != nil {
+				return errors.Join(err, cleanupErr)
+			}
+			return err
+		}
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			if cleanupErr := removeFailedMirror(stagingDir); cleanupErr != nil {
+				return errors.Join(ctxErr, cleanupErr)
+			}
+			return ctxErr
+		}
+		if err := os.Rename(stagingDir, mirrorDir); err != nil {
+			err = fmt.Errorf("publishing mirror dir %q: %w", mirrorDir, err)
+			if cleanupErr := removeFailedMirror(stagingDir); cleanupErr != nil {
+				return errors.Join(err, cleanupErr)
+			}
+			return err
+		}
+		return nil
+	}
+
 	if err := cloneMirror(ctx, nil, req.repository, mirrorDir); err != nil {
 		if cleanupErr := removeFailedMirror(mirrorDir); cleanupErr != nil {
 			return errors.Join(err, cleanupErr)
@@ -469,6 +518,56 @@ func (m mirrorStore) create(ctx context.Context, sh *shell.Shell, req mirrorRequ
 		return err
 	}
 	return nil
+}
+
+// isIncompleteMirror reports whether an existing mirrorDir is a half-made
+// mirror left behind by an interrupted first clone (such as an empty
+// directory, a directory missing HEAD, or a bare repository missing
+// remote.origin.url).
+//
+// It returns an error rather than true whenever inspection cannot complete
+// safely (cancelled context, stat permission/I/O error, missing git binary,
+// signal termination, or non-1 git exit status such as 128) so callers never
+// remove a healthy or inaccessible mirror.
+func isIncompleteMirror(ctx context.Context, sh *shell.Shell, mirrorDir string) (bool, error) {
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+
+	info, err := os.Stat(mirrorDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return false, nil
+		}
+		return false, fmt.Errorf("checking mirror dir %q: %w", mirrorDir, err)
+	}
+	if !info.IsDir() {
+		return false, nil
+	}
+
+	headPath := filepath.Join(mirrorDir, "HEAD")
+	headInfo, err := os.Stat(headPath)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return true, nil
+		}
+		return false, fmt.Errorf("checking mirror HEAD %q: %w", headPath, err)
+	}
+	if headInfo.IsDir() {
+		return false, fmt.Errorf("checking mirror HEAD %q: expected file, found directory", headPath)
+	}
+
+	_, err = sh.Command("git", "--git-dir", mirrorDir, "config", "--get-all", "remote.origin.url").RunAndCaptureStdout(ctx)
+	if err == nil {
+		return false, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return false, ctxErr
+	}
+	if shell.IsExitError(err) && !shell.IsExitSignaled(err) && shell.ExitCode(err) == 1 {
+		return true, nil
+	}
+	return false, fmt.Errorf("checking mirror remote URL in %q: %w", mirrorDir, err)
 }
 
 // tryCloneKitMirror seeds and publishes a cold mirror under the clone lock.
