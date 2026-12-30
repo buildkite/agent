@@ -25,7 +25,7 @@ func (e EC2MetaData) GetPaths(ctx context.Context, paths map[string]string) (map
 		if err != nil {
 			return nil, fmt.Errorf("fetching metadata: %w", err)
 		}
-		value, err := io.ReadAll(mdOut.Content)
+		value, err := readAndClose(mdOut.Content)
 		if err != nil {
 			return nil, fmt.Errorf("reading metadata response: %w", err)
 		}
@@ -60,13 +60,18 @@ func (e EC2MetaData) Get(ctx context.Context) (map[string]string, error) {
 	if err != nil {
 		return metaData, nil
 	}
-	instanceLifeCycle, err := io.ReadAll(mdOut.Content)
+	instanceLifeCycle, err := readAndClose(mdOut.Content)
 	if err != nil {
 		return metaData, nil
 	}
 
 	metaData["aws:instance-life-cycle"] = string(instanceLifeCycle)
 	return metaData, nil
+}
+
+func readAndClose(rc io.ReadCloser) ([]byte, error) {
+	defer func() { _ = rc.Close() }()
+	return io.ReadAll(rc)
 }
 
 func newAWSClient(ctx context.Context) (*imds.Client, error) {
