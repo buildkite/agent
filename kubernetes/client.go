@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/rpc"
+	"sync/atomic"
 	"time"
 
 	"github.com/buildkite/roko"
@@ -84,26 +85,29 @@ func (c *Client) Write(p []byte) (int, error) {
 // interrupted (with nil) or it encounters an error such as [rpc.ServerError].
 func (c *Client) StatusLoop(ctx context.Context, onInterrupt func(error)) error {
 	started := make(chan struct{})
-	errs := make(chan error)
+	errs := make(chan error, 1)
+	var hasStarted atomic.Bool
 	interrupted := false
 
-	report := func(err error) {
+	report := func(err error) (sentEarly bool) {
 		if err == nil {
 			// Only onInterrupt(nil) once.
 			if interrupted {
-				return
+				return false
 			}
 			interrupted = true
 		}
-		select {
-		case errs <- err:
-			// still waiting to start
-		default:
-			// after waiting to start
-			if onInterrupt != nil {
-				onInterrupt(err)
+		if !hasStarted.Load() {
+			select {
+			case errs <- err:
+				return true
+			default:
 			}
 		}
+		if onInterrupt != nil {
+			onInterrupt(err)
+		}
+		return false
 	}
 
 	go func() {
@@ -140,15 +144,14 @@ func (c *Client) StatusLoop(ctx context.Context, onInterrupt func(error)) error 
 				// ask again later
 
 			case RunStateStart:
-				select {
-				case <-started:
-					// it was already closed
-				default:
+				if hasStarted.CompareAndSwap(false, true) {
 					close(started)
 				}
 
 			case RunStateInterrupt:
-				report(nil)
+				if report(nil) {
+					return
+				}
 			}
 		}
 	}()

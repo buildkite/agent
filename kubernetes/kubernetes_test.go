@@ -475,3 +475,63 @@ func waitForSocket(t *testing.T, socketPath string) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestStatusLoopEarlyCancelDoesNotDeadlock(t *testing.T) {
+	// Keep the socket path short enough for macOS sun_path (104 bytes).
+	tempDir, err := os.MkdirTemp("/tmp", "bk-k8s-")
+	if err != nil {
+		t.Fatalf("os.MkdirTemp() error = %v", err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(tempDir) })
+
+	socketPath := filepath.Join(tempDir, "bk.sock")
+	runner := NewRunner(logger.Discard, RunnerConfig{
+		SocketPath:         socketPath,
+		ClientCount:        2,
+		ClientStartTimeout: 10 * time.Minute,
+		ClientLostTimeout:  2 * time.Second,
+	})
+	runnerCtx, cancelRunner := context.WithCancel(t.Context())
+	runErrCh := make(chan error, 1)
+	go func() {
+		runErrCh <- runner.Run(runnerCtx)
+	}()
+	t.Cleanup(func() {
+		cancelRunner()
+		if err := <-runErrCh; err != nil && !errors.Is(err, context.Canceled) {
+			t.Errorf("runner.Run(runnerCtx) = %v", err)
+		}
+	})
+	waitForSocket(t, socketPath)
+
+	client0 := &Client{ID: 0, SocketPath: socketPath}
+	client1 := &Client{ID: 1, SocketPath: socketPath}
+	if err := connect(t.Context(), client0); err != nil {
+		t.Fatalf("connect(ctx, client0) error = %v", err)
+	}
+	t.Cleanup(client0.Close)
+	if err := connect(t.Context(), client1); err != nil {
+		t.Fatalf("connect(ctx, client1) error = %v", err)
+	}
+	t.Cleanup(client1.Close)
+
+	canceledCtx, cancel := context.WithCancel(t.Context())
+	cancel()
+
+	// client1 stays in RunStateWait until client0 exits, so a pre-canceled
+	// context must always report ErrInterruptBeforeStart and never deadlock.
+	for i := range 200 {
+		errCh := make(chan error, 1)
+		go func() {
+			errCh <- client1.StatusLoop(canceledCtx, nil)
+		}()
+		select {
+		case err := <-errCh:
+			if !errors.Is(err, ErrInterruptBeforeStart) {
+				t.Fatalf("iteration %d: StatusLoop() error = %v, want %v", i, err, ErrInterruptBeforeStart)
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("iteration %d: StatusLoop() deadlocked with pre-canceled context", i)
+		}
+	}
+}
