@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -39,6 +40,22 @@ func (e *invalidSignatureError) Unwrap() error {
 func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 	step := &r.conf.Job.Step
 	jobEnv := r.signedJobEnv
+	checkoutSigned := hasSignedCheckout(step)
+	verificationEnv := jobEnv
+	if checkoutSigned {
+		verificationEnv = maps.Clone(jobEnv)
+		if verificationEnv == nil {
+			verificationEnv = make(map[string]string)
+		}
+		// This transport overlay is only cryptographic input, never execution input.
+		for _, field := range step.Signature.SignedFields {
+			if name, ok := strings.CutPrefix(field, signature.EnvNamespacePrefix); ok {
+				if value, exists := r.conf.Job.SignatureEnv[name]; exists {
+					verificationEnv[name] = value
+				}
+			}
+		}
+	}
 
 	// First, verify the signature. The repo is an invariant of the job, so
 	// check the value bootstrap will check out.
@@ -47,7 +64,7 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 		step,
 		keySet,
 		r.conf.Job.Env["BUILDKITE_REPO"],
-		signature.WithEnv(jobEnv),
+		signature.WithEnv(verificationEnv),
 		signature.WithLogger(logger.DeprecatedLogger{Logger: r.agentLogger}),
 		signature.WithDebugSigning(r.conf.AgentConfiguration.DebugSigning),
 	)
@@ -75,6 +92,20 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 	if err := step.InterpolateMatrixPermutation(r.conf.Job.MatrixPermutation); err != nil {
 		r.agentLogger.Debugf("failed to verifyJob: step.InterpolateMatrixPermutation(% #v) = %v", r.conf.Job.MatrixPermutation, err)
 		return newInvalidSignatureError(ErrInvalidJob)
+	}
+
+	if checkoutSigned {
+		checkoutEnv, err := r.signedCheckoutEnvironment(step, verificationEnv)
+		if err != nil {
+			r.agentLogger.Debugf("failed to derive signed checkout environment: %v", err)
+			return newInvalidSignatureError(ErrInvalidJob)
+		}
+		for name, expected := range checkoutEnv {
+			if actual, exists := r.conf.Job.Env[name]; !exists || actual != expected {
+				r.agentLogger.Debugf("failed to verifyJob: derived signed checkout variable %q does not match Job.Env", name)
+				return newInvalidSignatureError(ErrInvalidJob)
+			}
+		}
 	}
 
 	// Now that the signature of the job's step is verified, we need to check if
@@ -130,6 +161,9 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 			}
 
 		case "env":
+			if checkoutSigned {
+				continue // Compared against the derived environment above.
+			}
 			// Everything in the step env (post-matrix interpolation) must be
 			// present in the job env, and have equal values.
 			for name, stepEnvValue := range step.Env {
@@ -189,6 +223,9 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 		case "artifact_paths": // compared above before matrix interpolation
 			continue
 
+		case "checkout": // Authenticated by VerifyStep, then derived and compared above.
+			continue
+
 		case "matrix": // compared indirectly through other fields
 			continue
 
@@ -227,6 +264,9 @@ func (r *JobRunner) verifyJob(ctx context.Context, keySet any) error {
 		default:
 			// env:: - skip any that were verified with Verify.
 			if name, isEnv := strings.CutPrefix(field, signature.EnvNamespacePrefix); isEnv {
+				if checkoutSigned {
+					continue // Compared against derived values, not the transport overlay.
+				}
 				if _, has := jobEnv[name]; !has {
 					// A pipeline env var that is now missing.
 					r.agentLogger.Debugf("failed to verifyJob: %q missing from Job.Env", name)
