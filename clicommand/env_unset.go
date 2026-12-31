@@ -141,6 +141,12 @@ func envUnsetAction(ctx context.Context, c *cli.Command) error {
 		}
 	}
 
+	switch cfg.OutputFormat {
+	case "quiet", "plain", "json", "json-pretty":
+	default:
+		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
+	}
+
 	unset, err := client.EnvDelete(ctx, del)
 	if err != nil {
 		return fmt.Errorf("couldn't unset the job executor environment variables: %w", err)
@@ -169,9 +175,6 @@ func envUnsetAction(ctx context.Context, c *cli.Command) error {
 		if err := enc.Encode(unset); err != nil {
 			return fmt.Errorf("error marshalling JSON: %w", err)
 		}
-
-	default:
-		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
 	}
 
 	return nil

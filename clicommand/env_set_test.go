@@ -15,7 +15,7 @@ import (
 
 // setupEnvCommandTest replaces os.Stdin with input and starts a Job API
 // server for jobEnv that env commands in the test connect to.
-func setupEnvCommandTest(t *testing.T, input string, jobEnv *env.Environment) {
+func setupEnvCommandTest(t *testing.T, input string, jobEnv *env.Environment) *jobapi.Server {
 	t.Helper()
 
 	stdin, err := os.CreateTemp(t.TempDir(), "stdin")
@@ -48,6 +48,7 @@ func setupEnvCommandTest(t *testing.T, input string, jobEnv *env.Environment) {
 	t.Cleanup(func() { _ = server.Stop() })
 	t.Setenv("BUILDKITE_AGENT_JOB_API_SOCKET", socketPath)
 	t.Setenv("BUILDKITE_AGENT_JOB_API_TOKEN", token)
+	return server
 }
 
 func TestEnvSetStdin(t *testing.T) {

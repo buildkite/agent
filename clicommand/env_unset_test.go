@@ -76,3 +76,17 @@ func TestEnvUnsetInvalidInputFormat(t *testing.T) {
 		})
 	}
 }
+
+func TestEnvUnsetInvalidOutputFormat(t *testing.T) {
+	jobEnv := env.FromMap(map[string]string{"LLAMA": "Kuzco"})
+	setupEnvCommandTest(t, "", jobEnv)
+
+	cmd := *EnvUnsetCommand
+	err := cmd.Run(t.Context(), []string{"unset", "--output-format=invalido", "LLAMA"})
+	if err == nil || err.Error() != `invalid output format "invalido"` {
+		t.Fatalf("env unset error = %v; want invalid output format error", err)
+	}
+	if _, exists := jobEnv.Get("LLAMA"); !exists {
+		t.Error("LLAMA was unset despite invalid output format")
+	}
+}

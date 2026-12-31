@@ -78,6 +78,12 @@ func workdirSetAction(ctx context.Context, c *cli.Command) error {
 		return fmt.Errorf(envClientErrMessage, err)
 	}
 
+	switch cfg.OutputFormat {
+	case "quiet", "plain", "json":
+	default:
+		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
+	}
+
 	workdir, err := client.SetWorkdir(ctx, abs)
 	if err != nil {
 		return fmt.Errorf("setting the job working directory: %w", err)
@@ -96,9 +102,6 @@ func workdirSetAction(ctx context.Context, c *cli.Command) error {
 		if err := enc.Encode(jobapi.WorkdirSetResponse{Workdir: workdir}); err != nil {
 			return fmt.Errorf("error marshalling JSON: %w", err)
 		}
-
-	default:
-		return fmt.Errorf("invalid output format %q", cfg.OutputFormat)
 	}
 
 	return nil
