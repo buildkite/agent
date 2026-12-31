@@ -211,7 +211,12 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 			fmt.Printf("Error creating shell: %v", err)
 			return 1
 		}
+		e.cancelMu.Lock()
 		e.shell = sh
+		if e.cancelled {
+			e.applyCancelEnvLocked()
+		}
+		e.cancelMu.Unlock()
 	}
 
 	var retErr error
@@ -227,13 +232,13 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 	graceCtx, graceCancel := WithGracePeriod(ctx, e.SignalGracePeriod)
 	defer graceCancel()
 	go func() {
-		<-e.cancelCh
-		e.shell.Commentf("Received cancellation signal, interrupting")
-		cancel()
+		select {
+		case <-e.cancelCh:
+			e.shell.Commentf("Received cancellation signal, interrupting")
+			cancel()
+		case <-ctx.Done():
+		}
 	}()
-
-	// Create an empty env for us to keep track of our env changes in
-	e.shell.Env = env.FromSlice(os.Environ())
 
 	// OTLP job log export lives entirely in the bootstrap process, which is the
 	// single home for this feature. When OpenTelemetry tracing is enabled, log
@@ -477,6 +482,15 @@ func (e *Executor) Cancel() error {
 		return errors.New("already cancelled")
 	}
 	e.cancelled = true
+	e.applyCancelEnvLocked()
+	close(e.cancelCh)
+	return nil
+}
+
+func (e *Executor) applyCancelEnvLocked() {
+	if e.shell == nil || e.shell.Env == nil {
+		return
+	}
 	e.shell.Env.Set("BUILDKITE_JOB_CANCELLED", "true")
 	// If the agent dropped a timeout marker before signaling us, surface that
 	// to the post-command hook as BUILDKITE_JOB_TIMED_OUT=true so users can
@@ -486,8 +500,6 @@ func (e *Executor) Cancel() error {
 			e.shell.Env.Set("BUILDKITE_JOB_TIMED_OUT", "true")
 		}
 	}
-	close(e.cancelCh)
-	return nil
 }
 
 const (
