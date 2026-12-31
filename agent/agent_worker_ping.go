@@ -131,6 +131,7 @@ func (a *pingLoopState) pingLoopInner(ctx context.Context) error {
 	pingsSent.Inc()
 	startPing := time.Now()
 	jobID, action, err := a.Ping(ctx)
+	pingDurations.Observe(time.Since(startPing).Seconds())
 	if err != nil {
 		pingErrors.Inc()
 		if isUnrecoverable(err) {
@@ -138,8 +139,10 @@ func (a *pingLoopState) pingLoopInner(ctx context.Context) error {
 			return err
 		}
 		a.logger.Warnf("%v", err)
+		// Do not send a fabricated empty action to runActionLoop on a transient
+		// ping failure; it would be interpreted as an idle/resume response.
+		return nil
 	}
-	pingDurations.Observe(time.Since(startPing).Seconds())
 
 	a.logger.Debugf("[runPingLoop] Sending action")
 
