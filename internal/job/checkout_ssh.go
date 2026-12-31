@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/buildkite/agent/v4/internal/self"
 	"github.com/buildkite/agent/v4/internal/shell"
@@ -22,13 +23,13 @@ func (e *Executor) configureGitCredentialHelper(ctx context.Context) error {
 	// This is important for the case where a user clones multiple repos in a step - ie, if we always crammed
 	// os.Getenv("BUILDKITE_REPO") into credential helper, we'd only ever get a token for the repo that the step is running
 	// in, and not for any other repos that the step might clone.
-	err := e.shell.Command("git", "config", "--global", "credential.useHttpPath", "true").Run(ctx, shell.ShowPrompt(false))
+	err := e.setGlobalGitConfig(ctx, "credential.useHttpPath", "true")
 	if err != nil {
 		return fmt.Errorf("enabling git credential.useHttpPath: %w", err)
 	}
 
 	helper := gitCredentialHelperCommand(ctx)
-	err = e.shell.Command("git", "config", "--global", "credential.helper", helper).Run(ctx, shell.ShowPrompt(false))
+	err = e.setGlobalGitConfig(ctx, "credential.helper", helper)
 	if err != nil {
 		return fmt.Errorf("configuring git credential.helper: %w", err)
 	}
@@ -46,9 +47,47 @@ func gitCredentialHelperCommand(ctx context.Context) string {
 
 // configureHTTPSInsteadOfSSH configures GitHub SSH URLs to use HTTPS.
 func (e *Executor) configureHTTPSInsteadOfSSH(ctx context.Context) error {
-	return e.shell.Command(
-		"git", "config", "--global", "url.https://github.com/.insteadOf", "git@github.com:",
-	).Run(ctx, shell.ShowPrompt(false))
+	return e.setGlobalGitConfig(ctx, "url.https://github.com/.insteadOf", "git@github.com:")
+}
+
+// setGlobalGitConfig sets a value in the global Git config, skipping the
+// write when the value is already set. Jobs that share a home directory
+// (for example --spawn agents) can start at the same moment and would
+// otherwise race on the ~/.gitconfig lock, failing setup with exit status
+// 255 even though every job writes the same values. A bounded retry on
+// that lock failure covers the first write, before any job has set the
+// value; between attempts another job may have written it, which the
+// re-check then sees.
+func (e *Executor) setGlobalGitConfig(ctx context.Context, key, value string) error {
+	var err error
+	for attempt := 0; attempt < 5; attempt++ {
+		if attempt > 0 {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-time.After(time.Duration(attempt) * 10 * time.Millisecond):
+			}
+		}
+
+		if e.globalGitConfigIsSet(ctx, key, value) {
+			return nil
+		}
+
+		err = e.shell.Command("git", "config", "--global", key, value).Run(ctx, shell.ShowPrompt(false))
+		if err == nil || shell.ExitCode(err) != 255 {
+			return err
+		}
+	}
+	return err
+}
+
+func (e *Executor) globalGitConfigIsSet(ctx context.Context, key, value string) bool {
+	current, err := e.shell.Command("git", "config", "--global", "--get-all", key).RunAndCaptureStdout(ctx, shell.ShowStderr(false))
+	if err != nil {
+		return false
+	}
+	values := strings.Split(strings.TrimSuffix(strings.TrimSuffix(current, "\n"), "\r"), "\n")
+	return len(values) == 1 && values[0] == value
 }
 
 // prepareGitSSHKey materialises the configured GitSSHKey into a private
