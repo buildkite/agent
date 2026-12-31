@@ -47,6 +47,8 @@ const (
 	gitErrStrBadObject             = "fatal: bad object"
 	gitErrStrBadReference          = "fatal: couldn't find remote ref"
 	gitErrStrBadReferencePreGit221 = "fatal: Couldn't find remote ref"
+	gitErrStrCannotLockRef         = "error: cannot lock ref"
+	gitErrStrLocalRefsNotUpdated   = "error: some local refs could not be updated"
 	gitErrStrNotOurRef             = "not our ref"
 	gitErrStrOperationTooSlow      = "Operation too slow"
 	gitErrStrUnadvertisedObject    = "Server does not allow request for unadvertised object"
@@ -299,6 +301,8 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 			gitErrStrBadObject:             false,
 			gitErrStrBadReference:          false,
 			gitErrStrBadReferencePreGit221: false,
+			gitErrStrCannotLockRef:         false,
+			gitErrStrLocalRefsNotUpdated:   false,
 			gitErrStrNotOurRef:             false,
 			gitErrStrUnadvertisedObject:    false,
 		}
@@ -337,6 +341,16 @@ func gitFetch(ctx context.Context, args gitFetchArgs) error {
 			if smelt[gitErrStrBadObject] {
 				retrier.Break()
 				return &gitError{error: err, Type: gitErrorFetchBadObject, outputMatches: smelt}
+			}
+
+			// "error: cannot lock ref" / "error: some local refs could not be updated"
+			// occur when a stale local remote-tracking ref clashes with a new branch
+			// path (e.g. feature -> feature/x or release/1.0 -> release). git fetch
+			// exits 1 rather than 128, so classify it as retry-clean to wipe the
+			// poisoned checkout folder.
+			if smelt[gitErrStrCannotLockRef] || smelt[gitErrStrLocalRefsNotUpdated] {
+				retrier.Break()
+				return &gitError{error: err, Type: gitErrorFetchRetryClean, outputMatches: smelt}
 			}
 
 			// Exit 128 also covers authentication and network failures. Preserve
