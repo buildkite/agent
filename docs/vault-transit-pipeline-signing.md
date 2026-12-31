@@ -31,6 +31,18 @@ CA settings) in the trusted uploader environment. Use a short-lived token scoped
 to the policy above or an access-controlled Vault Proxy. Keep TLS verification
 enabled.
 
+If a Kubernetes init container writes a Vault token to a shared volume, mount
+it read-only in the trusted uploader and set `VAULT_TOKEN_FILE` to the path
+inside that container, for example `/vault/secrets/token`. The file must
+contain the raw Vault token, not a Kubernetes service account token.
+
+`pipeline upload` and `tool sign` read the file once when creating the Transit
+signer. They trim surrounding whitespace and leave the file untouched. A
+non-empty `VAULT_TOKEN_FILE` takes precedence over `VAULT_TOKEN`. If the file
+is unreadable or blank, signing fails without falling back to `VAULT_TOKEN`.
+Each new invocation picks up a replacement token. Make sure the token stays
+valid for the duration of signing.
+
 Job environment values and pipeline secret mappings cannot set
 `BUILDKITE_AGENT_SIGNING_VAULT_TRANSIT_KEY`, even when the agent has no signing
 reference configured. Agents configured to sign with Vault also protect
