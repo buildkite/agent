@@ -514,3 +514,40 @@ func TestToolSignRejectsMLDSAKeys(t *testing.T) {
 		t.Errorf("tool sign output = %q, want nothing", stdout.String())
 	}
 }
+
+func TestToolSignDebugDoesNotCorruptStdout(t *testing.T) {
+	dir := t.TempDir()
+	priv, _, err := jwkutil.NewKeyPair("test-key", jwa.EdDSA())
+	if err != nil {
+		t.Fatalf("jwkutil.NewKeyPair() error = %v", err)
+	}
+	privJSON, err := json.Marshal(priv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	privPath := filepath.Join(dir, "private.json")
+	if err := os.WriteFile(privPath, privJSON, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	pipelinePath := filepath.Join(dir, "pipeline.yml")
+	if err := os.WriteFile(pipelinePath, []byte("steps:\n  - command: echo hello\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout bytes.Buffer
+	sign := *ToolSignCommand
+	app := &cli.Command{Name: "buildkite-agent", Commands: []*cli.Command{&sign}, Writer: &stdout, ErrWriter: io.Discard}
+	if err := app.Run(t.Context(), []string{
+		"buildkite-agent", "sign",
+		"--debug",
+		"--jwks-file", privPath,
+		"--repo", "https://example.com/org/repo.git",
+		pipelinePath,
+	}); err != nil {
+		t.Fatalf("tool sign --debug error = %v", err)
+	}
+
+	if got := strings.Count(stdout.String(), "steps:"); got != 1 {
+		t.Fatalf("stdout contains %d 'steps:' blocks, want 1:\n%s", got, stdout.String())
+	}
+}
