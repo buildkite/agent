@@ -74,6 +74,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 		span.SetStatus(codes.Error, "failed to resolve cache key")
 		return result, fmt.Errorf("failed to resolve cache key: %w", err)
 	}
+	result.Key = displayCacheKey(cacheKey)
 
 	span.SetAttributes(
 		attribute.String("cache.id", cacheID),
