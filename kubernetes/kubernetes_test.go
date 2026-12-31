@@ -475,3 +475,169 @@ func waitForSocket(t *testing.T, socketPath string) {
 		time.Sleep(time.Millisecond)
 	}
 }
+
+func TestInterruptWhileWaitingIsNotLost(t *testing.T) {
+	runner := newRunner(t, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	clients := []*Client{{ID: 0}, {ID: 1}}
+	for _, client := range clients {
+		client.SocketPath = runner.conf.SocketPath
+		if err := connect(ctx, client); err != nil {
+			t.Fatalf("connect(ctx, client) error = %v", err)
+		}
+		t.Cleanup(client.Close)
+	}
+
+	// Client 0 starts and keeps polling, as a running container does.
+	interrupted := make(chan struct{})
+	err := clients[0].StatusLoop(ctx, func(err error) {
+		if err != nil {
+			t.Errorf("clients[0] interrupted after start: err = %v", err)
+			return
+		}
+		close(interrupted)
+	})
+	if err != nil {
+		t.Fatalf("clients[0].StatusLoop(ctx, onInterrupt) = %v", err)
+	}
+
+	if err := runner.Interrupt(); err != nil {
+		t.Fatalf("runner.Interrupt() error = %v", err)
+	}
+	<-interrupted
+
+	// Client 1 is still waiting for its turn. It polls once, is told to
+	// stop, and then never talks to the runner again (kubernetes-bootstrap
+	// returns on ErrInterruptBeforeStart).
+	var state RunState
+	if err := clients[1].client.Call("Runner.Status", clients[1].ID, &state); err != nil {
+		t.Fatalf("clients[1] Runner.Status error = %v", err)
+	}
+	if got, want := state, RunStateInterrupt; got != want {
+		t.Fatalf("clients[1] Runner.Status = %v, want %v", got, want)
+	}
+
+	// Wait longer than ClientLostTimeout (2s).
+	select {
+	case <-runner.Done():
+		t.Fatalf("runner done while clients[0] is still running; clients[1] lost = %t", runner.AnyClientIn(StateLost))
+	case <-time.After(runner.conf.ClientLostTimeout + time.Second):
+	}
+	if runner.AnyClientIn(StateLost) {
+		t.Errorf("runner.AnyClientIn(StateLost) = true, want false")
+	}
+
+	if err := clients[0].Exit(0); err != nil {
+		t.Fatalf("clients[0].Exit(0) error = %v", err)
+	}
+	select {
+	case <-runner.Done():
+	case <-ctx.Done():
+		t.Fatalf("runner not done after clients[0] exited")
+	}
+	if runner.AnyClientIn(StateLost) {
+		t.Errorf("runner.AnyClientIn(StateLost) = true, want false")
+	}
+	if got, want := runner.WaitStatus().ExitStatus(), -1; got != want {
+		t.Errorf("runner.WaitStatus().ExitStatus() = %d, want %d", got, want)
+	}
+}
+
+func TestInterruptAfterStartSilentIsLost(t *testing.T) {
+	runner := newRunner(t, 1)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	client0 := &Client{ID: 0, SocketPath: runner.conf.SocketPath}
+	if err := connect(ctx, client0); err != nil {
+		t.Fatalf("connect(ctx, client0) error = %v", err)
+	}
+	t.Cleanup(client0.Close)
+
+	// Client 0 is told to start, is interrupted, and then goes silent.
+	var state RunState
+	if err := client0.client.Call("Runner.Status", client0.ID, &state); err != nil {
+		t.Fatalf("client0 Runner.Status error = %v", err)
+	}
+	if got, want := state, RunStateStart; got != want {
+		t.Fatalf("client0 Runner.Status = %v, want %v", got, want)
+	}
+	if err := runner.Interrupt(); err != nil {
+		t.Fatalf("runner.Interrupt() error = %v", err)
+	}
+	if err := client0.client.Call("Runner.Status", client0.ID, &state); err != nil {
+		t.Fatalf("client0 Runner.Status error = %v", err)
+	}
+	if got, want := state, RunStateInterrupt; got != want {
+		t.Fatalf("client0 Runner.Status = %v, want %v", got, want)
+	}
+
+	select {
+	case <-runner.Done():
+	case <-ctx.Done():
+		t.Fatalf("timed out waiting for client0 to be declared lost")
+	}
+	if !runner.AnyClientIn(StateLost) {
+		t.Errorf("runner.AnyClientIn(StateLost) = false, want true")
+	}
+}
+
+func TestInterruptWhileWaitingAfterOthersExited(t *testing.T) {
+	runner := newRunner(t, 2)
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	t.Cleanup(cancel)
+
+	clients := []*Client{{ID: 0}, {ID: 1}}
+	for _, client := range clients {
+		client.SocketPath = runner.conf.SocketPath
+		if err := connect(ctx, client); err != nil {
+			t.Fatalf("connect(ctx, client) error = %v", err)
+		}
+		t.Cleanup(client.Close)
+	}
+
+	var state RunState
+	if err := clients[0].client.Call("Runner.Status", clients[0].ID, &state); err != nil {
+		t.Fatalf("clients[0] Runner.Status error = %v", err)
+	}
+	if got, want := state, RunStateStart; got != want {
+		t.Fatalf("clients[0] Runner.Status = %v, want %v", got, want)
+	}
+	if err := runner.Interrupt(); err != nil {
+		t.Fatalf("runner.Interrupt() error = %v", err)
+	}
+
+	// Client 0 exits while client 1 is still connected, so this alone must
+	// not finish the runner.
+	if err := clients[0].Exit(0); err != nil {
+		t.Fatalf("clients[0].Exit(0) error = %v", err)
+	}
+	select {
+	case <-runner.Done():
+		t.Fatalf("runner done before clients[1] was interrupted")
+	default:
+	}
+
+	// Client 1 then polls once, is told to stop, and goes silent.
+	if err := clients[1].client.Call("Runner.Status", clients[1].ID, &state); err != nil {
+		t.Fatalf("clients[1] Runner.Status error = %v", err)
+	}
+	if got, want := state, RunStateInterrupt; got != want {
+		t.Fatalf("clients[1] Runner.Status = %v, want %v", got, want)
+	}
+
+	// The runner must finish now, well before ClientLostTimeout (2s).
+	select {
+	case <-runner.Done():
+	case <-time.After(runner.conf.ClientLostTimeout / 2):
+		t.Fatalf("runner not done after every client exited or was interrupted before starting")
+	}
+	if runner.AnyClientIn(StateLost) {
+		t.Errorf("runner.AnyClientIn(StateLost) = true, want false")
+	}
+	if got, want := runner.WaitStatus().ExitStatus(), -1; got != want {
+		t.Errorf("runner.WaitStatus().ExitStatus() = %d, want %d", got, want)
+	}
+}

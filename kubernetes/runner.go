@@ -270,6 +270,10 @@ func (r *Runner) WaitStatus() process.WaitStatus {
 			}
 		case StateLost:
 			return waitStatus{Code: -7}
+		case StateInterruptedBeforeStart:
+			// The job was cancelled before this client ran, so it must not
+			// report success.
+			return waitStatus{Code: -1}
 		case StateNotYetConnected:
 			return waitStatus{Code: -10}
 		default:
@@ -334,21 +338,23 @@ func (r *Runner) Exit(args ExitCode, reply *Empty) error {
 		}
 	}
 
-	allTerminal := true
+	return r.terminateIfAllTerminal()
+}
+
+// terminateIfAllTerminal terminates the runner if no client can make further
+// progress. It locks each client in turn, so callers must not hold any
+// client's lock.
+func (r *Runner) terminateIfAllTerminal() error {
 	for _, client := range r.clients {
 		client.mu.Lock()
-		if client.State == StateNotYetConnected || client.State == StateConnected {
-			allTerminal = false
-		}
+		state := client.State
 		client.mu.Unlock()
-		if !allTerminal {
-			break
+		if state == StateNotYetConnected || state == StateConnected {
+			return nil
 		}
 	}
-	if allTerminal {
-		if err := r.Terminate(); err != nil {
-			return fmt.Errorf("terminating runner after all clients exited: %w", err)
-		}
+	if err := r.Terminate(); err != nil {
+		return fmt.Errorf("terminating runner after all clients exited: %w", err)
 	}
 	return nil
 }
@@ -419,21 +425,36 @@ func (r *Runner) Status(id int, reply *RunState) error {
 		return rpc.ErrShutdown
 
 	case <-r.interrupt:
+		// A client that was never told to start will never run, and its
+		// bootstrap stops polling once it is interrupted. Don't let the
+		// liveness check mark it lost while earlier clients wind down.
+		client.mu.Lock()
+		interruptedBeforeStart := client.State == StateConnected && !client.toldToStart
+		if interruptedBeforeStart {
+			client.State = StateInterruptedBeforeStart
+		}
+		client.mu.Unlock()
 		*reply = RunStateInterrupt
+		if interruptedBeforeStart {
+			// The other clients may already have exited.
+			return r.terminateIfAllTerminal()
+		}
 		return nil
 
 	default:
 		// First client should start first.
-		if id == 0 {
-			*reply = RunStateStart
-			return nil
-		}
-
 		// Client N can start after Client N-1 has exited.
-		client := r.clients[id-1]
-		client.mu.Lock()
-		defer client.mu.Unlock()
-		if client.State == StateExited {
+		start := id == 0
+		if !start {
+			prev := r.clients[id-1]
+			prev.mu.Lock()
+			start = prev.State == StateExited
+			prev.mu.Unlock()
+		}
+		if start {
+			client.mu.Lock()
+			client.toldToStart = true
+			client.mu.Unlock()
 			*reply = RunStateStart
 		}
 		return nil
@@ -463,6 +484,9 @@ type clientResult struct {
 	ExitStatus    int
 	State         ClientState
 	LastHeardFrom time.Time
+
+	// toldToStart records whether Status has replied RunStateStart.
+	toldToStart bool
 }
 
 type ClientState int
@@ -472,6 +496,10 @@ const (
 	StateConnected
 	StateExited
 	StateLost
+
+	// StateInterruptedBeforeStart means the job was interrupted while the
+	// client was still waiting for its turn, so it will never run.
+	StateInterruptedBeforeStart
 )
 
 type waitStatus struct {
