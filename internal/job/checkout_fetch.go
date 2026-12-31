@@ -287,7 +287,6 @@ func gitFetchPRHead(ctx context.Context, commit string, args gitFetchArgs) error
 	retry := args.Retry
 	// Try direct commit recovery before waiting for the asynchronous PR ref.
 	args.Retry = false
-	args.CLocale = true
 	err := gitFetch(ctx, args)
 	if gerr := new(gitError); ctx.Err() == nil && errors.As(err, &gerr) && gerr.Type == gitErrorFetchBadReference {
 		args.Shell.Commentf("Pull request head fetch failed because a remote ref is missing, fetching commit %q directly", commit)
@@ -341,8 +340,6 @@ func (a *gitCheckoutAttempt) headBuildRefs() []string {
 func gitFetchHeadRef(ctx context.Context, refs []string, args gitFetchArgs) error {
 	first := args
 	first.LiteralRefSpecs = refs[:1]
-	// The fallback relies on matching git's "couldn't find remote ref".
-	first.CLocale = len(refs) > 1
 	err := gitFetch(ctx, first)
 	if gerr := new(gitError); len(refs) > 1 && errors.As(err, &gerr) && gerr.Type == gitErrorFetchBadReference {
 		args.Shell.Commentf("The remote has no %s, fetching %q instead", refs[0], refs[1])
