@@ -341,6 +341,62 @@ func TestAgentWorker_Start_AcquireJob_JobAcquisitionRejected(t *testing.T) {
 	}
 }
 
+func TestAgentWorker_Start_AcquireJob_JobLocked(t *testing.T) {
+	t.Parallel()
+
+	const jobID = "waitinguuid"
+
+	server := httptest.NewServer(http.HandlerFunc(func(rw http.ResponseWriter, req *http.Request) {
+		switch req.URL.Path {
+		case "/jobs/waitinguuid/acquire":
+			rw.Header().Set("Retry-After", "1")
+			rw.WriteHeader(http.StatusLocked)
+			_, _ = fmt.Fprintf(rw, `{"message": "Job waitinguuid is not yet eligible to be assigned"}`)
+		case "/ping", "/heartbeat":
+			_, _ = fmt.Fprint(rw, `{}`)
+		default:
+			http.Error(rw, "Not found", http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+
+	worker := NewAgentWorker(
+		logger.NewConsoleLogger(logger.NewTestPrinter(t), func(int) {}),
+		&api.AgentRegisterResponse{
+			UUID:              uuid.New().String(),
+			Name:              "agent-1",
+			AccessToken:       "alpacas",
+			Endpoint:          server.URL,
+			PingInterval:      1,
+			JobStatusInterval: 1,
+			HeartbeatInterval: 10,
+		},
+		metrics.NewCollector(logger.Discard, metrics.CollectorConfig{}),
+		api.NewClient(logger.Discard, api.Config{
+			Endpoint: server.URL,
+			Token:    "llamas",
+		}),
+		AgentWorkerConfig{
+			SpawnIndex: 1,
+			AgentConfiguration: AgentConfiguration{
+				BootstrapScript: "./dummy_bootstrap.sh",
+				BuildPath:       filepath.Join(os.TempDir(), t.Name(), "build"),
+				HooksPath:       filepath.Join(os.TempDir(), t.Name(), "hooks"),
+				AcquireJob:      jobID,
+				PingMode:        PingModePollOnly,
+			},
+		},
+	)
+	worker.noWaitBetweenPingsForTesting = true
+	worker.client.RetrySleepFunc = func(time.Duration) {}
+
+	// The server returns 423 Locked for every attempt. The caller needs to see
+	// ErrJobLocked to exit with the status that is reserved for it.
+	if err := worker.Start(t.Context(), nil); !errors.Is(err, core.ErrJobLocked) {
+		t.Fatalf("worker.Start(ctx, nil) = %v, want core.ErrJobLocked", err)
+	}
+}
+
 func TestAgentWorker_Start_AcquireJob_Pause_Unpause(t *testing.T) {
 	t.Parallel()
 
