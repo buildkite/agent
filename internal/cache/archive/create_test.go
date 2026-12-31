@@ -615,3 +615,32 @@ func TestExtractArchive_MissingPathInArchive(t *testing.T) {
 		t.Errorf("go/pkg/mod should not exist since it wasn't in the archive, err = %v", err)
 	}
 }
+
+func TestBuildArchiveRemovesTempZipOnError(t *testing.T) {
+	tmpDir := t.TempDir()
+	t.Setenv("TMPDIR", tmpDir)
+
+	workDir := t.TempDir()
+	subDir := filepath.Join(workDir, "a", "b")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Overlapping paths fail after BuildArchive creates the temp zip file.
+	_, err := BuildArchive(t.Context(), []string{filepath.Join(workDir, "a"), subDir}, "leak-test", workDir)
+	if err == nil {
+		t.Fatal("BuildArchive() error = nil, want overlapping paths error")
+	}
+
+	entries, err := os.ReadDir(tmpDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 0 {
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		t.Fatalf("BuildArchive() leaked temp files on error: %v", names)
+	}
+}

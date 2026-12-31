@@ -36,8 +36,12 @@ func BuildArchive(ctx context.Context, paths []string, key, dir string) (*Archiv
 	if err != nil {
 		return nil, fmt.Errorf("failed to create archive file: %w", err)
 	}
+	removeOnErr := true
 	defer func() {
 		_ = archiveFile.Close()
+		if removeOnErr {
+			_ = os.Remove(archiveFile.Name())
+		}
 	}()
 
 	// Wrap the file in an io.Writer which records the sha256sum of the archive.
@@ -112,6 +116,7 @@ func BuildArchive(ctx context.Context, paths []string, key, dir string) (*Archiv
 		attribute.Int64("Size", stat.Size()),
 	)
 
+	removeOnErr = false
 	return &ArchiveInfo{
 		ArchivePath:    archiveFile.Name(),
 		Size:           stat.Size(),
