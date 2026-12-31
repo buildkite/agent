@@ -8,6 +8,7 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/logger"
@@ -184,6 +185,51 @@ func TestRemoveKubernetesPlugin(t *testing.T) {
 			}
 			if string(got) != test.want {
 				t.Errorf("removeKubernetesPlugin(%q) = %q, want %q", test.in, got, test.want)
+			}
+		})
+	}
+}
+
+func TestNewJobRunnerDefaultsJobStatusInterval(t *testing.T) {
+	t.Parallel()
+
+	apiClient := api.NewClient(logger.Discard, api.Config{
+		Endpoint: "http://127.0.0.1:0",
+		Token:    "test-token",
+	})
+	job := &api.Job{
+		ID:  "job-id",
+		Env: map[string]string{},
+	}
+
+	tests := []struct {
+		name     string
+		interval time.Duration
+		want     time.Duration
+	}{
+		{name: "zero defaults to 1s", interval: 0, want: time.Second},
+		{name: "negative defaults to 1s", interval: -5 * time.Second, want: time.Second},
+		{name: "positive preserved", interval: 3 * time.Second, want: 3 * time.Second},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			conf := JobRunnerConfig{
+				Job:               job,
+				JobStatusInterval: tc.interval,
+				JobContextDir:     t.TempDir(),
+				AgentConfiguration: AgentConfiguration{
+					BootstrapScript: "echo hello",
+					BuildPath:       t.TempDir(),
+				},
+			}
+			r, err := NewJobRunner(t.Context(), logger.Discard, apiClient, conf)
+			if err != nil {
+				t.Fatalf("NewJobRunner() error = %v", err)
+			}
+			if got := r.conf.JobStatusInterval; got != tc.want {
+				t.Errorf("r.conf.JobStatusInterval = %v, want %v", got, tc.want)
 			}
 		})
 	}
