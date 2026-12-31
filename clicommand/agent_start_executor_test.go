@@ -22,6 +22,8 @@ func TestResolveExecutor(t *testing.T) {
 		{name: "default", want: "exec"},
 		{name: "exec", executor: "exec", want: "exec"},
 		{name: "docker", executor: "docker", want: "docker"},
+		{name: "smolvm", executor: "smolvm", want: "smolvm"},
+		{name: "smolvm_conflict", executor: "smolvm", kubernetesExec: true, wantErr: "cannot be combined"},
 		{name: "kubernetes_exec_alias", kubernetesExec: true, want: "kubernetes"},
 		{name: "kubernetes_exec_conflicts_with_exec", executor: "exec", kubernetesExec: true, wantErr: "cannot be combined"},
 		{name: "kubernetes_exec_conflicts_with_docker", executor: "docker", kubernetesExec: true, wantErr: "cannot be combined"},
