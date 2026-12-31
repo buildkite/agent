@@ -735,6 +735,13 @@ func TestGitFetchClassifiesErrorsWhenGitTranslatesMessages(t *testing.T) {
 			exit:       1,
 			want:       gitErrorFetchBadObject,
 		},
+		{
+			name:       "cannot lock ref path clash",
+			english:    "error: cannot lock ref 'refs/remotes/origin/feature/x': 'refs/remotes/origin/feature' exists; cannot create 'refs/remotes/origin/feature/x'",
+			translated: "Fehler: Kann Referenz 'refs/remotes/origin/feature/x' nicht sperren",
+			exit:       1,
+			want:       gitErrorFetchRetryClean,
+		},
 	}
 
 	for _, tc := range tests {
@@ -764,6 +771,68 @@ func TestGitFetchClassifiesErrorsWhenGitTranslatesMessages(t *testing.T) {
 				t.Errorf("gitFetch() error type = %d, want %d", gitErr.Type, tc.want)
 			}
 		})
+	}
+}
+
+// #4988: when a remote branch is renamed across a path boundary (e.g. feature -> feature/x),
+// `git fetch -v --prune -- origin refs/heads/feature/x` exits 1 with
+// `error: cannot lock ref ...` and previously returned gitErrorFetch, leaving
+// the poisoned checkout directory in place for all 6 attempts.
+func TestGitFetchCannotLockRefTriggersCleanRetry(t *testing.T) {
+	t.Parallel()
+	sh := shell.NewTestShell(t)
+	sh.Env.Set("GIT_AUTHOR_NAME", "Test")
+	sh.Env.Set("GIT_AUTHOR_EMAIL", "test@example.com")
+	sh.Env.Set("GIT_COMMITTER_NAME", "Test")
+	sh.Env.Set("GIT_COMMITTER_EMAIL", "test@example.com")
+
+	bare := filepath.Join(t.TempDir(), "origin.git")
+	work := filepath.Join(t.TempDir(), "work")
+	checkout := filepath.Join(t.TempDir(), "checkout")
+
+	runGit := func(args ...string) {
+		t.Helper()
+		if err := sh.Command("git", args...).Run(t.Context()); err != nil {
+			t.Fatalf("git %v: %v", args, err)
+		}
+	}
+
+	runGit("init", "--bare", bare)
+	runGit("clone", bare, work)
+	runGit("-C", work, "checkout", "-b", "feature")
+	runGit("-C", work, "commit", "--allow-empty", "-m", "initial")
+	runGit("-C", work, "push", "origin", "feature")
+
+	// Existing agent checkout folder that fetched `feature`.
+	runGit("clone", bare, checkout)
+	runGit("-C", checkout, "fetch", "-v", "--prune", "--", "origin", "feature")
+
+	// Upstream deletes `feature` and creates `feature/x`.
+	runGit("-C", work, "checkout", "--detach")
+	runGit("-C", work, "branch", "-D", "feature")
+	runGit("-C", work, "checkout", "-b", "feature/x")
+	runGit("-C", work, "commit", "--allow-empty", "-m", "renamed")
+	runGit("-C", work, "push", "origin", ":feature", "feature/x")
+
+	if err := sh.Chdir(checkout); err != nil {
+		t.Fatalf("chdir: %v", err)
+	}
+	err := gitFetch(t.Context(), gitFetchArgs{
+		Shell:         sh,
+		GitFetchFlags: []string{"-v", "--prune"},
+		Repository:    "origin",
+		RefSpecs:      []string{"+refs/heads/feature/x:refs/remotes/origin/feature/x"},
+	})
+	var gitErr *gitError
+	if !errors.As(err, &gitErr) {
+		t.Fatalf("gitFetch() error = %v, want *gitError", err)
+	}
+	if gitErr.Type != gitErrorFetchRetryClean {
+		t.Fatalf("gitFetch() error type = %d, want gitErrorFetchRetryClean (%d)", gitErr.Type, gitErrorFetchRetryClean)
+	}
+	decision := classifyCheckoutAttemptError(nil, err)
+	if !decision.cleanWorkdir || decision.stopRetry {
+		t.Fatalf("classifyCheckoutAttemptError() = %+v, want cleanWorkdir=true stopRetry=false", decision)
 	}
 }
 
