@@ -3,7 +3,6 @@ package agent
 import (
 	"context"
 	"fmt"
-	"io"
 
 	"github.com/buildkite/agent/v4/internal/awslib"
 
@@ -31,7 +30,7 @@ func (e EC2Tags) Get(ctx context.Context) (map[string]string, error) {
 		return nil, fmt.Errorf("fetching metadata from IMDS: %w", err)
 	}
 
-	instanceID, err := io.ReadAll(mdOut.Content)
+	instanceID, err := readAndClose(mdOut.Content)
 	if err != nil {
 		return nil, fmt.Errorf("reading instance ID from metadata: %w", err)
 	}
