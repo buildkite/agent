@@ -150,3 +150,40 @@ func TestDoOnce(t *testing.T) {
 		t.Errorf("calls.Load() = %d, want %d", got, want)
 	}
 }
+
+func TestDoOnceMarksDoneWhenContextCanceled(t *testing.T) {
+	t.Parallel()
+	ctx, canc := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(canc)
+
+	svr, cli := testServerAndClient(t, ctx)
+	t.Cleanup(func() {
+		if err := svr.Close(); err != nil {
+			t.Errorf("svr.Close() = %v", err)
+		}
+	})
+
+	callCtx, cancelCall := context.WithCancel(ctx)
+	if err := cli.DoOnce(callCtx, "cancel-once", func() {
+		cancelCall()
+	}); err != nil {
+		t.Fatalf("DoOnce() error = %v, want nil (DoOnceEnd must not fail on canceled ctx)", err)
+	}
+
+	// A subsequent caller with a live context must return immediately (not hang
+	// waiting on a lock stuck in "doing").
+	done := make(chan error, 1)
+	go func() {
+		done <- cli.DoOnce(ctx, "cancel-once", func() {
+			t.Error("second DoOnce callback ran; expected lock to be marked done")
+		})
+	}()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("second DoOnce() error = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("second DoOnce() blocked; lock stayed stuck in 'doing'")
+	}
+}

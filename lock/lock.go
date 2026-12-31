@@ -116,8 +116,12 @@ func (c *Client) DoOnce(ctx context.Context, key string, f func()) (err error) {
 	}
 
 	// To do like sync.Once on panic, we must mark it done from a defer.
+	// Use a detached bounded context so canceling ctx while f runs does not
+	// leave the lock permanently stuck in "doing".
 	defer func() {
-		err = c.DoOnceEnd(ctx, key)
+		endCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		err = c.DoOnceEnd(endCtx, key)
 	}()
 
 	// Lock acquired, do the work.
