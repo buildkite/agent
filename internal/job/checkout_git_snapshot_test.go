@@ -36,3 +36,47 @@ func TestGitSnapshotFilter(t *testing.T) {
 		}
 	}
 }
+
+func TestGitFetchFlagsFetchAllTags(t *testing.T) {
+	t.Parallel()
+	for _, test := range []struct {
+		flags string
+		want  bool
+	}{
+		{flags: "", want: false},
+		{flags: "-v --prune", want: false},
+		{flags: "-v --prune --tags", want: true},
+		{flags: "--tag", want: true},
+		{flags: "--t", want: true},
+		{flags: "-t", want: true},
+		{flags: "-vt", want: true},
+		{flags: "-vpt", want: true},
+		{flags: "--tags --force", want: false},
+		{flags: "--tags --fo", want: false},
+		{flags: "--tags -f", want: false},
+		{flags: "-tf", want: false},
+		{flags: "--force --tags", want: false},
+		{flags: "--tags --force --no-force", want: true},
+		{flags: "--tags --no-fo", want: true},
+		{flags: "-f --no-force -t", want: true},
+		{flags: "--tags --no-tags", want: false},
+		{flags: "--tags --no-ta", want: false},
+		{flags: "-t -n", want: false},
+		{flags: "--no-tags --tags", want: true},
+		{flags: "-n -t", want: true},
+		{flags: "-j4 --tags", want: true},
+		{flags: "-jt", want: false},
+		{flags: "-ot", want: false},
+		{flags: "-o t", want: false},
+		{flags: "--prune-tags", want: false},
+		{flags: "-P", want: false},
+		{flags: "--filter=blob:none", want: false},
+		{flags: "--tags -- --force", want: true},
+		{flags: "'--tags", want: false},
+		{flags: "'--tags'", want: true},
+	} {
+		if got := gitFetchFlagsFetchAllTags(test.flags); got != test.want {
+			t.Errorf("gitFetchFlagsFetchAllTags(%q) = %t, want %t", test.flags, got, test.want)
+		}
+	}
+}
