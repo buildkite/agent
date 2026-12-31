@@ -258,7 +258,8 @@ func (r *Replacer) Write(b []byte) (int, error) {
 	}
 	if err := r.flushUpTo(limit); err != nil {
 		// We "wrote" this much of b in this Write at the point of error.
-		return limit - prevBufLen, err
+		// Clamp to 0 when limit falls inside bytes buffered from a prior Write.
+		return max(0, limit-prevBufLen), err
 	}
 
 	// We "wrote" all of b, so report len(b).
@@ -381,6 +382,8 @@ func (r *Replacer) flushUpTo(limit int) error {
 
 // Size returns the number of needles
 func (r *Replacer) Size() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	return len(r.allNeedles)
 }
 
@@ -569,27 +572,30 @@ func (r subrange) union(s subrange) subrange {
 }
 
 // mergeOverlaps combines overlapping ranges. It alters the contents of the
-// input, and assumes the ranges are sorted by "to".
+// input and returns non-overlapping ranges sorted by "from".
 func mergeOverlaps(rs []subrange) []subrange {
-	// If there are none, or only one, then it's already merged.
 	if len(rs) <= 1 {
 		return rs
 	}
 
-	// Starting at the end and walking backwards to the start, consider merging
-	// each rs[i] into rs[j].
-	j := len(rs) - 1
-	for i := j - 1; i >= 0; i-- {
+	// Prefix patterns can finish at bufidx on the same byte where a literal
+	// needle finishes at bufidx+1, so rs is not guaranteed to be sorted by "to".
+	slices.SortFunc(rs, func(a, b subrange) int {
+		if a.from != b.from {
+			return a.from - b.from
+		}
+		return a.to - b.to
+	})
+
+	j := 0
+	for i := 1; i < len(rs); i++ {
 		if rs[j].overlap(rs[i]) {
 			rs[j] = rs[j].union(rs[i])
 		} else {
-			j--
+			j++
 			rs[j] = rs[i]
 		}
 	}
 
-	// Move them to the start of the slice to avoid allocation.
-	rem := len(rs[j:]) // # of remaining ranges
-	copy(rs, rs[j:])
-	return rs[:rem]
+	return rs[:j+1]
 }
