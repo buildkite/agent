@@ -40,7 +40,6 @@ var commandConfigPairs = []configCommandPair{
 	{Config: GitCredentialsHelperConfig{}, Command: GitCredentialsHelperCommand},
 	{Config: ImageOptimizeConfig{}, Command: ImageOptimizeCommand},
 	{Config: JobPromiseFailureConfig{}, Command: JobPromiseFailureCommand},
-	{Config: JobCaptureErrorConfig{}, Command: JobCaptureErrorCommand},
 	{Config: KubernetesBootstrapConfig{}, Command: KubernetesBootstrapCommand},
 	{Config: LockAcquireConfig{}, Command: LockAcquireCommand},
 	{Config: LockDoConfig{}, Command: LockDoCommand},
