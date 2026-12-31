@@ -30,6 +30,10 @@ func (s *Scanner) ScanLines(r io.Reader, f func(line string)) error {
 		line, isPrefix, err := reader.ReadLine()
 		if err != nil {
 			if err == io.EOF {
+				if appending != nil {
+					f(string(appending))
+					appending = nil
+				}
 				s.logger.Debugf("[LineScanner] Encountered EOF")
 				break
 			}
