@@ -133,7 +133,7 @@ func (a *pingLoopState) pingLoopInner(ctx context.Context) error {
 	jobID, action, err := a.Ping(ctx)
 	if err != nil {
 		pingErrors.Inc()
-		if isUnrecoverable(err) {
+		if IsUnrecoverable(err) {
 			a.logger.Errorf("%v", err)
 			return err
 		}

@@ -21,7 +21,7 @@ func (a *AgentWorker) runHeartbeatLoop(ctx context.Context) error {
 		case <-heartbeatTicker.C:
 			setStat("❤️ Sending heartbeat")
 			if err := a.Heartbeat(ctx); err != nil {
-				if isUnrecoverable(err) {
+				if IsUnrecoverable(err) {
 					a.logger.Errorf("%s", err)
 					// unrecoverable heartbeat failure also stops everything else
 					a.StopUngracefully()

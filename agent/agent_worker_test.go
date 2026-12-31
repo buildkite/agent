@@ -1074,7 +1074,7 @@ func TestAgentWorker_UnrecoverableErrorInPing(t *testing.T) {
 	)
 	worker.noWaitBetweenPingsForTesting = true
 
-	if err := worker.Start(t.Context(), nil); !isUnrecoverable(err) {
+	if err := worker.Start(t.Context(), nil); !IsUnrecoverable(err) {
 		t.Errorf("worker.Start() = %v, want an unrecoverable error", err)
 	}
 
@@ -1130,7 +1130,7 @@ func TestAgentWorker_UnrecoverableErrorInHeartbeatStopsAutoPingMode(t *testing.T
 
 	select {
 	case err := <-done:
-		if !isUnrecoverable(err) {
+		if !IsUnrecoverable(err) {
 			t.Errorf("worker.Start() = %v, want an unrecoverable error", err)
 		}
 	case <-time.After(5 * time.Second):
