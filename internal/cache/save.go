@@ -235,6 +235,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	result.UploadSkipped = !c.force && blobAlreadyStored(ctx, blobStore, storeObjectName, archiveInfo.Size)
 	span.SetAttributes(attribute.Bool("cache.upload_skipped", result.UploadSkipped))
 
+	backend := store.BackendName(registryResp.Store, c.bucketURL)
 	transferInfo := &store.TransferInfo{}
 	if result.UploadSkipped {
 		c.callProgress(cacheID, "uploading", "Cache archive already in store, skipping upload", 0, 0)
@@ -250,6 +251,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 
 		// Populate transfer metrics
 		result.Transfer = &TransferMetrics{
+			Backend:          backend,
 			BytesTransferred: transferInfo.BytesTransferred,
 			TransferSpeed:    transferInfo.TransferSpeed,
 			Duration:         transferInfo.Duration,
@@ -268,7 +270,7 @@ func (c *client) Save(ctx context.Context, cacheID string) (SaveResult, error) {
 	c.callProgress(cacheID, "committing", "Committing cache entry", 0, 0)
 
 	stats := &api.CacheStats{
-		Backend:           store.BackendName(registryResp.Store, c.bucketURL),
+		Backend:           backend,
 		TotalMs:           time.Since(startTime).Milliseconds(),
 		ArchiveMs:         archiveInfo.Duration.Milliseconds(),
 		TransferMs:        transferInfo.Duration.Milliseconds(),

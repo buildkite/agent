@@ -250,20 +250,20 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 			status:   http.StatusOK,
 			attempts: `[{"cache_key":["npm","v1","current"],"scopes":{"pipeline":"ci"},"outcome":"miss"},{"cache_key":["npm","v1"],"scopes":{"pipeline":"ci"},"outcome":"hit"}]`,
 			blobs:    entry.Blobs,
-			want:     "Restoring cache: npm\n  npm-v1-current · pipeline=ci → miss\n  npm-v1         · pipeline=ci → hit\nCache restored using fallback key npm-v1-older from pipeline=ci, branch=main\n",
+			want:     "Restoring cache: npm\n  npm-v1-current · pipeline=ci → miss\n  npm-v1         · pipeline=ci → hit\nCache restored using fallback key npm-v1-older from pipeline=ci, branch=main in ",
 		},
 		{
 			name:     "policy denied",
 			status:   http.StatusNotFound,
 			attempts: `[{"cache_key":["npm","v1","current"],"scopes":{"pipeline":"ci"},"outcome":"denied","rule":"forks-read-only"}]`,
-			want:     "Restoring cache: npm\n  npm-v1-current · pipeline=ci → denied (rule: forks-read-only)\nCache not restored: no allowed entry found (registry policy denied matching entries)\n",
+			want:     "Restoring cache: npm\n  npm-v1-current · pipeline=ci → denied (rule: forks-read-only)\nCache not restored: no allowed entry found (registry policy denied matching entries) (",
 		},
 		{
 			name:             "later candidates skipped",
 			status:           http.StatusNotFound,
 			attempts:         `[{"cache_key":["npm","v1","current"],"scopes":{},"outcome":"miss"}]`,
 			searchIncomplete: true,
-			want:             "Restoring cache: npm\n  npm-v1-current · any scope → miss\n  Registry search budget exhausted\nCache not restored: search incomplete\n",
+			want:             "Restoring cache: npm\n  npm-v1-current · any scope → miss\n  Registry search budget exhausted\nCache not restored: search incomplete (",
 		},
 		{
 			name:     "hit without downloadable blob",
@@ -276,24 +276,35 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 			if err := os.WriteFile("cache/file", []byte("uncached contents"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			var confirmCalls []api.CacheEntryConfirmReq
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/cache_registries/~/retrieve" {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/cache_registries/~/retrieve":
+					w.WriteHeader(test.status)
+					_ = json.NewEncoder(w).Encode(map[string]any{
+						"message": "Cache entry not found", "store": "local_file", "fallback": true,
+						"target_paths": []string{"cache"},
+						"cache_key":    []map[string]any{{"value": "npm"}, {"value": "v1"}, {"value": "older"}},
+						"scopes":       map[string]string{"pipeline": "ci", "branch": "main"}, "blobs": test.blobs,
+						"restore_diagnostics": map[string]any{
+							"cache_key": []string{"npm", "v1", "current"}, "scope_candidates": []map[string]string{{"pipeline": "ci"}},
+							"attempts": json.RawMessage(test.attempts), "budget_exhausted": test.searchIncomplete,
+							"search_incomplete": test.searchIncomplete,
+						},
+					})
+				case "/cache_registries/~/confirm":
+					var req api.CacheEntryConfirmReq
+					if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+						t.Errorf("decode confirm request: %v", err)
+					}
+					confirmCalls = append(confirmCalls, req)
+					w.WriteHeader(http.StatusOK)
+					_ = json.NewEncoder(w).Encode(map[string]any{"message": "Restore confirmed"})
+				default:
 					t.Errorf("unexpected API path: %s", r.URL.Path)
 					http.NotFound(w, r)
-					return
 				}
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(test.status)
-				_ = json.NewEncoder(w).Encode(map[string]any{
-					"message": "Cache entry not found", "store": "local_file", "fallback": true,
-					"cache_key": []map[string]any{{"value": "npm"}, {"value": "v1"}, {"value": "older"}},
-					"scopes":    map[string]string{"pipeline": "ci", "branch": "main"}, "blobs": test.blobs,
-					"restore_diagnostics": map[string]any{
-						"cache_key": []string{"npm", "v1", "current"}, "scope_candidates": []map[string]string{{"pipeline": "ci"}},
-						"attempts": json.RawMessage(test.attempts), "budget_exhausted": test.searchIncomplete,
-						"search_incomplete": test.searchIncomplete,
-					},
-				})
 			}))
 			defer server.Close()
 			var output bytes.Buffer
@@ -305,8 +316,19 @@ func TestRunRestore_Diagnostics(t *testing.T) {
 			}
 			// Ignore only the timestamp/level prefix supplied by the console logger.
 			_, got, ok := strings.Cut(output.String(), "Restoring cache:")
-			if !ok || "Restoring cache:"+got != test.want || strings.Contains(output.String(), "Cache progress") {
-				t.Errorf("output = %q, want report %q without progress chatter", output.String(), test.want)
+			report := "Restoring cache:" + got
+			if !ok || !strings.HasPrefix(report, test.want) || strings.Contains(output.String(), "Cache progress") {
+				t.Errorf("output = %q, want report prefix %q without progress chatter", output.String(), test.want)
+			}
+			if test.blobs != nil {
+				for _, wantSubstr := range []string{"\n  download=", " cleanup=", " extract=", " archive=", " unpacked=", " entries=", " backend=file\n"} {
+					if !strings.Contains(report, wantSubstr) {
+						t.Errorf("report = %q, want metrics substring %q", report, wantSubstr)
+					}
+				}
+				if len(confirmCalls) != 1 || !confirmCalls[0].Fallback || confirmCalls[0].Stats == nil {
+					t.Errorf("confirmCalls = %+v, want 1 fallback confirm with stats", confirmCalls)
+				}
 			}
 			wantContents := "uncached contents"
 			if test.blobs != nil {
@@ -464,11 +486,10 @@ func TestConfirmRestoreSucceeded_EchoesScopesFromRetrieve(t *testing.T) {
 	}
 }
 
-// TestConfirmRestoreSucceeded_SkipsFallbackMatch mirrors the backend's
-// (now-removed) `unless entry_result.fallback_used?` TTL-bump guard: a
-// fallback hit means the entry was saved under a shorter key sequence, and
-// confirming it would refresh a blob the caller didn't explicitly target.
-func TestConfirmRestoreSucceeded_SkipsFallbackMatch(t *testing.T) {
+// TestConfirmRestoreSucceeded_SendsFallbackFlag verifies that a fallback hit
+// still confirms with Fallback: true so the backend logs restore stats without
+// refreshing the fallback entry's retention.
+func TestConfirmRestoreSucceeded_SendsFallbackFlag(t *testing.T) {
 	mockClient := newMockAPIClient("s3")
 	c := &client{api: mockClient, registry: "~", dir: workDir(t)}
 
@@ -477,13 +498,20 @@ func TestConfirmRestoreSucceeded_SkipsFallbackMatch(t *testing.T) {
 		CacheKey:    []api.CacheKeyPart{{Value: "v1-test-key", Mandatory: true}},
 		Fallback:    true,
 	}
+	stats := &api.CacheStats{Backend: "s3", TotalMs: 4200, TransferMs: 1800, ArchiveMs: 2100}
 
-	confirmed := c.confirmRestoreSucceeded(t.Context(), retrieveResp, nil)
-	if confirmed {
-		t.Error("confirmRestoreSucceeded() = true, want false for a fallback match")
+	confirmed := c.confirmRestoreSucceeded(t.Context(), retrieveResp, stats)
+	if !confirmed {
+		t.Error("confirmRestoreSucceeded() = false, want true for a fallback match")
 	}
-	if len(mockClient.confirmCalls) != 0 {
-		t.Errorf("confirm calls = %d, want 0 for a fallback match", len(mockClient.confirmCalls))
+	if len(mockClient.confirmCalls) != 1 {
+		t.Fatalf("confirm calls = %d, want 1 for a fallback match", len(mockClient.confirmCalls))
+	}
+	if !mockClient.confirmCalls[0].Fallback {
+		t.Error("confirm request fallback = false, want true")
+	}
+	if mockClient.confirmCalls[0].Stats != stats {
+		t.Errorf("confirm request stats = %+v, want %+v", mockClient.confirmCalls[0].Stats, stats)
 	}
 }
 

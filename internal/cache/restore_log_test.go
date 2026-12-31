@@ -134,6 +134,42 @@ func TestRestoreReport(t *testing.T) {
 			want: "Restoring cache: npm\n  npm · any scope → hit\nCache miss (missing blob, invalidated stale entry)",
 		},
 		{
+			name: "restored cache with timing and size metrics",
+			result: RestoreResult{
+				CacheRestored: true, CacheHit: true, Key: "npm-v2", Scopes: main,
+				TotalDuration:   4200 * time.Millisecond,
+				CleanupDuration: 120 * time.Millisecond,
+				Archive: ArchiveMetrics{
+					Size:           48_000_000,
+					WrittenBytes:   180_000_000,
+					WrittenEntries: 3420,
+					Duration:       2100 * time.Millisecond,
+				},
+				Transfer: TransferMetrics{
+					Backend:       "s3",
+					TransferSpeed: 26.7,
+					Duration:      1800 * time.Millisecond,
+				},
+				Diagnostics: &api.CacheRestoreDiagnostics{Attempts: []api.CacheRestoreAttempt{
+					{CacheKey: []string{"npm", "v2"}, Scopes: map[string]string{"pipeline": "ci"}, Outcome: "hit"},
+				}},
+			},
+			want: "Restoring cache: npm\n" +
+				"  npm-v2 · pipeline=ci → hit\n" +
+				"Cache restored using exact key npm-v2 from pipeline=ci, branch=main in 4.2s\n" +
+				"  download=1.8s cleanup=120ms extract=2.1s archive=48MB unpacked=180MB entries=3420 speed=26.70MB/s backend=s3",
+		},
+		{
+			name: "miss with duration",
+			result: RestoreResult{
+				TotalDuration: 142 * time.Millisecond,
+				Diagnostics: &api.CacheRestoreDiagnostics{Attempts: []api.CacheRestoreAttempt{
+					{CacheKey: []string{"npm"}, Outcome: "miss"},
+				}},
+			},
+			want: "Restoring cache: npm\n  npm · any scope → miss\nCache miss (142ms)",
+		},
+		{
 			name: "escape values without injecting log lines",
 			result: RestoreResult{Diagnostics: &api.CacheRestoreDiagnostics{Attempts: []api.CacheRestoreAttempt{
 				{CacheKey: []string{"npm\n--- injected"}, Scopes: map[string]string{"branch": "main\r\x1b[K"}, Outcome: "denied", Rule: "rule\n+++ injected"},

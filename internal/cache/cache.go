@@ -218,6 +218,11 @@ func restoreWithClient(ctx context.Context, l logger.Logger, c cacheOps, cacheID
 							logger.StringField("cache_id", cacheID),
 							logger.StringField("cache_key", result.Key),
 							logger.StringField("fallback_used", fmt.Sprintf("%t", result.FallbackUsed)),
+							logger.StringField("total_duration", formatCacheDuration(result.TotalDuration)),
+							logger.StringField("transfer_duration", formatCacheDuration(result.Transfer.Duration)),
+							logger.StringField("cleanup_duration", formatCacheDuration(result.CleanupDuration)),
+							logger.StringField("archive_duration", formatCacheDuration(result.Archive.Duration)),
+							logger.StringField("backend", result.Transfer.Backend),
 							logger.StringField("archive_size", humanize.Bytes(uint64(result.Archive.Size))),
 							logger.StringField("written_bytes", humanize.Bytes(uint64(result.Archive.WrittenBytes))),
 							logger.StringField("written_entries", fmt.Sprintf("%d", result.Archive.WrittenEntries)),
@@ -297,31 +302,7 @@ func saveWithClient(ctx context.Context, l logger.Logger, c cacheOps, cacheIDs [
 						continue
 					}
 
-					switch {
-					case result.UploadSkipped:
-						l.WithFields(
-							logger.StringField("cache_id", cacheID),
-							logger.StringField("cache_key", result.Key),
-							logger.StringField("archive_size", humanize.Bytes(uint64(result.Archive.Size))),
-						).Infof("Cache saved (archive already in store, upload skipped)")
-					case result.CacheEntryCreated:
-						l.WithFields(
-							logger.StringField("cache_id", cacheID),
-							logger.StringField("cache_key", result.Key),
-							logger.StringField("archive_size", humanize.Bytes(uint64(result.Archive.Size))),
-							logger.StringField("written_bytes", humanize.Bytes(uint64(result.Archive.WrittenBytes))),
-							logger.StringField("written_entries", fmt.Sprintf("%d", result.Archive.WrittenEntries)),
-							logger.StringField("compression_ratio", fmt.Sprintf("%.2f", result.Archive.CompressionRatio)),
-							logger.StringField("transfer_speed", fmt.Sprintf("%.2fMB/s", result.Transfer.TransferSpeed)),
-							logger.IntField("part_count", result.Transfer.PartCount),
-							logger.IntField("concurrency", result.Transfer.Concurrency),
-						).Infof("Cache saved")
-					default:
-						l.WithFields(
-							logger.StringField("cache_id", cacheID),
-							logger.StringField("cache_key", result.Key),
-						).Infof("Cache already exists, not saving")
-					}
+					logSaveResult(l, cacheID, result)
 
 				case <-wctx.Done():
 					return
@@ -347,4 +328,68 @@ sendLoop:
 	}
 
 	return nil
+}
+
+func logSaveResult(l logger.Logger, cacheID string, result SaveResult) {
+	switch {
+	case result.UploadSkipped:
+		fields := []logger.Field{
+			logger.StringField("cache_id", cacheID),
+			logger.StringField("cache_key", result.Key),
+		}
+		if result.TotalDuration > 0 {
+			fields = append(fields, logger.StringField("total_duration", formatCacheDuration(result.TotalDuration)))
+		}
+		if result.Archive.Duration > 0 {
+			fields = append(fields, logger.StringField("archive_duration", formatCacheDuration(result.Archive.Duration)))
+		}
+		fields = append(fields, logger.StringField("archive_size", humanize.Bytes(uint64(result.Archive.Size))))
+		if result.Archive.WrittenBytes > 0 {
+			fields = append(fields, logger.StringField("written_bytes", humanize.Bytes(uint64(result.Archive.WrittenBytes))))
+		}
+		if result.Archive.WrittenEntries > 0 {
+			fields = append(fields, logger.StringField("written_entries", fmt.Sprintf("%d", result.Archive.WrittenEntries)))
+		}
+		l.WithFields(fields...).Infof("Cache saved (archive already in store, upload skipped)")
+	case result.CacheEntryCreated:
+		fields := []logger.Field{
+			logger.StringField("cache_id", cacheID),
+			logger.StringField("cache_key", result.Key),
+		}
+		if result.TotalDuration > 0 {
+			fields = append(fields, logger.StringField("total_duration", formatCacheDuration(result.TotalDuration)))
+		}
+		if result.Archive.Duration > 0 {
+			fields = append(fields, logger.StringField("archive_duration", formatCacheDuration(result.Archive.Duration)))
+		}
+		if result.Transfer != nil && result.Transfer.Duration > 0 {
+			fields = append(fields, logger.StringField("transfer_duration", formatCacheDuration(result.Transfer.Duration)))
+		}
+		fields = append(fields,
+			logger.StringField("archive_size", humanize.Bytes(uint64(result.Archive.Size))),
+			logger.StringField("written_bytes", humanize.Bytes(uint64(result.Archive.WrittenBytes))),
+			logger.StringField("written_entries", fmt.Sprintf("%d", result.Archive.WrittenEntries)),
+			logger.StringField("compression_ratio", fmt.Sprintf("%.2f", result.Archive.CompressionRatio)),
+		)
+		if result.Transfer != nil {
+			fields = append(fields,
+				logger.StringField("transfer_speed", fmt.Sprintf("%.2fMB/s", result.Transfer.TransferSpeed)),
+				logger.IntField("part_count", result.Transfer.PartCount),
+				logger.IntField("concurrency", result.Transfer.Concurrency),
+			)
+			if result.Transfer.Backend != "" {
+				fields = append(fields, logger.StringField("backend", result.Transfer.Backend))
+			}
+		}
+		l.WithFields(fields...).Infof("Cache saved")
+	default:
+		fields := []logger.Field{
+			logger.StringField("cache_id", cacheID),
+			logger.StringField("cache_key", result.Key),
+		}
+		if result.TotalDuration > 0 {
+			fields = append(fields, logger.StringField("total_duration", formatCacheDuration(result.TotalDuration)))
+		}
+		l.WithFields(fields...).Infof("Cache already exists, not saving")
+	}
 }

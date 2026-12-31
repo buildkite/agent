@@ -432,10 +432,16 @@ func TestRunExec_CacheKeyFailure(t *testing.T) {
 }
 
 func TestReplayHeader(t *testing.T) {
-	if got, want := replayHeader(103*time.Second), "+++ ⚡ \x1b[1;32mCache exec saved 1m43s\x1b[0m: replaying output, the command was not run"; got != want {
-		t.Errorf("replayHeader(1m43s) = %q, want %q", got, want)
+	if got, want := replayHeader(105*time.Second, 2*time.Second), "+++ ⚡ \x1b[1;32mCache exec saved 1m43s\x1b[0m: replaying output, the command was not run"; got != want {
+		t.Errorf("replayHeader(105s, 2s) = %q, want %q", got, want)
 	}
-	if got, want := replayHeader(-time.Second), "+++ :package: Cache exec: replaying output, the command was not run"; got != want {
-		t.Errorf("replayHeader(-1s) = %q, want %q", got, want)
+	if got, want := replayHeader(45*time.Second, 70*time.Second), "+++ ⚠️ \x1b[1;33mCache exec was 25s slower than running the command\x1b[0m (restore 1m10s vs command 45s): replaying output, the command was not run"; got != want {
+		t.Errorf("replayHeader(45s, 70s) = %q, want %q", got, want)
+	}
+	if got, want := replayHeader(1200*time.Millisecond, 1400*time.Millisecond), "+++ :package: Cache exec (restore 1.4s vs command 1.2s): replaying output, the command was not run"; got != want {
+		t.Errorf("replayHeader(1.2s, 1.4s) = %q, want %q", got, want)
+	}
+	if got, want := replayHeader(0, 0), "+++ :package: Cache exec: replaying output, the command was not run"; got != want {
+		t.Errorf("replayHeader(0, 0) = %q, want %q", got, want)
 	}
 }

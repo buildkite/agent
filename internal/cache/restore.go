@@ -250,6 +250,7 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 
 	// Populate transfer metrics
 	result.Transfer = TransferMetrics{
+		Backend:          transferInfo.Backend,
 		BytesTransferred: transferInfo.BytesTransferred,
 		TransferSpeed:    transferInfo.TransferSpeed,
 		Duration:         transferInfo.Duration,
@@ -345,7 +346,9 @@ func (c *client) Restore(ctx context.Context, cacheID string) (RestoreResult, er
 		}
 	}
 
-	cleanupMs := time.Since(cleanupStart).Milliseconds()
+	cleanupDuration := time.Since(cleanupStart)
+	result.CleanupDuration = cleanupDuration
+	cleanupMs := cleanupDuration.Milliseconds()
 
 	c.callProgress(cacheID, "extracting", "Extracting files from cache", 0, int(transferInfo.BytesTransferred))
 
@@ -453,24 +456,21 @@ func (c *client) invalidateStaleEntry(ctx context.Context, retrieveResp api.Cach
 var confirmRestoreTimeout = 5 * time.Second
 
 // confirmRestoreSucceeded tells the server this restore's blob was verified,
-// so the registry can safely refresh the entry's retention now rather than
-// when retrieve first served it, before the blob was known to be good.
+// so the registry can record restore performance telemetry and, for exact
+// matches, safely refresh the entry's retention now rather than when retrieve
+// first served it.
 //
-// Skipped for a fallback match — mirrors the backend's own (now-removed)
-// `unless entry_result.fallback_used?` bump guard: a fallback hit means the
-// entry was saved under a shorter key sequence, and refreshing it would
-// reset the clock on an entry the caller didn't explicitly target.
+// For a fallback match (retrieveResp.Fallback == true), the request sets
+// Fallback: true so the backend logs restore stats without refreshing the
+// fallback entry's retention.
 //
 // Best-effort: never fails the build. The whole retry loop is bounded by
-// confirmRestoreTimeout, not just each individual attempt — retrieve's exact-match
+// confirmRestoreTimeout, not just each individual attempt — retrieve's
 // success path (unlike the failure path invalidateStaleEntry handles) runs on
 // every cache hit, so a network partition here must not be able to stall an
 // otherwise-successful, latency-sensitive restore by using up 5 full client
 // timeouts.
 func (c *client) confirmRestoreSucceeded(ctx context.Context, retrieveResp api.CacheEntryRetrieveResp, stats *api.CacheStats) bool {
-	if retrieveResp.Fallback {
-		return false
-	}
 	if len(retrieveResp.TargetPaths) == 0 || len(retrieveResp.CacheKey) == 0 {
 		slog.Warn("cannot confirm cache restore: retrieve response missing resolved address")
 		return false
@@ -484,6 +484,7 @@ func (c *client) confirmRestoreSucceeded(ctx context.Context, retrieveResp api.C
 		CacheKey:    retrieveResp.CacheKey,
 		Scopes:      retrieveResp.Scopes,
 		UploadID:    retrieveResp.UploadID,
+		Fallback:    retrieveResp.Fallback,
 		Stats:       stats,
 	}
 	_, _, err := api.Retry(ctx, newRetrier(), slogWarnf("cache restore confirmation failed, retrying"), func(ctx context.Context) (api.CacheEntryConfirmResp, *api.Response, error) {

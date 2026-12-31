@@ -1,6 +1,7 @@
 package cache
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/buildkite/agent/v4/api"
 	"github.com/buildkite/agent/v4/internal/cache/configuration"
@@ -70,22 +72,36 @@ func TestSaveWithClient_CacheEntryCreated(t *testing.T) {
 			return SaveResult{
 				CacheEntryCreated: true,
 				Key:               "test-key-v1",
+				TotalDuration:     5200 * time.Millisecond,
 				Archive: ArchiveMetrics{
 					Size:             1024,
-					WrittenBytes:     1024,
+					WrittenBytes:     2560,
 					WrittenEntries:   10,
 					CompressionRatio: 2.5,
+					Duration:         2100 * time.Millisecond,
 				},
 				Transfer: &TransferMetrics{
+					Backend:       "s3",
 					TransferSpeed: 5.5,
+					Duration:      2800 * time.Millisecond,
+					PartCount:     2,
+					Concurrency:   4,
 				},
 			}, nil
 		},
 	}
 
-	err := saveWithClient(ctx, logger.Discard, mock, []string{"cache1"}, 1, false)
+	var output bytes.Buffer
+	l := logger.NewConsoleLogger(logger.NewTextPrinter(&output), nil)
+	err := saveWithClient(ctx, l, mock, []string{"cache1"}, 1, false)
 	if err != nil {
-		t.Fatalf("saveWithClient(ctx, logger.Discard, mock, []string{\"cache1\"}, %d) error = %v, want nil", 1, err)
+		t.Fatalf("saveWithClient(ctx, l, mock, []string{\"cache1\"}, %d) error = %v, want nil", 1, err)
+	}
+	got := output.String()
+	for _, want := range []string{"Cache saved", "total_duration=5.2s", "archive_duration=2.1s", "transfer_duration=2.8s", "backend=s3"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("save output = %q, want %q", got, want)
+		}
 	}
 }
 
@@ -101,14 +117,28 @@ func TestSaveWithClient_UploadSkipped(t *testing.T) {
 				CacheEntryCreated: true,
 				UploadSkipped:     true,
 				Key:               "test-key-v1",
-				Archive:           ArchiveMetrics{Size: 1024},
+				TotalDuration:     1900 * time.Millisecond,
+				Archive: ArchiveMetrics{
+					Size:           1024,
+					WrittenBytes:   4096,
+					WrittenEntries: 42,
+					Duration:       1600 * time.Millisecond,
+				},
 			}, nil
 		},
 	}
 
-	err := saveWithClient(ctx, logger.Discard, mock, []string{"cache1"}, 1, false)
+	var output bytes.Buffer
+	l := logger.NewConsoleLogger(logger.NewTextPrinter(&output), nil)
+	err := saveWithClient(ctx, l, mock, []string{"cache1"}, 1, false)
 	if err != nil {
-		t.Fatalf("saveWithClient(ctx, logger.Discard, mock, []string{\"cache1\"}, %d) error = %v, want nil", 1, err)
+		t.Fatalf("saveWithClient(ctx, l, mock, []string{\"cache1\"}, %d) error = %v, want nil", 1, err)
+	}
+	got := output.String()
+	for _, want := range []string{"upload skipped", "total_duration=1.9s", "archive_duration=1.6s", "written_entries=42"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("upload-skipped output = %q, want %q", got, want)
+		}
 	}
 }
 

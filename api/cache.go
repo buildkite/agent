@@ -160,6 +160,10 @@ type CacheEntryConfirmReq struct {
 	// resolved this entry. When set, the registry only refreshes retention if
 	// the entry hasn't been re-saved since.
 	UploadID string `json:"upload_id,omitempty"`
+	// Fallback reports that the restore matched a fallback key rather than the
+	// exact requested key. The server logs restore stats without refreshing the
+	// fallback entry's retention.
+	Fallback bool `json:"fallback,omitempty"`
 	// Stats reports how the restore performed. Informational only.
 	Stats *CacheStats `json:"stats,omitempty"`
 }
