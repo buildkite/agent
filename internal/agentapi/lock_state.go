@@ -29,7 +29,11 @@ func (s *lockState) cas(key, old, new string) (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.locks[key] == old {
-		s.locks[key] = new
+		if new == "" {
+			delete(s.locks, key)
+		} else {
+			s.locks[key] = new
+		}
 		return new, true
 	}
 	return s.locks[key], false
