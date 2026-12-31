@@ -9,6 +9,7 @@ import (
 	"net/textproto"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/buildkite/agent/v4/logger"
@@ -86,38 +87,51 @@ func WithDebugHTTP(d bool) DoOption { return func(c *doConfig) { c.debugHTTP = d
 func WithTraceHTTP(t bool) DoOption { return func(c *doConfig) { c.traceHTTP = t } }
 
 type tracer struct {
+	mu        sync.Mutex
 	startTime time.Time
 	logger.Logger
 }
 
 func (t *tracer) Start() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.startTime = time.Now()
 }
 
 func (t *tracer) LogTiming(event string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.Logger = t.WithFields(logger.DurationField(event, time.Since(t.startTime)))
 }
 
 func (t *tracer) LogField(key, value string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.Logger = t.WithFields(logger.StringField(key, value))
 }
 
 func (t *tracer) LogDuration(event string, d time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
 	t.Logger = t.WithFields(logger.DurationField(event, d))
 }
 
 // Currently logger.Logger doesn't give us a way to set the level we want to emit logs at dynamically
 func (t *tracer) EmitTraceToLog(level logger.Level) {
+	t.mu.Lock()
+	l := t.Logger
+	t.mu.Unlock()
+
 	const msg = "HTTP Timing Trace"
 	switch level {
 	case logger.DEBUG:
-		t.Debugf(msg)
+		l.Debugf(msg)
 	case logger.INFO:
-		t.Infof(msg)
+		l.Infof(msg)
 	case logger.WARN:
-		t.Warnf(msg)
+		l.Warnf(msg)
 	case logger.ERROR:
-		t.Errorf(msg)
+		l.Errorf(msg)
 	}
 }
 
