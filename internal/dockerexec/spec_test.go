@@ -34,11 +34,12 @@ func TestCreateOptions(t *testing.T) {
 	exists := func(p string) bool { return p != "/opt/missing-hooks" }
 
 	got := e.createOptions(Request{
-		JobID:         "job-1",
-		Image:         "alpine:3.20",
-		ContextDir:    "/var/lib/buildkite/job-context/job-1",
-		Env:           []string{"BUILDKITE_JOB_ID=job-1", "BUILDKITE_AGENT_ACCESS_TOKEN=tok"},
-		JobLogTmpfile: "/tmp/buildkite_job_log123",
+		JobID:                   "job-1",
+		Image:                   "alpine:3.20",
+		ContextDir:              "/var/lib/buildkite/job-context/job-1",
+		Env:                     []string{"BUILDKITE_JOB_ID=job-1", "BUILDKITE_AGENT_ACCESS_TOKEN=tok"},
+		JobLogTmpfile:           "/tmp/buildkite_job_log123",
+		BootstrapExitStatusFile: "/var/lib/buildkite/job-context/job-1/bootstrap-exit-test",
 	}, "buildkite-job-job-1-abcd", "sha256:abc", exists)
 
 	useInit := true
@@ -74,6 +75,7 @@ func TestCreateOptions(t *testing.T) {
 				bind("/var/lib/buildkite/plugins", false),
 				bind("/var/lib/buildkite/git-mirrors", false),
 				bind("/var/lib/buildkite/job-context/job-1", true),
+				bind("/var/lib/buildkite/job-context/job-1/bootstrap-exit-test", false),
 				bind("/var/run/docker.sock", false),
 				bind("/etc/buildkite-agent/hooks", true),
 				bind("/etc/buildkite-agent/jwks.json", true),

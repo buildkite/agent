@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/buildkite/agent/v4/env"
+	"github.com/buildkite/agent/v4/internal/job"
 	"github.com/buildkite/agent/v4/internal/process"
 	"github.com/buildkite/agent/v4/kubernetes"
 	"github.com/urfave/cli/v3"
@@ -242,6 +243,21 @@ var KubernetesBootstrapCommand = &cli.Command{
 		phases := environ.GetString("BUILDKITE_BOOTSTRAP_PHASES", "(unknown)")
 		_, _ = fmt.Fprintf(socket, "~~~ Bootstrapping phases %s\n", phases)
 
+		// Each container runs its own bootstrap. Send any exit status it
+		// reported with that container's exit message.
+		exitStatusFile, err := job.CreateBootstrapExitStatusFile("")
+		environ.Remove(job.BootstrapExitStatusFileEnv)
+		if err != nil {
+			l.Warnf("Could not create bootstrap exit status file: %v", err)
+		} else {
+			environ.Set(job.BootstrapExitStatusFileEnv, exitStatusFile.Name())
+			defer func() {
+				if err := job.RemoveBootstrapExitStatusFile(exitStatusFile); err != nil {
+					l.Warnf("Could not remove bootstrap exit status file: %v", err)
+				}
+			}()
+		}
+
 		// Now we can run the real `buildkite-agent bootstrap`.
 		// Compare with the setup in [agent.NewJobRunner].
 		// Tee both stdout and stderr to the k8s socket client, so that the
@@ -291,7 +307,10 @@ var KubernetesBootstrapCommand = &cli.Command{
 		}()
 
 		exitCode := -1
-		defer func() { _ = socket.Exit(exitCode) }()
+		defer func() {
+			reported125 := exitCode == job.ExitCodeSetupFailure && job.BootstrapReportedExit125(exitStatusFile)
+			_ = socket.ReportExit(exitCode, reported125)
+		}()
 
 		// NB: Run blocks until the subprocess exits.
 		if err := proc.Run(ctx); err != nil {

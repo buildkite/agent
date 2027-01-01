@@ -163,8 +163,9 @@ type JobRunner struct {
 	// post-command hook time, signals to the executor that the job was
 	// cancelled because of a Buildkite job-level timeout. The path is passed
 	// to the bootstrap subprocess via BUILDKITE_AGENT_JOB_TIMEOUT_FILE.
-	jobTimeoutFilePath string
-	dockerContextDir   string
+	jobTimeoutFilePath      string
+	bootstrapExitStatusFile *os.File
+	dockerContextDir        string
 
 	// droppedRemoteMirrorURL records a backend-provided mirror removed from the
 	// bootstrap environment because it did not match --allowed-repositories.
@@ -289,8 +290,22 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	defer func() {
 		if r.process == nil {
 			r.removeTimingFile()
+			r.removeBootstrapExitStatusFile()
 		}
 	}()
+
+	// Kubernetes bootstraps report their status through the runner socket.
+	exitStatusPath := ""
+	if conf.Executor != ExecutorKubernetes {
+		file, err := job.CreateBootstrapExitStatusFile(contextDir)
+		if err != nil {
+			r.agentLogger.Warnf("Could not create bootstrap exit status file: %v", err)
+		} else {
+			r.bootstrapExitStatusFile = file
+			exitStatusPath = file.Name()
+		}
+		env = append(env, job.BootstrapExitStatusFileEnv+"="+exitStatusPath)
+	}
 
 	// Our log streamer works off a buffer of output
 	r.output = &process.Buffer{}
@@ -348,11 +363,12 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	r.jobLogs = io.MultiWriter(allWriters...)
 
 	req := JobExecutionRequest{
-		JobID:      conf.Job.ID,
-		Image:      conf.Job.Image,
-		Env:        env,
-		ContextDir: contextDir,
-		Output:     r.jobLogs,
+		JobID:                   conf.Job.ID,
+		Image:                   conf.Job.Image,
+		Env:                     env,
+		ContextDir:              contextDir,
+		BootstrapExitStatusFile: exitStatusPath,
+		Output:                  r.jobLogs,
 	}
 	if r.jobLogTmpFile != nil {
 		req.JobLogTmpfile = r.jobLogTmpFile.Name()
@@ -363,6 +379,13 @@ func NewJobRunner(ctx context.Context, l logger.Logger, apiClient *api.Client, c
 	}
 
 	return r, nil
+}
+
+func (r *JobRunner) removeBootstrapExitStatusFile() {
+	if err := job.RemoveBootstrapExitStatusFile(r.bootstrapExitStatusFile); err != nil {
+		r.agentLogger.Warnf("Could not remove bootstrap exit status file: %v", err)
+	}
+	r.bootstrapExitStatusFile = nil
 }
 
 // removeJobLogTmpfile closes and deletes the job log tmpfile, if there is one.

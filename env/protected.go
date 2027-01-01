@@ -65,6 +65,7 @@ type protection struct {
 // scoped vars are added to checkoutOverrideScope below.
 var protectedEnv = map[string]protection{
 	"BUILDKITE_ALLOWED_REPOSITORIES":                        {},
+	"BUILDKITE_AGENT_BOOTSTRAP_EXIT_STATUS_FILE":            {},
 	"BUILDKITE_AGENT_ACCESS_TOKEN":                          {},
 	"BUILDKITE_AGENT_DEBUG":                                 {},
 	"BUILDKITE_AGENT_ENDPOINT":                              {},
