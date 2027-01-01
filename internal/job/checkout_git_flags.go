@@ -18,9 +18,14 @@ type checkoutGitFlags struct {
 func parseCheckoutGitFlags(cfg *ExecutorConfig) (checkoutGitFlags, error) {
 	var flags checkoutGitFlags
 	var err error
-	// Flag values can contain credentials. Report the setting and syntax error only.
+	// Flag values can contain credentials. Do not report the raw settings.
 	if flags.fetch, err = shellwords.Split(cfg.GitFetchFlags); err != nil {
 		return checkoutGitFlags{}, fmt.Errorf("splitting --git-fetch-flags: %w", err)
+	}
+	if cfg.usesFetchHead() {
+		if flag := fetchHeadSuppressingFlag(flags.fetch); flag != "" {
+			return checkoutGitFlags{}, fmt.Errorf("cannot use %s in BUILDKITE_GIT_FETCH_FLAGS with BUILDKITE_COMMIT=HEAD: checkout needs a fresh FETCH_HEAD", flag)
+		}
 	}
 	if flags.clone, err = shellwords.Split(cfg.GitCloneFlags); err != nil {
 		return checkoutGitFlags{}, fmt.Errorf("splitting --git-clone-flags: %w", err)
@@ -36,6 +41,31 @@ func parseCheckoutGitFlags(cfg *ExecutorConfig) (checkoutGitFlags, error) {
 	flags.checkout = slices.Clip(flags.checkout)
 	flags.clean = slices.Clip(flags.clean)
 	return flags, nil
+}
+
+// fetchHeadSuppressingFlag identifies fetch modes that can leave FETCH_HEAD
+// stale. Git accepts long-option abbreviations and the last toggle wins.
+func fetchHeadSuppressingFlag(flags []string) string {
+	var dryRun, skipWrite bool
+	for _, flag := range flags {
+		switch {
+		case strings.HasPrefix(flag, "--dr") && strings.HasPrefix("--dry-run", flag):
+			dryRun = true
+		case strings.HasPrefix(flag, "--no-dr") && strings.HasPrefix("--no-dry-run", flag):
+			dryRun = false
+		case strings.HasPrefix(flag, "--no-write-f") && strings.HasPrefix("--no-write-fetch-head", flag):
+			skipWrite = true
+		case strings.HasPrefix(flag, "--write-f") && strings.HasPrefix("--write-fetch-head", flag):
+			skipWrite = false
+		}
+	}
+	if dryRun {
+		return "--dry-run"
+	}
+	if skipWrite {
+		return "--no-write-fetch-head"
+	}
+	return ""
 }
 
 // hasAppendFetchFlags includes long-option abbreviations and combined short
