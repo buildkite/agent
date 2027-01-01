@@ -148,16 +148,30 @@ func New(conf ExecutorConfig) *Executor {
 }
 
 const (
-	// ExitCodeSetupFailure is used internally by the executor subprocess
-	// to signal that it failed during setUp (e.g. secret-fetch DNS errors,
-	// shell creation failures) before the user's command ran. The parent
-	// job runner maps this to exit_status -1 so that it is consistent
-	// with other "command never ran" agent-level failures.
+	// ExitCodeSetupFailure is the legacy bootstrap code for infrastructure
+	// failures during setUp. Bootstrap reports ordinary job exits with the
+	// same code separately so the agent can preserve them.
 	ExitCodeSetupFailure = 125
 )
 
-// Run the job and return the exit code
-func (e *Executor) Run(ctx context.Context) (exitCode int) {
+// Run the job and return the exit code.
+func (e *Executor) Run(ctx context.Context) int {
+	return e.RunWithExitStatusFile(ctx, nil)
+}
+
+// RunWithExitStatusFile also tells the parent when 125 came from the job.
+// The caller opens the file before any job code runs and owns its lifetime.
+func (e *Executor) RunWithExitStatusFile(ctx context.Context, file *os.File) (exitCode int) {
+	var setupFailed bool
+	defer func() {
+		if file == nil || setupFailed || exitCode != ExitCodeSetupFailure {
+			return
+		}
+		if _, err := file.WriteAt([]byte(bootstrapExit125), 0); err != nil {
+			e.shell.Warningf("Could not record bootstrap exit status: %v", err)
+		}
+	}()
+
 	// Create a context to use for cancellation of the job
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -271,7 +285,8 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 		if err := e.tearDown(graceCtx); err != nil {
 			e.shell.Errorf("Error tearing down job executor: %v", err)
 
-			// this gets passed back via the named return
+			// A pre-exit hook can replace the setup outcome with its own status.
+			setupFailed = false
 			exitCode = shell.ExitCode(err)
 		}
 	}()
@@ -300,6 +315,7 @@ func (e *Executor) Run(ctx context.Context) (exitCode int) {
 		if exitErr := new(shell.ExitError); errors.As(retErr, &exitErr) {
 			return exitErr.Code
 		}
+		setupFailed = true
 		return ExitCodeSetupFailure
 	}
 

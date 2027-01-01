@@ -83,6 +83,7 @@ func (r *JobRunner) Run(ctx context.Context, ignoreAgentInDispatches *bool) (err
 			}
 		}()
 	}
+	defer r.removeBootstrapExitStatusFile()
 	if r.cancelled.Load() {
 		return errors.New("job already cancelled before running")
 	}
@@ -541,21 +542,22 @@ One or more containers connected to the agent, but then stopped communicating wi
 		}
 	}
 
-	// Collect the finished process' exit status
-	exit.Status = r.process.WaitStatus().ExitStatus()
-
-	// The executor (bootstrap subprocess) returns ExitCodeSetupFailure
-	// (125) when it fails during setUp — e.g. DNS errors fetching
-	// secrets, shell creation failures, or Job API init errors — before
-	// the user's command ever runs. Map this to -1 so it is consistent
-	// with other agent-level "command never ran" failures and can be
-	// caught with automatic_retry on exit_status -1.
+	// A bootstrap can report that 125 came from the job. An unmarked 125
+	// retains the setup-failure meaning for older bootstraps.
+	ws := r.process.WaitStatus()
+	exit.Status = ws.ExitStatus()
 	if exit.Status == job.ExitCodeSetupFailure {
-		exit.Status = -1
-		exit.SignalReason = SignalReasonProcessRunError
+		reported := job.BootstrapReportedExit125(r.bootstrapExitStatusFile)
+		if remote, ok := ws.(interface{ BootstrapReportedExit125() bool }); ok {
+			reported = remote.BootstrapReportedExit125()
+		}
+		if !reported {
+			exit.Status = -1
+			exit.SignalReason = SignalReasonProcessRunError
+		}
 	}
 
-	if ws := r.process.WaitStatus(); ws.Signaled() {
+	if ws.Signaled() {
 		exit.Signal = process.SignalString(ws.Signal())
 	}
 

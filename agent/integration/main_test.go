@@ -44,6 +44,7 @@ func TestMain(m *testing.M) {
 		Commands: []*cli.Command{
 			clicommand.AgentStartCommand,
 			clicommand.BootstrapCommand,
+			clicommand.KubernetesBootstrapCommand,
 			clicommand.PhaseCommand,
 			{
 				Name: "env",

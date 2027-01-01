@@ -64,6 +64,9 @@ type JobExecutionRequest struct {
 	// and the job timeout marker.
 	ContextDir string
 
+	// BootstrapExitStatusFile is the per-job status report mounted by the Docker executor.
+	BootstrapExitStatusFile string
+
 	// Output receives the job's stdout and stderr.
 	Output io.Writer
 

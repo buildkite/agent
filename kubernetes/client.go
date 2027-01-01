@@ -56,12 +56,18 @@ func (c *Client) Connect(ctx context.Context) (*RegisterResponse, error) {
 }
 
 func (c *Client) Exit(exitStatus int) error {
+	return c.ReportExit(exitStatus, false)
+}
+
+// ReportExit includes whether bootstrap confirmed that 125 came from the job.
+func (c *Client) ReportExit(exitStatus int, bootstrapReportedExit125 bool) error {
 	if c.client == nil {
 		return errNotConnected
 	}
 	return c.client.Call("Runner.Exit", ExitCode{
-		ID:         c.ID,
-		ExitStatus: exitStatus,
+		ID:                       c.ID,
+		ExitStatus:               exitStatus,
+		BootstrapReportedExit125: bootstrapReportedExit125,
 	}, nil)
 }
 

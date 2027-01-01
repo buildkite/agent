@@ -647,8 +647,20 @@ var BootstrapCommand = &cli.Command{
 			signal.Stop(signals)
 		}()
 
-		// Run the bootstrap and get the exit code
-		exitCode := bootstrap.Run(cctx)
+		// Open the report before running hooks and keep its path out of the
+		// environment that bootstrap passes to the job.
+		var exitStatusFile *os.File
+		if path := os.Getenv(job.BootstrapExitStatusFileEnv); path != "" {
+			_ = os.Unsetenv(job.BootstrapExitStatusFileEnv)
+			file, err := os.OpenFile(path, os.O_WRONLY, 0)
+			if err != nil {
+				l.Warnf("Could not open bootstrap exit status file: %v", err)
+			} else {
+				exitStatusFile = file
+				defer file.Close() //nolint:errcheck // Best-effort cleanup.
+			}
+		}
+		exitCode := bootstrap.RunWithExitStatusFile(cctx, exitStatusFile)
 
 		signalMu.Lock()
 		defer signalMu.Unlock()

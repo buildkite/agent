@@ -85,6 +85,9 @@ func (e *Executor) containerMounts(req Request, exists func(string) bool) []moun
 	if req.ContextDir != "" {
 		mounts = append(mounts, bind(req.ContextDir, true))
 	}
+	if req.BootstrapExitStatusFile != "" {
+		mounts = append(mounts, bind(req.BootstrapExitStatusFile, false))
+	}
 	if e.cfg.MountSocket {
 		mounts = append(mounts, bind(dockerSocket, false))
 	}

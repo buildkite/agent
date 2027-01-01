@@ -260,13 +260,13 @@ func (r *Runner) Terminate() error {
 func (r *Runner) WaitStatus() process.WaitStatus {
 	for _, client := range r.clients {
 		client.mu.Lock()
-		exitStatus, state := client.ExitStatus, client.State
+		exitStatus, state, reported125 := client.ExitStatus, client.State, client.BootstrapReportedExit125
 		client.mu.Unlock()
 
 		switch state {
 		case StateExited:
 			if exitStatus != 0 {
-				return waitStatus{Code: exitStatus}
+				return waitStatus{Code: exitStatus, reported125: reported125}
 			}
 		case StateLost:
 			return waitStatus{Code: -7}
@@ -325,6 +325,7 @@ func (r *Runner) Exit(args ExitCode, reply *Empty) error {
 
 	client.mu.Lock()
 	client.ExitStatus = args.ExitStatus
+	client.BootstrapReportedExit125 = args.BootstrapReportedExit125
 	client.State = StateExited
 	client.mu.Unlock()
 
@@ -357,6 +358,8 @@ func (r *Runner) Exit(args ExitCode, reply *Empty) error {
 type ExitCode struct {
 	ID         int
 	ExitStatus int
+	// Optional so older clients still use the legacy setup-failure code.
+	BootstrapReportedExit125 bool
 }
 
 // Register is called when the client registers with the runner. The reply
@@ -459,10 +462,11 @@ const (
 // ==== related types and consts ====
 
 type clientResult struct {
-	mu            sync.Mutex
-	ExitStatus    int
-	State         ClientState
-	LastHeardFrom time.Time
+	mu                       sync.Mutex
+	ExitStatus               int
+	BootstrapReportedExit125 bool
+	State                    ClientState
+	LastHeardFrom            time.Time
 }
 
 type ClientState int
@@ -475,8 +479,13 @@ const (
 )
 
 type waitStatus struct {
-	Code       int
-	SignalCode *int
+	Code        int
+	SignalCode  *int
+	reported125 bool
+}
+
+func (w waitStatus) BootstrapReportedExit125() bool {
+	return w.reported125
 }
 
 func (w waitStatus) ExitStatus() int {

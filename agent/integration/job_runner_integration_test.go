@@ -1,7 +1,9 @@
 package integration
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -21,9 +23,11 @@ import (
 	"github.com/buildkite/agent/v4/internal/dockerexec"
 	"github.com/buildkite/agent/v4/internal/experiments"
 	"github.com/buildkite/agent/v4/internal/process"
+	"github.com/buildkite/agent/v4/internal/self"
 	"github.com/buildkite/agent/v4/logger"
 	"github.com/buildkite/agent/v4/metrics"
 	"github.com/buildkite/bintest/v3"
+	"github.com/buildkite/shellwords"
 )
 
 func TestDockerExecutorRunsJobBootstrap(t *testing.T) {
@@ -55,11 +59,12 @@ test -r /etc/alpine-release
 test "$BUILDKITE_IMAGE" = alpine:3.20
 test "$BUILDKITE_AGENT_ACCESS_TOKEN" = bkaj_job-token
 test -z "${BUILDKITE_AGENT_TOKEN:-}"
+test -z "${BUILDKITE_AGENT_BOOTSTRAP_EXIT_STATUS_FILE+x}"
 test -r "$BUILDKITE_ENV_JSON_FILE"
 test -S "$BUILDKITE_AGENT_JOB_API_SOCKET"
 ` + socketCheck + `
 echo 'container bootstrap contract ok'
-exit 23`
+exit 125`
 			if err := runJob(t, t.Context(), testRunJobConfig{
 				job: &api.Job{
 					ID: defaultJobID, Token: "bkaj_job-token", Image: image, ChunksMaxSizeBytes: 100_000,
@@ -88,8 +93,8 @@ exit 23`
 			}
 			logs := e.logsFor(t, defaultJobID)
 			finish := e.finishesFor(t, defaultJobID)
-			if len(finish) != 1 || finish[0].ExitStatus != "23" || !strings.Contains(logs, "container bootstrap contract ok\n") {
-				t.Fatalf("expected exit 23 and the bootstrap marker, got %v; job log:\n%s", finish, logs)
+			if len(finish) != 1 || finish[0].ExitStatus != "125" || finish[0].SignalReason != "" || !strings.Contains(logs, "container bootstrap contract ok\n") {
+				t.Fatalf("expected exit 125 and the bootstrap marker, got %v; job log:\n%s", finish, logs)
 			}
 			if entries, err := os.ReadDir(jobContext); err != nil || len(entries) != 0 {
 				t.Errorf("job context not cleaned up: %v, %v", entries, err)
@@ -664,7 +669,7 @@ func TestJobRunner_WhenBootstrapExits_ItSendsTheExitStatusToTheAPI(t *testing.T)
 	t.Parallel()
 	ctx := t.Context()
 
-	exits := []int{0, 1, 2, 3}
+	exits := []int{0, 1, 2, 3, 125}
 	for _, exit := range exits {
 		t.Run(fmt.Sprintf("exit-%d", exit), func(t *testing.T) {
 			t.Parallel()
@@ -699,10 +704,110 @@ func TestJobRunner_WhenBootstrapExits_ItSendsTheExitStatusToTheAPI(t *testing.T)
 
 			finish := e.finishesFor(t, "my-job-id")[0]
 
-			if got, want := finish.ExitStatus, strconv.Itoa(exit); got != want {
-				t.Errorf("finish.ExitStatus = %q, want %q", got, want)
+			wantStatus, wantReason := strconv.Itoa(exit), ""
+			if exit == 125 {
+				// A legacy bootstrap has no separate status report.
+				wantStatus, wantReason = "-1", agent.SignalReasonProcessRunError
+			}
+			if finish.ExitStatus != wantStatus || finish.SignalReason != wantReason {
+				t.Errorf("finish status = (%q, %q), want (%q, %q)", finish.ExitStatus, finish.SignalReason, wantStatus, wantReason)
 			}
 		})
+	}
+}
+
+func TestJobRunnerDistinguishesBootstrapExit125(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("uses a POSIX shell and the Kubernetes Unix socket")
+	}
+	t.Setenv("BUILDKITE_CONTAINER_COUNT", "1")
+
+	for _, executor := range []string{agent.ExecutorExec, agent.ExecutorKubernetes} {
+		for _, tc := range []struct {
+			name       string
+			secrets    string
+			wantLog    string
+			wantStatus string
+			wantReason string
+		}{
+			{name: "command", wantLog: "The command exited with status 125", wantStatus: "125"},
+			{name: "setup", secrets: "{", wantLog: "failed to parse secrets JSON", wantStatus: "-1", wantReason: agent.SignalReasonProcessRunError},
+		} {
+			t.Run(executor+"/"+tc.name, func(t *testing.T) {
+				ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+				defer cancel()
+
+				// Keep the path short enough for a Unix socket.
+				dir, err := os.MkdirTemp("", "bk-")
+				if err != nil {
+					t.Fatal(err)
+				}
+				t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+				endpoint := createTestAgentEndpoint()
+				server := endpoint.server()
+				t.Cleanup(server.Close)
+				exe := self.Path(ctx)
+				cfg := testRunJobConfig{
+					job: &api.Job{
+						ID: defaultJobID, Token: "bkaj_job-token", ChunksMaxSizeBytes: 1024,
+						Env: map[string]string{
+							"BUILDKITE_AGENT_NAME":        "test-agent",
+							"BUILDKITE_BRANCH":            "main",
+							"BUILDKITE_COMMAND":           "test -z \"${BUILDKITE_AGENT_BOOTSTRAP_EXIT_STATUS_FILE+x}\" || exit 42; exit 125",
+							"BUILDKITE_COMMIT":            "HEAD",
+							"BUILDKITE_JOB_ID":            defaultJobID,
+							"BUILDKITE_ORGANIZATION_SLUG": "test",
+							"BUILDKITE_PIPELINE_PROVIDER": "custom",
+							"BUILDKITE_PIPELINE_SLUG":     "test",
+							"BUILDKITE_REPO":              "https://example.invalid/repo.git",
+							"BUILDKITE_SECRETS_CONFIG":    tc.secrets,
+						},
+					},
+					server: server, cancelSignal: process.SIGTERM,
+					agentCfg: agent.AgentConfiguration{
+						Executor: executor, BuildPath: dir, JobContextDir: dir, SkipCheckout: true,
+						BootstrapScript: shellwords.Quote(exe) + " bootstrap",
+						CommandEval:     true, Shell: "/bin/sh -e -c", GitCommitVerification: "off", GitMirrorCheckoutMode: "reference",
+					},
+				}
+				runner := newTestJobRunner(t, ctx, cfg)
+
+				var kube *exec.Cmd
+				var kubeLog bytes.Buffer
+				if executor == agent.ExecutorKubernetes {
+					kube = exec.CommandContext(ctx, exe, "kubernetes-bootstrap",
+						"--kubernetes-container-id=0", "--job-context-dir="+dir)
+					kube.Env = append(os.Environ(), "BUILDKITE_COMMAND="+cfg.job.Env["BUILDKITE_COMMAND"])
+					kube.Stdout, kube.Stderr = &kubeLog, &kubeLog
+					if err := kube.Start(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				runErr := runner.Run(ctx, nil)
+				if kube != nil {
+					var exitErr *exec.ExitError
+					if err := kube.Wait(); !errors.As(err, &exitErr) || exitErr.ExitCode() != 125 {
+						t.Errorf("kubernetes-bootstrap error = %v, want exit 125; log:\n%s", err, &kubeLog)
+					}
+				}
+				if runErr != nil {
+					t.Fatal(runErr)
+				}
+				logs := endpoint.logsFor(t, defaultJobID)
+				if !strings.Contains(logs, tc.wantLog) {
+					t.Errorf("job log did not contain %q:\n%s", tc.wantLog, logs)
+				}
+				finishes := endpoint.finishesFor(t, defaultJobID)
+				if len(finishes) != 1 || finishes[0].ExitStatus != tc.wantStatus || finishes[0].SignalReason != tc.wantReason {
+					t.Fatalf("job result = %+v, want status %q and reason %q; log:\n%s", finishes, tc.wantStatus, tc.wantReason, logs)
+				}
+				reports, err := filepath.Glob(filepath.Join(dir, "bootstrap-exit-*"))
+				if err != nil || len(reports) != 0 {
+					t.Errorf("bootstrap reports after job cleanup = %v, %v; want none", reports, err)
+				}
+			})
+		}
 	}
 }
 

@@ -91,6 +91,9 @@ type Request struct {
 	Image      string
 	ContextDir string
 
+	// BootstrapExitStatusFile is the single writable report within ContextDir.
+	BootstrapExitStatusFile string
+
 	// Env is the job environment. It does not include the agent's own
 	// process environment, which never reaches the container.
 	Env []string
