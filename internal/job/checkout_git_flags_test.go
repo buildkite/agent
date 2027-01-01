@@ -56,3 +56,46 @@ func TestParseCheckoutGitFlagsInvalid(t *testing.T) {
 		})
 	}
 }
+
+func TestParseCheckoutGitFlagsForFetchHead(t *testing.T) {
+	t.Parallel()
+
+	for _, tc := range []struct {
+		name         string
+		commit       string
+		verification string
+		flags        string
+		wantError    bool
+	}{
+		{name: "dry run", commit: "HEAD", flags: "--prune --dry-run", wantError: true},
+		{name: "dry run abbreviation", commit: "HEAD", flags: "--dr", wantError: true},
+		{name: "no fetch head", commit: "HEAD", flags: "--no-write-fetch-head", wantError: true},
+		{name: "no fetch head abbreviation", commit: "HEAD", flags: "--no-write-f", wantError: true},
+		{name: "write fetch head reenabled", commit: "HEAD", flags: "--no-write-fetch-head --write-fetch-head"},
+		{name: "dry run disabled", commit: "HEAD", flags: "--dry-run --no-dry-run"},
+		{name: "write fetch head disabled later", commit: "HEAD", flags: "--write-fetch-head --no-write-fetch-head", wantError: true},
+		{name: "dry run enabled later", commit: "HEAD", flags: "--no-dry-run --dry-run", wantError: true},
+		{name: "dry run despite write fetch head", commit: "HEAD", flags: "--dry-run --write-fetch-head", wantError: true},
+		{name: "short no tags", commit: "HEAD", flags: "-n"},
+		{name: "negated dry run", commit: "HEAD", flags: "--no-dry-run"},
+		{name: "no commit graph", commit: "HEAD", flags: "--no-write-commit-graph"},
+		{name: "explicit commit", commit: "123abc", flags: "--no-write-fetch-head"},
+		{name: "verified pin", commit: "HEAD", verification: GitCommitVerificationFailClosed, flags: "--no-write-fetch-head"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := parseCheckoutGitFlags(&ExecutorConfig{
+				Commit:                tc.commit,
+				GitCommitVerification: tc.verification,
+				GitFetchFlags:         tc.flags,
+			})
+			if tc.wantError {
+				if err == nil || !strings.Contains(err.Error(), "FETCH_HEAD") {
+					t.Fatalf("parseCheckoutGitFlags() error = %v, want FETCH_HEAD configuration error", err)
+				}
+			} else if err != nil {
+				t.Fatalf("parseCheckoutGitFlags() error = %v, want nil", err)
+			}
+		})
+	}
+}
